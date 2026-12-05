@@ -1,0 +1,1295 @@
+import { Router } from 'express';
+import crypto from 'node:crypto';
+import { db } from '../db.ts';
+import {
+  optionalAuth,
+  recordSecurityEvent,
+  requireAuth,
+  sanitizeUserPublic,
+  syncExpiredSubscriptions,
+  type AuthedRequest,
+  type AuthUser,
+} from '../authUtils.ts';
+import { createNotification, isUserOnline } from '../ws.ts';
+import { canViewUserProfile } from '../../src/lib/security.ts';
+import {
+  formatCooldownRemaining,
+  getUsernameCooldownRemainingMs,
+  validateUsernameFormat,
+} from '../../src/lib/username.ts';
+import { sanitizeBioLinks } from '../../src/lib/bioLinks.ts';
+import { sanitizeSongMetadata } from '../../src/lib/music.ts';
+import { validateCustomNickname } from '../../src/lib/nicknames.ts';
+
+export const socialRouter = Router();
+
+function isUserCurrentlyPremium(isPremium: number | undefined, expiresAt?: number | null): boolean {
+  return Boolean(isPremium && (!expiresAt || expiresAt > Date.now()));
+}
+
+function areFriends(userA: string, userB: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT id FROM friendships
+       WHERE status = 'accepted'
+         AND ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))`
+    )
+    .get(userA, userB, userB, userA);
+  return Boolean(row);
+}
+
+function isBlockedBetween(userA: string, userB: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 FROM blocks
+       WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)`
+    )
+    .get(userA, userB, userB, userA);
+  return Boolean(row);
+}
+
+// Homepage Feed + Stats + Communities + Suggestions
+socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
+  syncExpiredSubscriptions();
+  const viewerId = req.user?.id ?? null;
+
+  const allUsers = db
+    .prepare("SELECT * FROM users WHERE status = 'active' ORDER BY last_active_at DESC")
+    .all() as unknown as AuthUser[];
+
+  const visibleUsers = allUsers.filter((u) => {
+    if (viewerId && isBlockedBetween(viewerId, u.id)) return false;
+    return true;
+  });
+
+  const onlineCount = visibleUsers.filter((u) => isUserOnline(u.id)).length;
+
+  const posts = db
+    .prepare(
+      `SELECT p.*, u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.name_font, u.is_premium, u.premium_expires_at
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE u.status = 'active'
+       ORDER BY p.is_trending DESC, p.created_at DESC
+       LIMIT 30`
+    )
+    .all() as Array<{
+      id: string;
+      user_id: string;
+      caption: string;
+      media_url: string;
+      media_type: string;
+      filter_name: string;
+      likes_count: number;
+      comments_count: number;
+      shares_count: number;
+      is_reel: number;
+      is_trending: number;
+      song_title?: string;
+      song_artist?: string;
+      song_url?: string;
+      created_at: number;
+      username: string;
+      display_name: string;
+      custom_nickname?: string;
+      avatar_url: string;
+      vip_badge: string;
+      profile_frame: string;
+      name_font: string;
+      is_premium: number;
+      premium_expires_at: number | null;
+    }>;
+
+  const likedSet = new Set<string>();
+  const followingSet = new Set<string>();
+  if (viewerId) {
+    const likes = db
+      .prepare('SELECT post_id FROM post_likes WHERE user_id = ?')
+      .all(viewerId) as Array<{ post_id: string }>;
+    for (const l of likes) likedSet.add(l.post_id);
+
+    const follows = db
+      .prepare('SELECT following_id FROM follows WHERE follower_id = ?')
+      .all(viewerId) as Array<{ following_id: string }>;
+    for (const f of follows) followingSet.add(f.following_id);
+  }
+
+  const filteredPosts = posts
+    .filter((p) => !(viewerId && isBlockedBetween(viewerId, p.user_id)))
+    .map((p) => {
+      const commentRows = db
+        .prepare(
+          `SELECT c.id, c.post_id, c.user_id, c.text, c.is_pinned, c.created_at,
+                  u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.is_premium, u.premium_expires_at
+           FROM post_comments c
+           JOIN users u ON u.id = c.user_id
+           WHERE c.post_id = ? AND u.status = 'active'
+           ORDER BY c.is_pinned DESC, c.created_at DESC
+           LIMIT 3`
+        )
+        .all(p.id) as Array<{
+        id: string;
+        post_id: string;
+        user_id: string;
+        text: string;
+        is_pinned: number;
+        created_at: number;
+        username: string;
+        display_name: string;
+        custom_nickname?: string;
+        avatar_url: string;
+        vip_badge: string;
+        profile_frame: string;
+        is_premium: number;
+        premium_expires_at: number | null;
+      }>;
+
+      const recentComments = commentRows
+        .filter((r) => !(viewerId && isBlockedBetween(viewerId, r.user_id)))
+        .map((r) => ({
+          id: r.id,
+          postId: r.post_id,
+          userId: r.user_id,
+          text: r.text,
+          isPinned: Boolean(r.is_pinned),
+          createdAt: r.created_at,
+          author: {
+            id: r.user_id,
+            username: r.username,
+            displayName: r.display_name,
+            customNickname: r.custom_nickname || '',
+            avatarUrl: r.avatar_url,
+            vipBadge: r.vip_badge,
+            profileFrame: r.profile_frame,
+            isPremium: isUserCurrentlyPremium(r.is_premium, r.premium_expires_at),
+          },
+        }));
+
+      const pinnedComment = recentComments.find((c) => c.isPinned) || null;
+
+      return {
+        id: p.id,
+        userId: p.user_id,
+        caption: p.caption,
+        mediaUrl: p.media_url,
+        mediaType: p.media_type,
+        filterName: p.filter_name,
+        likesCount: p.likes_count,
+        commentsCount: p.comments_count,
+        sharesCount: p.shares_count || 0,
+        isReel: Boolean(p.is_reel || p.media_type === 'video'),
+        isTrending: Boolean(p.is_trending),
+        songTitle: p.song_title || '',
+        songArtist: p.song_artist || '',
+        songUrl: p.song_url || '',
+        likedByMe: likedSet.has(p.id),
+        createdAt: p.created_at,
+        pinnedComment,
+        recentComments,
+        author: {
+          id: p.user_id,
+          username: p.username,
+          displayName: p.display_name,
+          customNickname: p.custom_nickname || '',
+          avatarUrl: p.avatar_url,
+          vipBadge: p.vip_badge,
+          profileFrame: p.profile_frame,
+          nameFont: p.name_font,
+          isPremium: isUserCurrentlyPremium(p.is_premium, p.premium_expires_at),
+          isFollowing: followingSet.has(p.user_id),
+        },
+      };
+    });
+
+  const communities = db.prepare('SELECT * FROM communities ORDER BY member_count DESC').all() as Array<{
+    id: string;
+    name: string;
+    category: string;
+    description: string;
+    member_count: number;
+    accent: string;
+    created_at: number;
+  }>;
+
+  const joinedCommIds = new Set<string>();
+  if (viewerId) {
+    const rows = db
+      .prepare('SELECT community_id FROM community_members WHERE user_id = ?')
+      .all(viewerId) as Array<{ community_id: string }>;
+    for (const r of rows) joinedCommIds.add(r.community_id);
+  }
+
+  const newFriends = visibleUsers
+    .filter((u) => u.id !== viewerId)
+    .slice(0, 6)
+    .map((u) => ({
+      ...sanitizeUserPublic(u, false),
+      online: isUserOnline(u.id),
+    }));
+
+  res.json({
+    onlineCount,
+    posts: filteredPosts,
+    communities: communities.map((c) => ({
+      id: c.id,
+      name: c.name,
+      category: c.category,
+      description: c.description,
+      memberCount: c.member_count,
+      accent: c.accent,
+      joined: joinedCommIds.has(c.id),
+    })),
+    newFriends,
+  });
+});
+
+socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
+  const { caption, mediaUrl, mediaType, filterName, isReel, songTitle, songArtist, songUrl } = req.body as {
+    caption?: string;
+    mediaUrl?: string;
+    mediaType?: string;
+    filterName?: string;
+    isReel?: boolean;
+    songTitle?: string;
+    songArtist?: string;
+    songUrl?: string;
+  };
+  const cleanCaption = (caption || '').trim();
+  if (!cleanCaption && !mediaUrl) {
+    res.status(400).json({ error: 'Write a caption or attach a photo/video.' });
+    return;
+  }
+
+  const normalizedType = mediaType === 'video' ? 'video' : 'image';
+  const reelFlag = Boolean(isReel || normalizedType === 'video') ? 1 : 0;
+  const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
+  const id = `post_${crypto.randomUUID()}`;
+  const now = Date.now();
+  db.prepare(
+    'INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?)'
+  ).run(
+    id,
+    req.user!.id,
+    cleanCaption,
+    mediaUrl || '',
+    normalizedType,
+    filterName || 'Natural Glow',
+    reelFlag,
+    song.songTitle,
+    song.songArtist,
+    song.songUrl,
+    now
+  );
+
+  res.status(201).json({ id, isReel: Boolean(reelFlag), createdAt: now });
+});
+
+socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
+  syncExpiredSubscriptions();
+  const postId = String(req.params.id);
+  const viewerId = req.user?.id ?? null;
+
+  const p = db
+    .prepare(
+      `SELECT p.*, u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.name_font, u.is_premium, u.premium_expires_at
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.id = ? AND u.status = 'active'`
+    )
+    .get(postId) as
+    | {
+        id: string;
+        user_id: string;
+        caption: string;
+        media_url: string;
+        media_type: string;
+        filter_name: string;
+        likes_count: number;
+        comments_count: number;
+        shares_count: number;
+        is_reel: number;
+        is_trending: number;
+        song_title?: string;
+        song_artist?: string;
+        song_url?: string;
+        created_at: number;
+        username: string;
+        display_name: string;
+        custom_nickname?: string;
+        avatar_url: string;
+        vip_badge: string;
+        profile_frame: string;
+        name_font: string;
+        is_premium: number;
+        premium_expires_at: number | null;
+      }
+    | undefined;
+
+  if (!p || (viewerId && isBlockedBetween(viewerId, p.user_id))) {
+    res.status(404).json({ error: 'Post or reel not found.' });
+    return;
+  }
+
+  const likedByMe = viewerId
+    ? Boolean(db.prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?').get(p.id, viewerId))
+    : false;
+  const isFollowing = viewerId
+    ? Boolean(db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(viewerId, p.user_id))
+    : false;
+
+  res.json({
+    post: {
+      id: p.id,
+      userId: p.user_id,
+      caption: p.caption,
+      mediaUrl: p.media_url,
+      mediaType: p.media_type,
+      filterName: p.filter_name,
+      likesCount: p.likes_count,
+      commentsCount: p.comments_count,
+      sharesCount: p.shares_count || 0,
+      isReel: Boolean(p.is_reel || p.media_type === 'video'),
+      isTrending: Boolean(p.is_trending),
+      songTitle: p.song_title || '',
+      songArtist: p.song_artist || '',
+      songUrl: p.song_url || '',
+      likedByMe,
+      createdAt: p.created_at,
+      pinnedComment: null,
+      recentComments: [],
+      author: {
+        id: p.user_id,
+        username: p.username,
+        displayName: p.display_name,
+        customNickname: p.custom_nickname || '',
+        avatarUrl: p.avatar_url,
+        vipBadge: p.vip_badge,
+        profileFrame: p.profile_frame,
+        nameFont: p.name_font,
+        isPremium: isUserCurrentlyPremium(p.is_premium, p.premium_expires_at),
+        isFollowing,
+      },
+    },
+  });
+});
+
+socialRouter.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.id);
+  const user = req.user!;
+  const post = db
+    .prepare('SELECT id, user_id, is_reel FROM posts WHERE id = ?')
+    .get(postId) as { id: string; user_id: string; is_reel: number } | undefined;
+
+  if (!post) {
+    res.status(404).json({ error: 'Post or reel not found.' });
+    return;
+  }
+
+  if (post.user_id !== user.id && user.role !== 'owner') {
+    res.status(403).json({ error: 'Only the creator can delete this post or reel.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
+  res.json({ ok: true, id: postId, isReel: Boolean(post.is_reel) });
+});
+
+socialRouter.post('/posts/:id/share', optionalAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.id);
+  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string }
+    | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Post or reel not found.' });
+    return;
+  }
+
+  db.prepare('UPDATE posts SET shares_count = shares_count + 1 WHERE id = ?').run(postId);
+  const row = db.prepare('SELECT shares_count FROM posts WHERE id = ?').get(postId) as {
+    shares_count: number;
+  };
+
+  if (req.user && post.user_id !== req.user.id) {
+    createNotification(
+      post.user_id,
+      req.user.id,
+      'share',
+      'Your vibe was shared',
+      `@${req.user.username} shared your post`
+    );
+  }
+
+  res.json({ sharesCount: row.shares_count });
+});
+
+socialRouter.post('/posts/:id/like', requireAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.id);
+  const userId = req.user!.id;
+  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string }
+    | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?')
+    .get(postId, userId);
+
+  if (existing) {
+    db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(postId, userId);
+    db.prepare('UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?').run(postId);
+    res.json({ liked: false });
+  } else {
+    db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
+      postId,
+      userId,
+      Date.now()
+    );
+    db.prepare('UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?').run(postId);
+    if (post.user_id !== userId) {
+      createNotification(
+        post.user_id,
+        userId,
+        'like',
+        'New post like',
+        `${req.user!.display_name} liked your post`
+      );
+    }
+    res.json({ liked: true });
+  }
+});
+
+// Comments & Comment Pinning on Posts & Reels
+socialRouter.get('/posts/:id/comments', optionalAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.id);
+  const viewerId = req.user?.id ?? null;
+
+  const rows = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.is_pinned, c.created_at,
+              u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.is_premium, u.premium_expires_at
+       FROM post_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.post_id = ? AND u.status = 'active'
+       ORDER BY c.is_pinned DESC, c.created_at ASC
+       LIMIT 100`
+    )
+    .all(postId) as Array<{
+    id: string;
+    post_id: string;
+    user_id: string;
+    text: string;
+    is_pinned: number;
+    created_at: number;
+    username: string;
+    display_name: string;
+    custom_nickname?: string;
+    avatar_url: string;
+    vip_badge: string;
+    profile_frame: string;
+    is_premium: number;
+    premium_expires_at: number | null;
+  }>;
+
+  const comments = rows
+    .filter((r) => !(viewerId && isBlockedBetween(viewerId, r.user_id)))
+    .map((r) => ({
+      id: r.id,
+      postId: r.post_id,
+      userId: r.user_id,
+      text: r.text,
+      isPinned: Boolean(r.is_pinned),
+      createdAt: r.created_at,
+      author: {
+        id: r.user_id,
+        username: r.username,
+        displayName: r.display_name,
+        customNickname: r.custom_nickname || '',
+        avatarUrl: r.avatar_url,
+        vipBadge: r.vip_badge,
+        profileFrame: r.profile_frame,
+        isPremium: isUserCurrentlyPremium(r.is_premium, r.premium_expires_at),
+      },
+    }));
+
+  res.json({ comments });
+});
+
+socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.id);
+  const user = req.user!;
+  const { text } = req.body as { text?: string };
+  const cleanText = (text || '').trim().slice(0, 500);
+  if (!cleanText) {
+    res.status(400).json({ error: 'Write a comment before posting.' });
+    return;
+  }
+
+  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string }
+    | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Post or reel not found.' });
+    return;
+  }
+
+  if (isBlockedBetween(user.id, post.user_id)) {
+    res.status(403).json({ error: 'Cannot comment on this post.' });
+    return;
+  }
+
+  const id = `cmt_${crypto.randomUUID()}`;
+  const now = Date.now();
+  db.prepare(
+    'INSERT INTO post_comments (id, post_id, user_id, text, is_pinned, created_at) VALUES (?, ?, ?, ?, 0, ?)'
+  ).run(id, postId, user.id, cleanText, now);
+  db.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').run(postId);
+
+  if (post.user_id !== user.id) {
+    createNotification(
+      post.user_id,
+      user.id,
+      'comment',
+      'New comment',
+      `@${user.username} commented: ${cleanText.slice(0, 60)}`
+    );
+  }
+
+  const updatedCount = (
+    db.prepare('SELECT comments_count FROM posts WHERE id = ?').get(postId) as { comments_count: number }
+  ).comments_count;
+
+  res.status(201).json({
+    comment: {
+      id,
+      postId,
+      userId: user.id,
+      text: cleanText,
+      isPinned: false,
+      createdAt: now,
+      author: {
+        id: user.id,
+        username: user.username,
+        displayName: user.display_name,
+        customNickname: user.custom_nickname || '',
+        avatarUrl: user.avatar_url,
+        vipBadge: user.vip_badge,
+        profileFrame: user.profile_frame,
+        isPremium: isUserCurrentlyPremium(user.is_premium, user.premium_expires_at),
+      },
+    },
+    commentsCount: updatedCount,
+  });
+});
+
+socialRouter.post('/posts/:postId/comments/:commentId/pin', requireAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.postId);
+  const commentId = String(req.params.commentId);
+  const user = req.user!;
+
+  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string }
+    | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  if (post.user_id !== user.id && user.role !== 'owner') {
+    res.status(403).json({ error: 'Only the post/reel creator can pin or unpin comments.' });
+    return;
+  }
+
+  const comment = db
+    .prepare('SELECT id, is_pinned FROM post_comments WHERE id = ? AND post_id = ?')
+    .get(commentId, postId) as { id: string; is_pinned: number } | undefined;
+  if (!comment) {
+    res.status(404).json({ error: 'Comment not found.' });
+    return;
+  }
+
+  const nextPinned = comment.is_pinned ? 0 : 1;
+  db.prepare('UPDATE post_comments SET is_pinned = ? WHERE id = ?').run(nextPinned, commentId);
+
+  res.json({ pinned: Boolean(nextPinned) });
+});
+
+socialRouter.delete('/posts/:postId/comments/:commentId', requireAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.postId);
+  const commentId = String(req.params.commentId);
+  const user = req.user!;
+
+  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string }
+    | undefined;
+  const comment = db
+    .prepare('SELECT id, user_id FROM post_comments WHERE id = ? AND post_id = ?')
+    .get(commentId, postId) as { id: string; user_id: string } | undefined;
+
+  if (!post || !comment) {
+    res.status(404).json({ error: 'Comment not found.' });
+    return;
+  }
+
+  if (comment.user_id !== user.id && post.user_id !== user.id && user.role !== 'owner') {
+    res.status(403).json({ error: 'Permission denied.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM post_comments WHERE id = ?').run(commentId);
+  db.prepare('UPDATE posts SET comments_count = MAX(0, comments_count - 1) WHERE id = ?').run(postId);
+  res.json({ ok: true });
+});
+
+socialRouter.post('/communities/:id/join', requireAuth, (req: AuthedRequest, res) => {
+  const commId = String(req.params.id);
+  const userId = req.user!.id;
+  const comm = db.prepare('SELECT id FROM communities WHERE id = ?').get(commId);
+  if (!comm) {
+    res.status(404).json({ error: 'Community not found.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT 1 FROM community_members WHERE community_id = ? AND user_id = ?')
+    .get(commId, userId);
+
+  if (existing) {
+    db.prepare('DELETE FROM community_members WHERE community_id = ? AND user_id = ?').run(commId, userId);
+    db.prepare('UPDATE communities SET member_count = MAX(1, member_count - 1) WHERE id = ?').run(commId);
+    res.json({ joined: false });
+  } else {
+    db.prepare('INSERT INTO community_members (community_id, user_id, joined_at) VALUES (?, ?, ?)').run(
+      commId,
+      userId,
+      Date.now()
+    );
+    db.prepare('UPDATE communities SET member_count = member_count + 1 WHERE id = ?').run(commId);
+    res.json({ joined: true });
+  }
+});
+
+// All Users Directory (Explore)
+socialRouter.get('/users', optionalAuth, (req: AuthedRequest, res) => {
+  syncExpiredSubscriptions();
+  const viewerId = req.user?.id ?? null;
+  const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const q = rawQ.replace(/^@+/, '');
+  const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+
+  const users = db
+    .prepare("SELECT * FROM users WHERE status = 'active' ORDER BY last_active_at DESC")
+    .all() as unknown as AuthUser[];
+
+  const followSet = new Set<string>();
+  const friendMap = new Map<string, string>();
+  if (viewerId) {
+    const fRows = db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(viewerId) as Array<{
+      following_id: string;
+    }>;
+    for (const r of fRows) followSet.add(r.following_id);
+
+    const frRows = db
+      .prepare('SELECT requester_id, addressee_id, status FROM friendships WHERE requester_id = ? OR addressee_id = ?')
+      .all(viewerId, viewerId) as Array<{
+      requester_id: string;
+      addressee_id: string;
+      status: string;
+    }>;
+    for (const r of frRows) {
+      const peer = r.requester_id === viewerId ? r.addressee_id : r.requester_id;
+      if (r.status === 'accepted') friendMap.set(peer, 'friends');
+      else if (r.requester_id === viewerId) friendMap.set(peer, 'sent');
+      else friendMap.set(peer, 'received');
+    }
+  }
+
+  const now = Date.now();
+  const list = users
+    .filter((u) => {
+      if (viewerId && isBlockedBetween(viewerId, u.id)) return false;
+      const isFriend = viewerId ? areFriends(viewerId, u.id) : false;
+      if (!canViewUserProfile(viewerId, { id: u.id, profilePrivacy: u.profile_privacy, status: u.status }, isFriend, false)) {
+        return u.profile_privacy !== 'private'; // private profiles still hidden unless owner/self
+      }
+      if (q) {
+        const matches =
+          u.username.toLowerCase().includes(q) ||
+          u.display_name.toLowerCase().includes(q) ||
+          u.bio.toLowerCase().includes(q) ||
+          u.interests_json.toLowerCase().includes(q);
+        if (!matches) return false;
+      }
+      const online = isUserOnline(u.id);
+      if (filter === 'online' && !online) return false;
+      if (filter === 'recent' && now - u.last_active_at > 60 * 60 * 1000) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (!q) return 0;
+      const au = a.username.toLowerCase();
+      const bu = b.username.toLowerCase();
+      const aExact = au === q ? 0 : au.startsWith(q) ? 1 : 2;
+      const bExact = bu === q ? 0 : bu.startsWith(q) ? 1 : 2;
+      return aExact - bExact;
+    })
+    .map((u) => ({
+      ...sanitizeUserPublic(u, u.id === viewerId),
+      online: isUserOnline(u.id),
+      isFollowing: followSet.has(u.id),
+      friendStatus: friendMap.get(u.id) || 'none',
+    }));
+
+  res.json({ users: list });
+});
+
+// Share Targets: Mutuals, Friends, Following, Followers + Search
+socialRouter.get('/share-targets', optionalAuth, (req: AuthedRequest, res) => {
+  syncExpiredSubscriptions();
+  const viewerId = req.user?.id ?? null;
+  const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const q = rawQ.replace(/^@+/, '');
+
+  const users = db
+    .prepare("SELECT * FROM users WHERE status = 'active' ORDER BY last_active_at DESC")
+    .all() as unknown as AuthUser[];
+
+  const followingSet = new Set<string>();
+  const followerSet = new Set<string>();
+  const friendSet = new Set<string>();
+
+  if (viewerId) {
+    const fRows = db
+      .prepare('SELECT follower_id, following_id FROM follows WHERE follower_id = ? OR following_id = ?')
+      .all(viewerId, viewerId) as Array<{ follower_id: string; following_id: string }>;
+    for (const r of fRows) {
+      if (r.follower_id === viewerId) followingSet.add(r.following_id);
+      else followerSet.add(r.follower_id);
+    }
+
+    const frRows = db
+      .prepare(
+        "SELECT requester_id, addressee_id FROM friendships WHERE status = 'accepted' AND (requester_id = ? OR addressee_id = ?)"
+      )
+      .all(viewerId, viewerId) as Array<{ requester_id: string; addressee_id: string }>;
+    for (const r of frRows) {
+      friendSet.add(r.requester_id === viewerId ? r.addressee_id : r.requester_id);
+    }
+  }
+
+  const targets = users
+    .filter((u) => {
+      if (u.id === viewerId) return false;
+      if (viewerId && isBlockedBetween(viewerId, u.id)) return false;
+      if (q) {
+        return (
+          u.username.toLowerCase().includes(q) ||
+          u.display_name.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    })
+    .map((u) => {
+      const isFollowing = followingSet.has(u.id);
+      const followsMe = followerSet.has(u.id);
+      const isFriend = friendSet.has(u.id);
+      const relation =
+        (isFollowing && followsMe) || isFriend
+          ? 'mutual'
+          : isFollowing
+            ? 'following'
+            : followsMe
+              ? 'follower'
+              : 'suggested';
+      const rank =
+        relation === 'mutual' ? 0 : relation === 'following' ? 1 : relation === 'follower' ? 2 : 3;
+      return {
+        ...sanitizeUserPublic(u, false),
+        online: isUserOnline(u.id),
+        isFollowing,
+        relation,
+        _rank: rank,
+      };
+    })
+    .sort((a, b) => {
+      if (a._rank !== b._rank) return a._rank - b._rank;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return b.lastActiveAt - a.lastActiveAt;
+    })
+    .slice(0, 18)
+    .map(({ _rank: _ignored, ...rest }) => rest);
+
+  res.json({ targets });
+});
+
+socialRouter.get('/profile-visitors', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  syncExpiredSubscriptions(userId);
+  const freshUser = db.prepare('SELECT is_premium, premium_expires_at, role FROM users WHERE id = ?').get(userId) as
+    | { is_premium: number; premium_expires_at: number | null; role: string }
+    | undefined;
+
+  const isPrem =
+    Boolean(freshUser && isUserCurrentlyPremium(freshUser.is_premium, freshUser.premium_expires_at)) ||
+    freshUser?.role === 'owner';
+
+  if (!isPrem) {
+    res.json({ visitors: [], locked: true });
+    return;
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT pv.visited_at, u.id, u.username, u.display_name, u.custom_nickname, u.avatar_url, u.profile_frame, u.is_premium, u.premium_expires_at
+       FROM profile_visits pv
+       JOIN users u ON u.id = pv.visitor_user_id
+       WHERE pv.profile_user_id = ? AND u.status = 'active'
+       ORDER BY pv.visited_at DESC
+       LIMIT 30`
+    )
+    .all(userId) as Array<{
+    visited_at: number;
+    id: string;
+    username: string;
+    display_name: string;
+    custom_nickname?: string;
+    avatar_url: string;
+    profile_frame: string;
+    is_premium: number;
+    premium_expires_at: number | null;
+  }>;
+
+  res.json({
+    locked: false,
+    visitors: rows.map((r) => ({
+      visitorId: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      customNickname: r.custom_nickname || '',
+      avatarUrl: r.avatar_url,
+      profileFrame: r.profile_frame,
+      isPremium: isUserCurrentlyPremium(r.is_premium, r.premium_expires_at),
+      visitedAt: r.visited_at,
+    })),
+  });
+});
+
+socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
+  const targetId = String(req.params.id);
+  syncExpiredSubscriptions(targetId);
+  const viewerId = req.user?.id ?? null;
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as AuthUser | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  const blocked = viewerId ? isBlockedBetween(viewerId, target.id) : false;
+  const isFriend = viewerId ? areFriends(viewerId, target.id) : false;
+  const allowed = canViewUserProfile(
+    viewerId,
+    { id: target.id, profilePrivacy: target.profile_privacy, status: target.status },
+    isFriend,
+    blocked,
+    req.user?.role === 'owner'
+  );
+
+  if (!allowed) {
+    res.status(403).json({ error: 'This profile is private.' });
+    return;
+  }
+
+  if (viewerId && viewerId !== target.id && !blocked) {
+    const now = Date.now();
+    const recentVisit = db
+      .prepare(
+        'SELECT id, visited_at FROM profile_visits WHERE profile_user_id = ? AND visitor_user_id = ? ORDER BY visited_at DESC LIMIT 1'
+      )
+      .get(target.id, viewerId) as { id: string; visited_at: number } | undefined;
+
+    if (recentVisit && now - recentVisit.visited_at < 30 * 60 * 1000) {
+      db.prepare('UPDATE profile_visits SET visited_at = ? WHERE id = ?').run(now, recentVisit.id);
+    } else {
+      db.prepare(
+        'INSERT INTO profile_visits (id, profile_user_id, visitor_user_id, visited_at) VALUES (?, ?, ?, ?)'
+      ).run(`pv_${crypto.randomUUID()}`, target.id, viewerId, now);
+    }
+  }
+
+  const userPosts = db
+    .prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC LIMIT 24')
+    .all(target.id);
+
+  res.json({
+    user: {
+      ...sanitizeUserPublic(target, viewerId === target.id),
+      online: isUserOnline(target.id),
+    },
+    posts: userPosts,
+  });
+});
+
+// Profile Customization & Settings
+socialRouter.patch('/profile', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const {
+    displayName,
+    bio,
+    bioLinks,
+    interests,
+    avatarUrl,
+    coverUrl,
+    profileFrame,
+    profileTheme,
+    nameFont,
+    nameEffect,
+    profileBackground,
+    vipBadge,
+    language,
+    onlineVisible,
+    profilePrivacy,
+    allowMediaSave,
+  } = req.body as Record<string, unknown>;
+
+  const u = req.user!;
+  syncExpiredSubscriptions(u.id);
+  const freshUser = db.prepare('SELECT is_premium, premium_expires_at, role FROM users WHERE id = ?').get(u.id) as {
+    is_premium: number;
+    premium_expires_at: number | null;
+    role: string;
+  };
+  const isPrem = isUserCurrentlyPremium(freshUser.is_premium, freshUser.premium_expires_at) || freshUser.role === 'owner';
+
+  // Enforce premium gates for locked customization items
+  const safeFrame =
+    typeof profileFrame === 'string' && (profileFrame === 'none' || isPrem)
+      ? profileFrame
+      : u.profile_frame;
+  const safeTheme =
+    typeof profileTheme === 'string' && (profileTheme === 'midnight-violet' || profileTheme === 'deep-navy' || isPrem)
+      ? profileTheme
+      : u.profile_theme;
+  const safeFont =
+    typeof nameFont === 'string' && (nameFont === 'outfit' || nameFont === 'jakarta' || isPrem)
+      ? nameFont
+      : u.name_font;
+  const safeEffect =
+    typeof nameEffect === 'string' && (nameEffect === 'none' || isPrem)
+      ? nameEffect
+      : u.name_effect;
+  const safeProfileBg =
+    typeof profileBackground === 'string' && (profileBackground === '' || isPrem)
+      ? profileBackground.slice(0, 120)
+      : u.profile_background || '';
+  const safeBadge =
+    typeof vipBadge === 'string' && (vipBadge === '' || isPrem)
+      ? vipBadge
+      : u.vip_badge;
+
+  let safeBioLinksJson = u.bio_links_json || '[]';
+  if (bioLinks !== undefined) {
+    const parsedLinks = sanitizeBioLinks(bioLinks);
+    if (!parsedLinks.valid) {
+      res.status(400).json({ error: parsedLinks.error || 'Invalid bio social link.' });
+      return;
+    }
+    safeBioLinksJson = JSON.stringify(parsedLinks.links);
+  }
+
+  db.prepare(
+    `UPDATE users SET
+      display_name = ?,
+      bio = ?,
+      bio_links_json = ?,
+      interests_json = ?,
+      avatar_url = ?,
+      cover_url = ?,
+      profile_frame = ?,
+      profile_theme = ?,
+      name_font = ?,
+      name_effect = ?,
+      profile_background = ?,
+      vip_badge = ?,
+      language = ?,
+      online_visible = ?,
+      profile_privacy = ?,
+      allow_media_save = ?
+     WHERE id = ?`
+  ).run(
+    typeof displayName === 'string' && displayName.trim().length >= 2 ? displayName.trim().slice(0, 50) : u.display_name,
+    typeof bio === 'string' ? bio.trim().slice(0, 240) : u.bio,
+    safeBioLinksJson,
+    Array.isArray(interests) ? JSON.stringify(interests.slice(0, 12)) : u.interests_json,
+    typeof avatarUrl === 'string' ? avatarUrl : u.avatar_url,
+    typeof coverUrl === 'string' ? coverUrl : u.cover_url,
+    safeFrame,
+    safeTheme,
+    safeFont,
+    safeEffect,
+    safeProfileBg,
+    safeBadge,
+    typeof language === 'string' ? language : u.language,
+    typeof onlineVisible === 'boolean' ? (onlineVisible ? 1 : 0) : u.online_visible,
+    profilePrivacy === 'friends' || profilePrivacy === 'private' || profilePrivacy === 'public'
+      ? profilePrivacy
+      : u.profile_privacy,
+    typeof allowMediaSave === 'boolean' ? (allowMediaSave ? 1 : 0) : u.allow_media_save,
+    userId
+  );
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as AuthUser;
+  res.json({ user: sanitizeUserPublic(updated, true) });
+});
+
+// Set Custom Display Nickname without altering @username or user.id
+socialRouter.patch('/nickname', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  syncExpiredSubscriptions(userId);
+  const freshUser = db.prepare('SELECT is_premium, premium_expires_at, role FROM users WHERE id = ?').get(userId) as {
+    is_premium: number;
+    premium_expires_at: number | null;
+    role: string;
+  };
+  const isPrem = isUserCurrentlyPremium(freshUser.is_premium, freshUser.premium_expires_at) || freshUser.role === 'owner';
+
+  const { customNickname, tier } = req.body as { customNickname?: string; tier?: 'free' | 'premium' };
+  const check = validateCustomNickname(customNickname || '', tier === 'premium' ? 'premium' : 'free', isPrem);
+  if (!check.valid) {
+    res.status(403).json({ error: check.error || 'Nickname update rejected.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET custom_nickname = ? WHERE id = ?').run(check.sanitized || '', userId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as AuthUser;
+  res.json({ user: sanitizeUserPublic(updated, true) });
+});
+
+// Change @username (Allowed once every 15 days)
+socialRouter.patch('/username', requireAuth, (req: AuthedRequest, res) => {
+  const u = req.user!;
+  const { username } = req.body as { username?: string };
+  const parsed = validateUsernameFormat(username || '');
+  if (!parsed.valid) {
+    res.status(400).json({ error: parsed.reason || 'Invalid username.' });
+    return;
+  }
+
+  if (parsed.username === u.username.toLowerCase()) {
+    res.status(400).json({ error: 'That is already your current @username.' });
+    return;
+  }
+
+  const now = Date.now();
+  const remainingMs = getUsernameCooldownRemainingMs(u.username_changed_at, now);
+  if (remainingMs > 0) {
+    res.status(429).json({
+      error: `Username can only be changed once every 15 days. Try again in ${formatCooldownRemaining(remainingMs)}.`,
+      remainingMs,
+    });
+    return;
+  }
+
+  const taken = db
+    .prepare('SELECT id FROM users WHERE lower(username) = ? AND id != ?')
+    .get(parsed.username, u.id);
+  if (taken) {
+    res.status(409).json({ error: 'This @username is already taken. Try another one.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET username = ?, username_changed_at = ? WHERE id = ?').run(
+    parsed.username,
+    now,
+    u.id
+  );
+  recordSecurityEvent(u.id, 'username_changed', req.ip, `@${u.username} -> @${parsed.username}`);
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(u.id) as unknown as AuthUser;
+  res.json({ user: sanitizeUserPublic(updated, true) });
+});
+
+// Friend Requests, Follow, Block, Report
+socialRouter.post('/friends/request', requireAuth, (req: AuthedRequest, res) => {
+  const requesterId = req.user!.id;
+  const { targetUserId } = req.body as { targetUserId?: string };
+  if (!targetUserId || targetUserId === requesterId) {
+    res.status(400).json({ error: 'Invalid target user.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(
+      'SELECT id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)'
+    )
+    .get(requesterId, targetUserId, targetUserId, requesterId) as
+    | { id: string; status: string }
+    | undefined;
+
+  if (existing) {
+    res.json({ status: existing.status, id: existing.id });
+    return;
+  }
+
+  const id = `fr_${crypto.randomUUID()}`;
+  db.prepare(
+    "INSERT INTO friendships (id, requester_id, addressee_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)"
+  ).run(id, requesterId, targetUserId, Date.now());
+
+  createNotification(
+    targetUserId,
+    requesterId,
+    'friend_request',
+    'New friend request',
+    `${req.user!.display_name} sent you a friend request`
+  );
+
+  res.status(201).json({ id, status: 'pending' });
+});
+
+socialRouter.post('/friends/respond', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const { fromUserId, action } = req.body as { fromUserId?: string; action?: 'accept' | 'decline' };
+  if (!fromUserId) {
+    res.status(400).json({ error: 'fromUserId is required.' });
+    return;
+  }
+
+  if (action === 'accept') {
+    db.prepare(
+      "UPDATE friendships SET status = 'accepted' WHERE requester_id = ? AND addressee_id = ?"
+    ).run(fromUserId, userId);
+    createNotification(
+      fromUserId,
+      userId,
+      'friend_accept',
+      'Friend request accepted',
+      `${req.user!.display_name} accepted your friend request`
+    );
+    res.json({ status: 'friends' });
+  } else {
+    db.prepare('DELETE FROM friendships WHERE requester_id = ? AND addressee_id = ?').run(
+      fromUserId,
+      userId
+    );
+    res.json({ status: 'none' });
+  }
+});
+
+socialRouter.post('/users/:id/follow', requireAuth, (req: AuthedRequest, res) => {
+  const followerId = req.user!.id;
+  const followingId = String(req.params.id);
+  if (followerId === followingId) {
+    res.status(400).json({ error: 'Cannot follow yourself.' });
+    return;
+  }
+
+  const exists = db
+    .prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?')
+    .get(followerId, followingId);
+  if (exists) {
+    db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(
+      followerId,
+      followingId
+    );
+    res.json({ following: false });
+  } else {
+    db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(
+      followerId,
+      followingId,
+      Date.now()
+    );
+    createNotification(
+      followingId,
+      followerId,
+      'follow',
+      'New follower',
+      `${req.user!.display_name} started following you`
+    );
+    res.json({ following: true });
+  }
+});
+
+socialRouter.post('/users/:id/block', requireAuth, (req: AuthedRequest, res) => {
+  const blockerId = req.user!.id;
+  const blockedId = String(req.params.id);
+  if (blockerId === blockedId) {
+    res.status(400).json({ error: 'Cannot block yourself.' });
+    return;
+  }
+
+  const exists = db
+    .prepare('SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?')
+    .get(blockerId, blockedId);
+  if (exists) {
+    db.prepare('DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?').run(blockerId, blockedId);
+    res.json({ blocked: false });
+  } else {
+    db.prepare('INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)').run(
+      blockerId,
+      blockedId,
+      Date.now()
+    );
+    db.prepare('DELETE FROM follows WHERE (follower_id = ? AND following_id = ?) OR (follower_id = ? AND following_id = ?)').run(
+      blockerId,
+      blockedId,
+      blockedId,
+      blockerId
+    );
+    res.json({ blocked: true });
+  }
+});
+
+socialRouter.post('/users/:id/report', requireAuth, (req: AuthedRequest, res) => {
+  const reporterId = req.user!.id;
+  const targetId = String(req.params.id);
+  const { reason, details } = req.body as { reason?: string; details?: string };
+  if (!reason) {
+    res.status(400).json({ error: 'Report reason is required.' });
+    return;
+  }
+
+  db.prepare(
+    "INSERT INTO reports (id, reporter_id, target_user_id, reason, details, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)"
+  ).run(`rep_${crypto.randomUUID()}`, reporterId, targetId, reason, details || '', Date.now());
+
+  res.status(201).json({ ok: true });
+});
+
+export function getSupportSettings() {
+  const row = db
+    .prepare(
+      "SELECT whatsapp_url, instagram_url, telegram_url, support_email, support_note FROM support_settings WHERE id = 'default'"
+    )
+    .get() as
+    | {
+        whatsapp_url: string;
+        instagram_url: string;
+        telegram_url: string;
+        support_email: string;
+        support_note: string;
+      }
+    | undefined;
+
+  const whatsappUrl = (row?.whatsapp_url || '').trim();
+  const instagramUrl = (row?.instagram_url || '').trim();
+  const telegramUrl = (row?.telegram_url || '').trim();
+  const supportEmail = (row?.support_email || process.env.OWNER_EMAIL || 'gtsudip937@gmail.com').trim();
+  const supportNote =
+    row?.support_note ||
+    'Need help with your account, stories, or payment verification? Contact support on WhatsApp, Instagram, Telegram, or Email.';
+
+  return {
+    whatsappUrl,
+    instagramUrl,
+    telegramUrl,
+    supportEmail,
+    supportNote,
+    configured: Boolean(whatsappUrl || instagramUrl || telegramUrl),
+  };
+}
+
+socialRouter.get('/support', (_req, res) => {
+  res.json({ support: getSupportSettings() });
+});

@@ -1,0 +1,2369 @@
+import { useEffect, useState } from 'react';
+import {
+  Shield,
+  Users,
+  Flag,
+  IndianRupee,
+  Activity,
+  Trash2,
+  Plus,
+  ArrowLeft,
+  QrCode,
+  Upload,
+  CheckCircle2,
+  XCircle,
+  Headphones,
+  Mail,
+  Eye,
+  EyeOff,
+  Crown,
+  Search,
+  Cloud,
+  RefreshCw,
+  Server,
+  Smartphone,
+} from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  clearOwnerEmailConfigFromCloudVault,
+  loadOwnerEmailConfigFromCloudVault,
+  saveOwnerEmailConfigToCloudVault,
+  signInOwnerWithGoogleForVault,
+} from '../firebase';
+import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
+import type {
+  ManualPaymentConfig,
+  SubscriptionPlanItem,
+  SupportSettings,
+  UserMemeItem,
+  UserProfile,
+} from '../types/vibe';
+import { VerifiedBlueBadge } from './VerifiedBlueBadge';
+import { formatSubscriptionDate, getRemainingDays } from '../lib/subscriptions';
+
+interface OwnerDashboardProps {
+  currentUser: UserProfile | null;
+  onBack: () => void;
+  onNotify: (msg: string) => void;
+  onEmailConfigChange?: (configured: boolean) => void;
+}
+
+interface OwnerSubscriptionRow {
+  id: string;
+  user_id: string;
+  username: string;
+  display_name: string;
+  email: string;
+  is_premium: number;
+  plan_id: string;
+  plan_name: string;
+  price_inr: number;
+  duration_days: number;
+  status: 'active' | 'expired' | 'cancelled' | 'suspended';
+  started_at: number;
+  expires_at: number;
+  renewed_count: number;
+  order_id: string;
+  payment_id: string;
+  cancel_reason?: string;
+  created_at: number;
+}
+
+interface OwnerOverviewData {
+  analytics: {
+    totalRegistrations: number;
+    onlineUsers: number;
+    premiumMembers: number;
+    chatUnlockedUsers: number;
+    totalPosts: number;
+    totalStories: number;
+    openReports: number;
+    verifiedRevenueInr: number;
+    premiumRevenueInr?: number;
+  };
+  users: Array<UserProfile & { online: boolean }>;
+  subscriptionPlans?: SubscriptionPlanItem[];
+  subscriptions?: OwnerSubscriptionRow[];
+  reports: Array<{
+    id: string;
+    reporter_name: string;
+    target_name: string;
+    target_username: string;
+    reason: string;
+    details: string;
+    status: string;
+    created_at: number;
+  }>;
+  transactions: Array<{
+    id: string;
+    order_id: string;
+    payment_id?: string;
+    username: string;
+    display_name: string;
+    email?: string;
+    purpose: string;
+    plan_id?: string;
+    amount_paise: number;
+    submitted_amount_inr?: number;
+    status: string;
+    gateway?: string;
+    utr_reference?: string;
+    payer_upi_id?: string;
+    screenshot_url?: string;
+    owner_note?: string;
+    payment_method?: string;
+    created_at: number;
+  }>;
+  paymentSettings: ManualPaymentConfig;
+  supportSettings?: SupportSettings;
+  emailSettings?: {
+    configured: boolean;
+    provider: string | null;
+    source: string | null;
+    savedInOwnerPanel?: boolean;
+    savedAppPasswordInOwnerPanel?: boolean;
+    gmailUser: string;
+    hasGmailAppPassword: boolean;
+    maskedAppPassword?: string;
+    savedAt?: number | null;
+    hasResendApiKey: boolean;
+  };
+  posts: Array<{
+    id: string;
+    display_name: string;
+    caption: string;
+    likes_count: number;
+    created_at: number;
+  }>;
+  userMemes?: UserMemeItem[];
+  logs: Array<{
+    id: string;
+    action: string;
+    target_type: string;
+    target_id: string;
+    details: string;
+    created_at: number;
+  }>;
+  serverConfig?: {
+    customDomain: string;
+    publicUrl: string;
+    androidPackageName: string;
+    androidSha256: string;
+    nodeEnv: string;
+    distBuilt: boolean;
+    dataDir: string;
+    updatedAt: number;
+  };
+}
+
+export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigChange }: OwnerDashboardProps) {
+  const [data, setData] = useState<OwnerOverviewData | null>(null);
+  const [section, setSection] = useState<'users' | 'premium' | 'reports' | 'payments' | 'email' | 'support' | 'deploy' | 'content' | 'logs'>('users');
+  const [autoPickedSection, setAutoPickedSection] = useState(false);
+  const [commName, setCommName] = useState('');
+  const [commCat, setCommCat] = useState('Photography');
+  const [premName, setPremName] = useState('');
+  const [premCat, setPremCat] = useState('Filters');
+  const [error, setError] = useState<string | null>(null);
+
+  // Premium Admin Management State
+  const [premSearch, setPremSearch] = useState('');
+  const [premFilter, setPremFilter] = useState<'all' | 'active' | 'expired' | 'cancelled' | 'suspended'>('all');
+  const [planDrafts, setPlanDrafts] = useState<Record<string, { priceInr: string; durationDays: string }>>({});
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
+  const [adjPlanByUser, setAdjPlanByUser] = useState<Record<string, string>>({});
+  const [adjDaysByUser, setAdjDaysByUser] = useState<Record<string, string>>({});
+  const [adjReasonByUser, setAdjReasonByUser] = useState<Record<string, string>>({});
+  const [managingUserId, setManagingUserId] = useState<string | null>(null);
+
+  // Owner QR & UPI configuration state
+  const [upiId, setUpiId] = useState('');
+  const [payeeName, setPayeeName] = useState('Sudip Dutta');
+  const [qrImageUrl, setQrImageUrl] = useState('');
+  const [qrInstructions, setQrInstructions] = useState('');
+  const [savingQr, setSavingQr] = useState(false);
+
+  // Manual Paytm QR verification queue state
+  const [bankVerifiedByTx, setBankVerifiedByTx] = useState<Record<string, boolean>>({});
+  const [decisionNoteByTx, setDecisionNoteByTx] = useState<Record<string, string>>({});
+  const [decisionErrorByTx, setDecisionErrorByTx] = useState<Record<string, string>>({});
+  const [processingTxnId, setProcessingTxnId] = useState<string | null>(null);
+  const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
+
+  // Owner Gmail OTP configuration state
+  const [gmailUser, setGmailUser] = useState('gtsudip937@gmail.com');
+  const [gmailAppPassword, setGmailAppPassword] = useState('');
+  const [showGmailAppPass, setShowGmailAppPass] = useState(false);
+  const [showChangeAppPass, setShowChangeAppPass] = useState(false);
+  const [resendApiKey, setResendApiKey] = useState('');
+  const [testOtpEmail, setTestOtpEmail] = useState('gtsudip937@gmail.com');
+  const [savingEmailCfg, setSavingEmailCfg] = useState(false);
+  const [clearingEmailCfg, setClearingEmailCfg] = useState(false);
+  const [testingEmailOtp, setTestingEmailOtp] = useState(false);
+  const [syncingCloudVault, setSyncingCloudVault] = useState(false);
+  const [vaultLinked, setVaultLinked] = useState<boolean>(() =>
+    Boolean(
+      auth.currentUser?.emailVerified &&
+        (auth.currentUser.email || '').trim().toLowerCase() === 'gtsudip937@gmail.com'
+    )
+  );
+  const [emailSaveFeedback, setEmailSaveFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [emailTestFeedback, setEmailTestFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+
+  // Owner Support links state
+  const [whatsappUrl, setWhatsappUrl] = useState('');
+  const [instagramUrl, setInstagramUrl] = useState('');
+  const [telegramUrl, setTelegramUrl] = useState('');
+  const [supportEmail, setSupportEmail] = useState('gtsudip937@gmail.com');
+  const [supportNote, setSupportNote] = useState('');
+  const [savingSupport, setSavingSupport] = useState(false);
+
+  // Standalone Server & Android APK config state
+  const [customDomainInput, setCustomDomainInput] = useState('');
+  const [publicUrlInput, setPublicUrlInput] = useState('');
+  const [androidPackageInput, setAndroidPackageInput] = useState('com.vibetribe.app');
+  const [androidSha256Input, setAndroidSha256Input] = useState('');
+  const [savingServerCfg, setSavingServerCfg] = useState(false);
+
+  async function loadOverview() {
+    try {
+      const res = await apiFetch<OwnerOverviewData>('/api/owner/overview');
+      setData(res);
+      if (res.paymentSettings) {
+        setUpiId(res.paymentSettings.upiId || '');
+        setPayeeName(res.paymentSettings.payeeName || 'Sudip Dutta');
+        setQrImageUrl(res.paymentSettings.qrImageUrl || '');
+        setQrInstructions(res.paymentSettings.instructions || '');
+      }
+      if (res.supportSettings) {
+        setWhatsappUrl(res.supportSettings.whatsappUrl || '');
+        setInstagramUrl(res.supportSettings.instagramUrl || '');
+        setTelegramUrl(res.supportSettings.telegramUrl || '');
+        setSupportEmail(res.supportSettings.supportEmail || 'gtsudip937@gmail.com');
+        setSupportNote(res.supportSettings.supportNote || '');
+      }
+      if (res.subscriptionPlans) {
+        const nextDrafts: Record<string, { priceInr: string; durationDays: string }> = {};
+        for (const pl of res.subscriptionPlans) {
+          nextDrafts[pl.id] = {
+            priceInr: String(pl.priceInr),
+            durationDays: String(pl.durationDays),
+          };
+        }
+        setPlanDrafts(nextDrafts);
+      }
+      if (res.emailSettings) {
+        setGmailUser(res.emailSettings.gmailUser || 'gtsudip937@gmail.com');
+        onEmailConfigChange?.(res.emailSettings.configured);
+      }
+      if (res.serverConfig) {
+        setCustomDomainInput(res.serverConfig.customDomain || '');
+        setPublicUrlInput(res.serverConfig.publicUrl || '');
+        setAndroidPackageInput(res.serverConfig.androidPackageName || 'com.vibetribe.app');
+        setAndroidSha256Input(res.serverConfig.androidSha256 || '');
+      }
+      const pendingManualCount = (res.transactions || []).filter(
+        (tx) =>
+          (tx.status === 'pending' || tx.status === 'pending_approval') &&
+          (tx.gateway === 'manual_paytm_qr' ||
+            tx.gateway === 'manual_upi' ||
+            tx.gateway === 'paytm_qr' ||
+            Boolean(tx.utr_reference))
+      ).length;
+      if (!autoPickedSection && pendingManualCount > 0) {
+        setSection('payments');
+        setAutoPickedSection(true);
+      }
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Owner console');
+    }
+  }
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setVaultLinked(
+        Boolean(
+          fbUser?.emailVerified &&
+            (fbUser.email || '').trim().toLowerCase() === 'gtsudip937@gmail.com'
+        )
+      );
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.role === 'owner') {
+      loadOverview();
+      const onSync = () => loadOverview();
+      window.addEventListener('vibe:payment-sync', onSync);
+      return () => window.removeEventListener('vibe:payment-sync', onSync);
+    }
+  }, [currentUser?.role]);
+
+  if (!currentUser || currentUser.role !== 'owner') {
+    return (
+      <div className="rounded-3xl bg-[#131026] border border-white/10 p-8 text-center space-y-3">
+        <Shield className="w-8 h-8 text-rose-400 mx-auto" />
+        <h2 className="font-display text-xl font-bold text-white">Authorized Owner Access Only</h2>
+        <p className="text-xs text-slate-400">
+          Server-side role-based permissions block unauthorized access to the Owner Dashboard.
+        </p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="min-h-[40px] px-4 rounded-xl bg-white/10 text-xs font-medium text-white"
+        >
+          Back to App
+        </button>
+      </div>
+    );
+  }
+
+  async function handleUserAction(
+    userId: string,
+    action: 'suspend' | 'temp_block' | 'ban' | 'unblock' | 'delete'
+  ) {
+    try {
+      await apiFetch(`/api/owner/users/${userId}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ action, hours: 24 }),
+      });
+      onNotify(`Action "${action}" executed and logged.`);
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Action failed');
+    }
+  }
+
+  async function handleResolveReport(reportId: string) {
+    try {
+      await apiFetch(`/api/owner/reports/${reportId}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'resolved' }),
+      });
+      onNotify('Report marked resolved.');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to resolve report');
+    }
+  }
+
+  async function handleQrImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const up = await uploadFilesToCloud([file], 'owner_qr', 'public');
+      setQrImageUrl(up.items[0].url);
+      onNotify('QR code image uploaded! Click "Save My Payment QR" to publish it.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'QR upload failed');
+    }
+  }
+
+  async function handleSavePaymentSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingQr(true);
+    try {
+      await apiFetch('/api/owner/payment-settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          upiId,
+          payeeName,
+          qrImageUrl,
+          instructions: qrInstructions,
+        }),
+      });
+      onNotify('Your Payment QR & UPI settings are live in the Store!');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save payment settings');
+    } finally {
+      setSavingQr(false);
+    }
+  }
+
+  async function handlePaymentDecision(txnId: string, decision: 'approve' | 'reject') {
+    const isBankVerified = Boolean(bankVerifiedByTx[txnId]);
+    if (decision === 'approve' && !isBankVerified) {
+      const msg =
+        'Tick the Paytm / Sarva Haryana Gramin Bank credit confirmation box above before clicking Accept & Activate Plan.';
+      setDecisionErrorByTx((prev) => ({ ...prev, [txnId]: msg }));
+      onNotify(msg);
+      return;
+    }
+
+    setDecisionErrorByTx((prev) => {
+      const next = { ...prev };
+      delete next[txnId];
+      return next;
+    });
+    setProcessingTxnId(txnId);
+    try {
+      const res = await apiFetch<{ ok: boolean; status: string; planId?: string }>(
+        `/api/owner/payments/${txnId}/decision`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            decision,
+            bankVerified: decision === 'approve' ? isBankVerified : false,
+            note: decisionNoteByTx[txnId]?.trim() || undefined,
+          }),
+        }
+      );
+      setBankVerifiedByTx((prev) => {
+        const next = { ...prev };
+        delete next[txnId];
+        return next;
+      });
+      setDecisionNoteByTx((prev) => {
+        const next = { ...prev };
+        delete next[txnId];
+        return next;
+      });
+      onNotify(
+        decision === 'approve'
+          ? `Payment accepted! ${res.planId || 'Premium'} subscription activated immediately for this user.`
+          : 'Payment request rejected. User Premium stays inactive.'
+      );
+      loadOverview();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to update payment';
+      setDecisionErrorByTx((prev) => ({ ...prev, [txnId]: errMsg }));
+      onNotify(errMsg);
+    } finally {
+      setProcessingTxnId(null);
+    }
+  }
+
+  async function handleSaveSupportSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingSupport(true);
+    try {
+      await apiFetch('/api/owner/support-settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          whatsappUrl,
+          instagramUrl,
+          telegramUrl,
+          supportEmail,
+          supportNote,
+        }),
+      });
+      onNotify('Support channels (WhatsApp, Instagram, Telegram) updated live!');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update support settings');
+    } finally {
+      setSavingSupport(false);
+    }
+  }
+
+  async function handleSaveEmailSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingEmailCfg(true);
+    setEmailSaveFeedback(null);
+    const typedPass = gmailAppPassword.trim();
+    const typedResend = resendApiKey.trim();
+    try {
+      const saved = await apiFetch<{ smtpVerified?: boolean; emailSettings?: { configured: boolean } }>(
+        '/api/owner/email-settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            gmailUser,
+            gmailAppPassword,
+            resendApiKey,
+          }),
+        }
+      );
+
+      let syncedCloud = false;
+      if (typedPass || typedResend) {
+        syncedCloud = await saveOwnerEmailConfigToCloudVault({
+          gmailUser,
+          gmailAppPassword: typedPass,
+          resendApiKey: typedResend,
+        }).catch(() => false);
+      }
+
+      setGmailAppPassword('');
+      setResendApiKey('');
+      setShowChangeAppPass(false);
+      if (saved.emailSettings) {
+        onEmailConfigChange?.(saved.emailSettings.configured);
+      }
+      const okMsg = saved.smtpVerified
+        ? syncedCloud
+          ? 'Google App Password verified, saved in Owner Panel & backed up in your private Cloud Vault! Real 6-digit OTPs will stay active automatically.'
+          : 'Google App Password verified with Gmail & saved permanently in Owner Panel! Real 6-digit OTPs will now deliver to users.'
+        : 'Gmail OTP settings saved permanently in Owner Panel!';
+      setEmailSaveFeedback({ type: 'success', text: okMsg });
+      onNotify(okMsg);
+      loadOverview();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to save Gmail OTP settings';
+      setEmailSaveFeedback({ type: 'error', text: errMsg });
+      onNotify(errMsg);
+    } finally {
+      setSavingEmailCfg(false);
+    }
+  }
+
+  async function handleSyncCloudVault() {
+    setSyncingCloudVault(true);
+    setEmailSaveFeedback(null);
+    try {
+      await signInOwnerWithGoogleForVault();
+      setVaultLinked(true);
+
+      const typedPass = gmailAppPassword.trim();
+      const typedResend = resendApiKey.trim();
+      const vaultCreds = await loadOwnerEmailConfigFromCloudVault();
+
+      if (typedPass || typedResend) {
+        await saveOwnerEmailConfigToCloudVault({
+          gmailUser,
+          gmailAppPassword: typedPass,
+          resendApiKey: typedResend,
+        });
+        const okMsg =
+          'Private Google Cloud Vault linked & backed up your current App Password!';
+        setEmailSaveFeedback({ type: 'success', text: okMsg });
+        onNotify(okMsg);
+      } else if (vaultCreds) {
+        const restored = await apiFetch<{ emailSettings?: { configured: boolean } }>(
+          '/api/owner/email-settings/restore',
+          {
+            method: 'POST',
+            body: JSON.stringify(vaultCreds),
+          }
+        );
+        if (restored.emailSettings) {
+          onEmailConfigChange?.(restored.emailSettings.configured);
+        }
+        const okMsg =
+          'Google Cloud Vault connected & your saved Gmail App Password was restored automatically — zero re-typing needed!';
+        setEmailSaveFeedback({ type: 'success', text: okMsg });
+        onNotify(okMsg);
+        loadOverview();
+      } else {
+        const okMsg =
+          'Google Cloud Vault linked! Enter & save your 16-character App Password once below so future restarts restore it automatically.';
+        setEmailSaveFeedback({ type: 'success', text: okMsg });
+        onNotify(okMsg);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to connect Google Cloud Vault';
+      setEmailSaveFeedback({ type: 'error', text: errMsg });
+      onNotify(errMsg);
+    } finally {
+      setSyncingCloudVault(false);
+    }
+  }
+
+  async function handleClearEmailSettings() {
+    setClearingEmailCfg(true);
+    setEmailSaveFeedback(null);
+    try {
+      const cleared = await apiFetch<{ emailSettings?: { configured: boolean } }>('/api/owner/email-settings', {
+        method: 'PUT',
+        body: JSON.stringify({ clearCredentials: true }),
+      });
+      await clearOwnerEmailConfigFromCloudVault().catch(() => false);
+      setGmailAppPassword('');
+      setResendApiKey('');
+      setShowChangeAppPass(false);
+      if (cleared.emailSettings) {
+        onEmailConfigChange?.(cleared.emailSettings.configured);
+      }
+      const msg = 'Saved Owner Panel Gmail credentials removed. Enter a new 16-character Google App Password anytime.';
+      setEmailSaveFeedback({ type: 'success', text: msg });
+      onNotify(msg);
+      loadOverview();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to clear Gmail OTP settings';
+      setEmailSaveFeedback({ type: 'error', text: errMsg });
+      onNotify(errMsg);
+    } finally {
+      setClearingEmailCfg(false);
+    }
+  }
+
+  async function handleMemeDecision(memeId: string, decision: 'approve' | 'reject' | 'delete') {
+    try {
+      await apiFetch(`/api/owner/memes/${memeId}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      onNotify(`Meme ${decision}d successfully.`);
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to moderate meme');
+    }
+  }
+
+  async function handleTestEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    setTestingEmailOtp(true);
+    setEmailTestFeedback(null);
+    try {
+      const res = await apiFetch<{ sentTo: string }>('/api/owner/email-settings/test', {
+        method: 'POST',
+        body: JSON.stringify({ testEmail: testOtpEmail }),
+      });
+      const okMsg = `Real 6-digit test OTP sent to ${res.sentTo}! Check your Gmail inbox.`;
+      setEmailTestFeedback({ type: 'success', text: okMsg });
+      onNotify(okMsg);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Test OTP email failed';
+      setEmailTestFeedback({ type: 'error', text: errMsg });
+      onNotify(errMsg);
+    } finally {
+      setTestingEmailOtp(false);
+    }
+  }
+
+  async function handleSaveServerConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingServerCfg(true);
+    try {
+      await apiFetch('/api/owner/server-config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          customDomain: customDomainInput,
+          publicUrl: publicUrlInput,
+          androidPackageName: androidPackageInput,
+          androidSha256: androidSha256Input,
+        }),
+      });
+      onNotify('Standalone domain & Android APK AssetLinks configuration saved!');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save server configuration');
+    } finally {
+      setSavingServerCfg(false);
+    }
+  }
+
+  async function handleCreateCommunity(e: React.FormEvent) {
+    e.preventDefault();
+    if (!commName.trim()) return;
+    await apiFetch('/api/owner/communities', {
+      method: 'POST',
+      body: JSON.stringify({ name: commName, category: commCat, description: 'Official community' }),
+    });
+    setCommName('');
+    onNotify('Community created.');
+    loadOverview();
+  }
+
+  async function handleSavePlanPricing(planId: string) {
+    const draft = planDrafts[planId];
+    if (!draft) return;
+    setSavingPlanId(planId);
+    try {
+      await apiFetch(`/api/owner/subscription-plans/${planId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          priceInr: Number(draft.priceInr),
+          durationDays: Number(draft.durationDays),
+        }),
+      });
+      onNotify(`Updated ${planId} plan pricing and validity!`);
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update subscription plan');
+    } finally {
+      setSavingPlanId(null);
+    }
+  }
+
+  async function handleManageSubscription(
+    userId: string,
+    action: 'activate' | 'extend' | 'suspend' | 'cancel' | 'expire'
+  ) {
+    setManagingUserId(userId);
+    try {
+      const selectedPlan = adjPlanByUser[userId] || 'monthly';
+      const customDaysRaw = adjDaysByUser[userId];
+      const reason = adjReasonByUser[userId] || `Owner ${action} adjustment`;
+      await apiFetch('/api/owner/subscriptions/manage', {
+        method: 'POST',
+        body: JSON.stringify({
+          userId,
+          action,
+          planId: selectedPlan,
+          customDays: customDaysRaw ? Number(customDaysRaw) : undefined,
+          reason,
+        }),
+      });
+      onNotify(`Membership ${action} applied and recorded in audit log.`);
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Subscription action failed');
+    } finally {
+      setManagingUserId(null);
+    }
+  }
+
+  async function handleCreatePremiumItem(e: React.FormEvent) {
+    e.preventDefault();
+    if (!premName.trim()) return;
+    await apiFetch('/api/owner/premium-items', {
+      method: 'POST',
+      body: JSON.stringify({ name: premName, category: premCat, description: 'Included in VIBE TRIBE Premium', priceInr: 49 }),
+    });
+    setPremName('');
+    onNotify('Premium catalog item added.');
+    loadOverview();
+  }
+
+  async function handleRemovePost(postId: string) {
+    await apiFetch(`/api/owner/posts/${postId}`, { method: 'DELETE' });
+    onNotify('Post removed by moderation.');
+    loadOverview();
+  }
+
+  function isPendingManualRequest(tx: OwnerOverviewData['transactions'][number]) {
+    return (
+      (tx.status === 'pending' || tx.status === 'pending_approval') &&
+      (tx.gateway === 'manual_paytm_qr' ||
+        tx.gateway === 'manual_upi' ||
+        tx.gateway === 'paytm_qr' ||
+        Boolean(tx.utr_reference))
+    );
+  }
+
+  const pendingManualRequests = data?.transactions.filter(isPendingManualRequest) || [];
+  const pendingPaymentsCount = pendingManualRequests.length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-[#131026] border border-white/10 p-5">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Return to app"
+            className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center text-white"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div>
+            <h2 className="font-display text-2xl font-bold text-white">Owner Admin Dashboard</h2>
+            <p className="text-xs text-violet-300">
+              RBAC Protected · {currentUser.email || 'gtsudip937@gmail.com'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 p-1 rounded-2xl bg-[#0B0918] border border-white/10">
+          {(
+            [
+              ['users', 'Users'],
+              ['premium', `Premium (${data?.analytics?.premiumMembers ?? 0})`],
+              ['reports', 'Reports'],
+              ['payments', pendingPaymentsCount > 0 ? `Payments (${pendingPaymentsCount})` : 'Payments'],
+              [
+                'email',
+                data?.emailSettings?.configured || data?.emailSettings?.savedInOwnerPanel
+                  ? 'Gmail OTP'
+                  : 'Gmail OTP (Setup)',
+              ],
+              ['support', 'Support Links'],
+              ['deploy', 'Server & APK'],
+              ['content', 'Content & Store'],
+              ['logs', 'Activity Log'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSection(id)}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-medium whitespace-nowrap ${
+                section === id
+                  ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <p className="text-sm text-rose-300">{error}</p>}
+
+      {data && (
+        <>
+          {/* Platform Analytics Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="rounded-2xl bg-[#131026] border border-white/10 p-4">
+              <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-violet-400" /> Total Registrations
+              </p>
+              <p className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                {data.analytics.totalRegistrations}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#131026] border border-white/10 p-4">
+              <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-emerald-400" /> Online Now
+              </p>
+              <p className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                {data.analytics.onlineUsers}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#131026] border border-white/10 p-4">
+              <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Flag className="w-3.5 h-3.5 text-amber-400" /> Open Reports
+              </p>
+              <p className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                {data.analytics.openReports}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#131026] border border-white/10 p-4">
+              <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                <IndianRupee className="w-3.5 h-3.5 text-pink-400" /> Verified Revenue
+              </p>
+              <p className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                ₹{data.analytics.verifiedRevenueInr}
+              </p>
+            </div>
+          </div>
+
+          {/* Users Moderation Table */}
+          {section === 'users' && (
+            <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-slate-400 border-b border-white/10">
+                  <tr>
+                    <th className="py-2.5 pr-4">User</th>
+                    <th className="py-2.5 pr-4">Status</th>
+                    <th className="py-2.5 pr-4">Plans</th>
+                    <th className="py-2.5">Moderation Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {data.users.map((u) => (
+                    <tr key={u.id}>
+                      <td className="py-3 pr-4">
+                        <p className="font-semibold text-white flex items-center gap-1.5">
+                          <span>{u.displayName}</span>
+                          {u.isPremium && <VerifiedBlueBadge size="xs" />}
+                        </p>
+                        <p className="text-slate-400">
+                          @{u.username} · {u.online ? 'Online' : 'Offline'}
+                        </p>
+                      </td>
+                      <td className="py-3 pr-4 font-medium">
+                        <span
+                          className={
+                            u.status === 'active'
+                              ? 'text-emerald-300'
+                              : u.status === 'banned'
+                                ? 'text-rose-400'
+                                : 'text-amber-300'
+                          }
+                        >
+                          {u.status}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 text-slate-300">
+                        {u.isPremium ? `${u.premiumPlanName || 'Premium'}` : 'Free'}
+                      </td>
+                      <td className="py-3">
+                        {u.role === 'owner' ? (
+                          <span className="text-violet-300 font-medium">Primary Owner</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {u.status !== 'active' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleUserAction(u.id, 'unblock')}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-200"
+                              >
+                                Unblock
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUserAction(u.id, 'suspend')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-200"
+                                >
+                                  Suspend
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUserAction(u.id, 'temp_block')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-200"
+                                >
+                                  Block 24h
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUserAction(u.id, 'ban')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 text-rose-200"
+                                >
+                                  Ban
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleUserAction(u.id, 'delete')}
+                              className="px-2.5 py-1.5 rounded-lg bg-white/10 text-rose-300"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Premium Subscription & Plans Management Panel */}
+          {section === 'premium' && (
+            <div className="space-y-6">
+              {/* Revenue & Subscriber KPIs */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="rounded-2xl bg-[#131026] border border-amber-400/25 p-5">
+                  <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                    <Crown className="w-4 h-4 text-amber-300" /> Active Premium Subscribers
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                    {data.analytics.premiumMembers}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#131026] border border-emerald-400/25 p-5">
+                  <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                    <IndianRupee className="w-4 h-4 text-emerald-300" /> Total Premium Revenue
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-bold text-emerald-200 tabular-nums">
+                    ₹{data.analytics.premiumRevenueInr ?? data.analytics.verifiedRevenueInr}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#131026] border border-violet-400/25 p-5">
+                  <p className="text-xs text-slate-400">Recorded Subscription Terms</p>
+                  <p className="mt-1 font-display text-2xl font-bold text-white tabular-nums">
+                    {data.subscriptions?.length || 0}
+                  </p>
+                </div>
+              </div>
+
+              {/* Manage 5 Subscription Plans Pricing & Validity */}
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-4">
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Manage Subscription Plans (Pricing &amp; Validity)
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Update pricing (₹) or duration days live across the VIBE TRIBE Premium page.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  {(data.subscriptionPlans || []).map((plan) => {
+                    const draft = planDrafts[plan.id] || {
+                      priceInr: String(plan.priceInr),
+                      durationDays: String(plan.durationDays),
+                    };
+                    return (
+                      <div
+                        key={plan.id}
+                        className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div>
+                            <p className="text-xs font-bold text-white">{plan.name}</p>
+                            <p className="text-[11px] text-violet-300">{plan.subtitle}</p>
+                          </div>
+                          {plan.highlight && (
+                            <span className="px-2 py-0.5 rounded-full bg-pink-500/20 text-[10px] font-bold text-pink-200">
+                              {plan.highlight}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-2 text-xs">
+                          <div>
+                            <label
+                              htmlFor={`plan-price-${plan.id}`}
+                              className="block text-[11px] text-slate-400 mb-0.5"
+                            >
+                              Price (₹)
+                            </label>
+                            <input
+                              id={`plan-price-${plan.id}`}
+                              type="number"
+                              min={1}
+                              value={draft.priceInr}
+                              onChange={(e) =>
+                                setPlanDrafts((prev) => ({
+                                  ...prev,
+                                  [plan.id]: { ...draft, priceInr: e.target.value },
+                                }))
+                              }
+                              className="w-full h-9 px-2.5 rounded-lg bg-[#141028] border border-white/10 text-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`plan-days-${plan.id}`}
+                              className="block text-[11px] text-slate-400 mb-0.5"
+                            >
+                              Validity (Days)
+                            </label>
+                            <input
+                              id={`plan-days-${plan.id}`}
+                              type="number"
+                              min={1}
+                              value={draft.durationDays}
+                              onChange={(e) =>
+                                setPlanDrafts((prev) => ({
+                                  ...prev,
+                                  [plan.id]: { ...draft, durationDays: e.target.value },
+                                }))
+                              }
+                              className="w-full h-9 px-2.5 rounded-lg bg-[#141028] border border-white/10 text-white font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={savingPlanId === plan.id}
+                          onClick={() => handleSavePlanPricing(plan.id)}
+                          className="w-full h-9 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-50"
+                        >
+                          {savingPlanId === plan.id ? 'Saving...' : 'Save Plan'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Search Subscribers & Manual Admin Adjustment with Audit Log */}
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-white">
+                      Member Subscriptions &amp; Manual Corrections
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Search by name, email, or user ID · All status changes write to Admin Activity Log
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        value={premSearch}
+                        onChange={(e) => setPremSearch(e.target.value)}
+                        placeholder="Search name, email or ID..."
+                        aria-label="Search subscribers by name, email or user ID"
+                        className="h-9 pl-8 pr-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-400"
+                      />
+                    </div>
+                    <select
+                      value={premFilter}
+                      onChange={(e) =>
+                        setPremFilter(
+                          e.target.value as 'all' | 'active' | 'expired' | 'cancelled' | 'suspended'
+                        )
+                      }
+                      aria-label="Filter membership status"
+                      className="h-9 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                    >
+                      <option value="all">All Users</option>
+                      <option value="active">Active Premium</option>
+                      <option value="expired">Expired / Free</option>
+                      <option value="cancelled">Cancelled</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(() => {
+                  const q = premSearch.trim().toLowerCase();
+                  const latestSubByUser = new Map<string, OwnerSubscriptionRow>();
+                  for (const s of data.subscriptions || []) {
+                    if (!latestSubByUser.has(s.user_id)) {
+                      latestSubByUser.set(s.user_id, s);
+                    }
+                  }
+
+                  const filteredUsers = data.users.filter((u) => {
+                    const latestSub = latestSubByUser.get(u.id);
+                    const effStatus = u.isPremium
+                      ? 'active'
+                      : latestSub?.status === 'cancelled' || latestSub?.status === 'suspended'
+                        ? latestSub.status
+                        : 'expired';
+                    if (premFilter !== 'all' && effStatus !== premFilter) return false;
+                    if (!q) return true;
+                    return (
+                      u.displayName.toLowerCase().includes(q) ||
+                      u.username.toLowerCase().includes(q) ||
+                      (u.email || '').toLowerCase().includes(q) ||
+                      u.id.toLowerCase().includes(q)
+                    );
+                  });
+
+                  return (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="text-slate-400 border-b border-white/10">
+                          <tr>
+                            <th className="py-2.5 pr-4">Member / ID / Email</th>
+                            <th className="py-2.5 pr-4">Membership &amp; Plan</th>
+                            <th className="py-2.5 pr-4">Activation &amp; Expiry</th>
+                            <th className="py-2.5">Admin Actions (Audit Logged)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5">
+                          {filteredUsers.map((u) => {
+                            const latestSub = latestSubByUser.get(u.id);
+                            const selectedPlan = adjPlanByUser[u.id] || u.premiumPlanId || 'monthly';
+                            const daysLeft = getRemainingDays(u.premiumExpiresAt);
+
+                            return (
+                              <tr key={u.id}>
+                                <td className="py-3 pr-4 align-top">
+                                  <p className="font-semibold text-white flex items-center gap-1.5">
+                                    <span>{u.displayName}</span>
+                                    {u.isPremium && <VerifiedBlueBadge size="xs" />}
+                                  </p>
+                                  <p className="text-slate-400">
+                                    @{u.username} · {u.email || 'no-email'}
+                                  </p>
+                                  <p className="font-mono text-[10px] text-slate-500 mt-0.5">
+                                    ID: {u.id}
+                                  </p>
+                                </td>
+                                <td className="py-3 pr-4 align-top">
+                                  <span
+                                    className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                      u.isPremium
+                                        ? 'bg-emerald-500/20 text-emerald-200'
+                                        : latestSub?.status === 'cancelled' || latestSub?.status === 'suspended'
+                                          ? 'bg-rose-500/20 text-rose-200'
+                                          : 'bg-white/10 text-slate-300'
+                                    }`}
+                                  >
+                                    {u.isPremium
+                                      ? 'Active'
+                                      : latestSub?.status || 'Free / Expired'}
+                                  </span>
+                                  <p className="text-slate-200 mt-1 font-medium">
+                                    {u.premiumPlanName || latestSub?.plan_name || '—'}
+                                  </p>
+                                </td>
+                                <td className="py-3 pr-4 align-top text-[11px] text-slate-300">
+                                  <p>Start: {formatSubscriptionDate(u.premiumStartedAt || latestSub?.started_at)}</p>
+                                  <p>Expiry: {formatSubscriptionDate(u.premiumExpiresAt || latestSub?.expires_at)}</p>
+                                  {u.isPremium && u.premiumExpiresAt && (
+                                    <p className="text-amber-300 font-semibold mt-0.5 tabular-nums">
+                                      {daysLeft} days left
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="py-3 align-top">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <select
+                                      value={selectedPlan}
+                                      onChange={(e) =>
+                                        setAdjPlanByUser((p) => ({ ...p, [u.id]: e.target.value }))
+                                      }
+                                      aria-label={`Select plan for ${u.username}`}
+                                      className="h-8 px-2 rounded-lg bg-[#0B0918] border border-white/10 text-[11px] text-white"
+                                    >
+                                      {(data.subscriptionPlans || []).map((pl) => (
+                                        <option key={pl.id} value={pl.id}>
+                                          {pl.name} ({pl.durationDays}d)
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      placeholder="Days"
+                                      value={adjDaysByUser[u.id] || ''}
+                                      onChange={(e) =>
+                                        setAdjDaysByUser((p) => ({ ...p, [u.id]: e.target.value }))
+                                      }
+                                      aria-label={`Custom days for ${u.username}`}
+                                      className="w-16 h-8 px-2 rounded-lg bg-[#0B0918] border border-white/10 text-[11px] text-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="Audit reason..."
+                                      value={adjReasonByUser[u.id] || ''}
+                                      onChange={(e) =>
+                                        setAdjReasonByUser((p) => ({ ...p, [u.id]: e.target.value }))
+                                      }
+                                      aria-label={`Audit reason for ${u.username}`}
+                                      className="w-32 h-8 px-2 rounded-lg bg-[#0B0918] border border-white/10 text-[11px] text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={managingUserId === u.id}
+                                      onClick={() =>
+                                        handleManageSubscription(u.id, u.isPremium ? 'extend' : 'activate')
+                                      }
+                                      className="h-8 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold"
+                                    >
+                                      {u.isPremium ? 'Extend' : 'Activate'}
+                                    </button>
+                                    {u.isPremium && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={managingUserId === u.id}
+                                          onClick={() => handleManageSubscription(u.id, 'suspend')}
+                                          className="h-8 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200"
+                                        >
+                                          Suspend
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={managingUserId === u.id}
+                                          onClick={() => handleManageSubscription(u.id, 'cancel')}
+                                          className="h-8 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
+
+          {/* Reports Queue */}
+          {section === 'reports' && (
+            <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-3">
+              {data.reports.length === 0 ? (
+                <p className="text-xs text-slate-400">No complaints or reported accounts.</p>
+              ) : (
+                data.reports.map((r) => (
+                  <div
+                    key={r.id}
+                    className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-white">
+                        Target: {r.target_name} (@{r.target_username}) · Reason: {r.reason}
+                      </p>
+                      <p className="text-slate-400 mt-1">
+                        Reported by {r.reporter_name} · {r.details || 'No details'} · Status: {r.status}
+                      </p>
+                    </div>
+                    {r.status !== 'resolved' && (
+                      <button
+                        type="button"
+                        onClick={() => handleResolveReport(r.id)}
+                        className="min-h-[36px] px-4 rounded-xl bg-emerald-500/20 text-emerald-200 font-medium shrink-0"
+                      >
+                        Resolve
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* Pending Paytm Verification Queue, QR Setup & Payment Ledger */}
+          {section === 'payments' && (
+            <div className="space-y-6">
+              {/* Pending Paytm QR Payment Requests Requiring Real Bank Credit Verification */}
+              <div className="rounded-3xl bg-[#131026] border border-amber-400/30 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                      <IndianRupee className="w-5 h-5 text-amber-300" />
+                      Pending Paytm Payment Verification Requests ({pendingManualRequests.length})
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Verify the UTR &amp; exact ₹ amount inside your Paytm or Sarva Haryana Gramin Bank app before clicking Approve.
+                    </p>
+                  </div>
+                </div>
+
+                {pendingManualRequests.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-3">
+                    No pending Paytm QR verification requests right now. New user submissions will appear here immediately.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {pendingManualRequests.map((tx) => {
+                      const amtInr = tx.submitted_amount_inr || Math.round(tx.amount_paise / 100);
+                      const matchedPlan = (data.subscriptionPlans || []).find(
+                        (p) => p.id === tx.plan_id || p.priceInr === amtInr
+                      );
+                      const planDisplay = matchedPlan
+                        ? `${matchedPlan.name} (${matchedPlan.durationDays} Days)`
+                        : tx.plan_id || tx.purpose;
+                      const checkedBank = Boolean(bankVerifiedByTx[tx.id]);
+                      const isBusy = processingTxnId === tx.id;
+                      const inlineErr = decisionErrorByTx[tx.id];
+
+                      return (
+                        <div
+                          key={tx.id}
+                          className="rounded-2xl bg-[#0B0918] border border-white/10 p-4 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-bold text-white">
+                                {tx.display_name}{' '}
+                                <span className="text-xs font-normal text-slate-400">
+                                  (@{tx.username})
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                {tx.email || 'No email'} · {formatRelativeTime(tx.created_at)}
+                              </p>
+                            </div>
+                            <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/30 text-[11px] font-bold text-amber-200 tabular-nums text-right">
+                              ₹{amtInr} · {planDisplay}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs p-3 rounded-xl bg-[#141028] border border-white/10">
+                            <div>
+                              <span className="block text-[10px] text-slate-400">UTR / Reference ID</span>
+                              <span className="font-mono font-bold text-sky-300 select-all">
+                                {tx.utr_reference || tx.order_id}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px] text-slate-400">Payer UPI ID</span>
+                              <span className="text-slate-200">
+                                {tx.payer_upi_id || 'Not provided'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {tx.screenshot_url ? (
+                            <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#141028] border border-white/10">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <img
+                                  src={tx.screenshot_url}
+                                  alt={`Payment proof for UTR ${tx.utr_reference || tx.id}`}
+                                  className="w-12 h-12 rounded-lg object-cover border border-white/15 shrink-0"
+                                />
+                                <div className="text-xs min-w-0">
+                                  <p className="font-semibold text-white">Optional Screenshot Attached</p>
+                                  <p className="text-[11px] text-slate-400 truncate">Inspect proof image before accepting</p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewScreenshotUrl(tx.screenshot_url || null)}
+                                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-sky-200 shrink-0"
+                              >
+                                View Image
+                              </button>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-slate-400 italic">
+                              No screenshot attached (verify using UTR in Paytm / bank statement).
+                            </p>
+                          )}
+
+                          <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-xs text-emerald-100 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checkedBank}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setBankVerifiedByTx((prev) => ({
+                                  ...prev,
+                                  [tx.id]: checked,
+                                }));
+                                if (checked) {
+                                  setDecisionErrorByTx((prev) => {
+                                    const next = { ...prev };
+                                    delete next[tx.id];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className="mt-0.5 rounded accent-emerald-500"
+                            />
+                            <span>
+                              I checked my Paytm / Sarva Haryana Gramin Bank account and confirmed real credit of{' '}
+                              <strong>₹{amtInr}</strong> for UTR{' '}
+                              <strong className="font-mono">{tx.utr_reference || tx.order_id}</strong> ({planDisplay}).
+                            </span>
+                          </label>
+
+                          {inlineErr && (
+                            <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-400/30 rounded-xl px-3 py-2">
+                              {inlineErr}
+                            </p>
+                          )}
+
+                          <input
+                            type="text"
+                            value={decisionNoteByTx[tx.id] || ''}
+                            onChange={(e) =>
+                              setDecisionNoteByTx((prev) => ({
+                                ...prev,
+                                [tx.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Optional verification / rejection note..."
+                            aria-label={`Verification note for ${tx.username}`}
+                            className="w-full h-9 px-3 rounded-xl bg-[#141028] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                          />
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handlePaymentDecision(tx.id, 'approve')}
+                              className={`flex-1 min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                                checkedBank
+                                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold'
+                                  : 'bg-emerald-500/20 text-emerald-200/90 border border-emerald-400/30'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              {isBusy ? 'Activating...' : 'Accept & Activate Plan'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handlePaymentDecision(tx.id, 'reject')}
+                              className="min-h-[40px] px-4 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/25 text-xs font-semibold text-rose-200 flex items-center justify-center gap-1.5"
+                            >
+                              <XCircle className="w-4 h-4" /> Reject
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Owner Official Paytm QR Preview & Settings */}
+              <form
+                onSubmit={handleSavePaymentSettings}
+                className="rounded-3xl bg-[#131026] border border-white/10 p-6 grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start"
+              >
+                <div className="flex flex-col items-center gap-3 p-4 rounded-2xl bg-[#0B0918] border border-white/10">
+                  <img
+                    src={qrImageUrl || '/assets/payments/paytm_qr_square.jpg'}
+                    alt="Official Paytm Payment QR Code"
+                    className="w-48 h-60 object-contain rounded-xl bg-white p-1.5"
+                  />
+
+                  <label className="w-full min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    Replace QR Image
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleQrImageUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                  <div className="w-full grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setQrImageUrl('/assets/payments/paytm_qr_square.jpg')}
+                      className={`h-8 rounded-lg text-[11px] font-medium border ${
+                        qrImageUrl === '/assets/payments/paytm_qr_square.jpg' || !qrImageUrl
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Use Square QR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQrImageUrl('/assets/payments/paytm_qr_full.jpg')}
+                      className={`h-8 rounded-lg text-[11px] font-medium border ${
+                        qrImageUrl === '/assets/payments/paytm_qr_full.jpg'
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Use Full Card
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-white">
+                      Official Paytm QR &amp; UPI Receiver Setup
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      This exact Paytm QR image (Payee: {payeeName}, UPI: {upiId || 'sudip0007@ptyes'}) is displayed directly to users during checkout.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="owner-upi-id" className="block text-xs text-slate-300 mb-1">
+                        Official UPI ID
+                      </label>
+                      <input
+                        id="owner-upi-id"
+                        type="text"
+                        value={upiId}
+                        onChange={(e) => setUpiId(e.target.value)}
+                        placeholder="sudip0007@ptyes"
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="owner-payee-name" className="block text-xs text-slate-300 mb-1">
+                        Display Payee Name
+                      </label>
+                      <input
+                        id="owner-payee-name"
+                        type="text"
+                        value={payeeName}
+                        onChange={(e) => setPayeeName(e.target.value)}
+                        placeholder="Sudip Dutta"
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="owner-pay-instr" className="block text-xs text-slate-300 mb-1">
+                      Payment Instructions Shown to Buyers
+                    </label>
+                    <input
+                      id="owner-pay-instr"
+                      type="text"
+                      value={qrInstructions}
+                      onChange={(e) => setQrInstructions(e.target.value)}
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingQr}
+                    className="h-11 px-6 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
+                  >
+                    {savingQr ? 'Saving...' : 'Save Payment Settings'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Complete Payment Ledger & History */}
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 overflow-x-auto space-y-3">
+                <h3 className="font-display text-base font-bold text-white">
+                  All Payment Transactions History
+                </h3>
+                {data.transactions.length === 0 ? (
+                  <p className="text-xs text-slate-400">No verified or pending payment records yet.</p>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-slate-400 border-b border-white/10">
+                      <tr>
+                        <th className="py-2 pr-4">Member</th>
+                        <th className="py-2 pr-4">UTR / Order</th>
+                        <th className="py-2 pr-4">Plan</th>
+                        <th className="py-2 pr-4">Amount</th>
+                        <th className="py-2 pr-4">Status &amp; Note</th>
+                        <th className="py-2 pr-4">Time</th>
+                        <th className="py-2">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {data.transactions.map((tx) => {
+                        const pendingRow = isPendingManualRequest(tx);
+                        const rowChecked = Boolean(bankVerifiedByTx[tx.id]);
+                        return (
+                          <tr key={tx.id}>
+                            <td className="py-2.5 pr-4">
+                              <p className="text-white font-medium">{tx.display_name}</p>
+                              <p className="text-[11px] text-slate-400">@{tx.username}</p>
+                            </td>
+                            <td className="py-2.5 pr-4 font-mono">
+                              <p className="text-violet-300">{tx.utr_reference || tx.order_id}</p>
+                              {tx.payer_upi_id && (
+                                <p className="text-[11px] text-slate-400">{tx.payer_upi_id}</p>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-300">{tx.plan_id || tx.purpose}</td>
+                            <td className="py-2.5 pr-4 font-mono tabular-nums">
+                              ₹{tx.submitted_amount_inr || (tx.amount_paise / 100).toFixed(0)}
+                            </td>
+                            <td className="py-2.5 pr-4">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                  tx.status === 'verified'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : pendingRow
+                                      ? 'bg-amber-500/15 text-amber-300'
+                                      : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {tx.status}
+                              </span>
+                              {tx.owner_note && (
+                                <p className="text-[10px] text-slate-400 mt-0.5">{tx.owner_note}</p>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-400">
+                              {formatRelativeTime(tx.created_at)}
+                            </td>
+                            <td className="py-2.5">
+                              {pendingRow ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <label className="inline-flex items-center gap-1 text-[10px] text-emerald-200 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={rowChecked}
+                                      onChange={(e) =>
+                                        setBankVerifiedByTx((prev) => ({
+                                          ...prev,
+                                          [tx.id]: e.target.checked,
+                                        }))
+                                      }
+                                      className="accent-emerald-500"
+                                    />
+                                    Credited
+                                  </label>
+                                  <button
+                                    type="button"
+                                    disabled={processingTxnId === tx.id}
+                                    onClick={() => handlePaymentDecision(tx.id, 'approve')}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-200 font-semibold text-[11px]"
+                                  >
+                                    Accept
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={processingTxnId === tx.id}
+                                    onClick={() => handlePaymentDecision(tx.id, 'reject')}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold text-[11px]"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-500">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Owner Gmail OTP Delivery Configuration & Live Test */}
+          {section === 'email' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form
+                onSubmit={handleSaveEmailSettings}
+                className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                      <Mail className="w-5 h-5 text-pink-400" />
+                      Gmail Verification &amp; 6-Digit OTP Settings
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Automatic Google Sign-In &amp; Gmail email verification already work automatically with zero password needed. Optionally save a valid 16-character Google App Password (or Resend API Key) here once—or in your server <span className="font-mono text-slate-300">.env</span> file—if you also want 6-digit numeric OTP codes sent from your Gmail.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${
+                      data.emailSettings?.savedInOwnerPanel || data.emailSettings?.configured
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-sky-500/20 text-sky-200'
+                    }`}
+                  >
+                    {data.emailSettings?.savedInOwnerPanel || data.emailSettings?.configured
+                      ? '6-Digit OTP Active'
+                      : 'Auto Google/Email Active'}
+                  </span>
+                </div>
+
+                {/* Private Google Cloud Vault Auto-Restore Card */}
+                <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-violet-400/25 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <p className="font-semibold text-white flex items-center gap-1.5">
+                      <Cloud className="w-4 h-4 text-violet-300 shrink-0" />
+                      Private Cloud Vault (1-Time Auto-Restore)
+                    </p>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {vaultLinked
+                        ? 'Linked with gtsudip937@gmail.com — saving your App Password backs it up securely in Cloud Vault and auto-restores across server restarts.'
+                        : 'Link your Owner Google account once so your App Password stays synced in Cloud Vault and restores automatically after any server restart.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingCloudVault}
+                    onClick={handleSyncCloudVault}
+                    className="h-9 px-3.5 rounded-xl bg-violet-500/25 hover:bg-violet-500/35 border border-violet-400/35 text-[11px] font-semibold text-white flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingCloudVault ? 'animate-spin' : ''}`} />
+                    {syncingCloudVault
+                      ? 'Syncing...'
+                      : vaultLinked
+                        ? 'Restore / Sync Vault'
+                        : 'Link Google Vault'}
+                  </button>
+                </div>
+
+                {emailSaveFeedback && (
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2 ${
+                      emailSaveFeedback.type === 'success'
+                        ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                        : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
+                    }`}
+                  >
+                    {emailSaveFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{emailSaveFeedback.text}</span>
+                  </div>
+                )}
+
+                {data.emailSettings?.savedAppPasswordInOwnerPanel || data.emailSettings?.configured ? (
+                  <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-emerald-200 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4" />
+                        {data.emailSettings.savedAppPasswordInOwnerPanel
+                          ? `App Password Saved Forever (${data.emailSettings.maskedAppPassword || '•••• •••• ••••'})`
+                          : 'Gmail OTP Active & Ready'}
+                      </p>
+                      <p className="text-[11px] text-emerald-100/80">
+                        Verified sender: {data.emailSettings.gmailUser || 'gtsudip937@gmail.com'}
+                        {data.emailSettings.savedAt ? ` · Updated ${formatRelativeTime(data.emailSettings.savedAt)}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowChangeAppPass((s) => !s)}
+                        className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
+                      >
+                        {showChangeAppPass ? 'Keep Saved Password' : 'Change App Password'}
+                      </button>
+                      {data.emailSettings.savedInOwnerPanel && (
+                        <button
+                          type="button"
+                          disabled={clearingEmailCfg}
+                          onClick={handleClearEmailSettings}
+                          className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium text-rose-200 disabled:opacity-50"
+                        >
+                          {clearingEmailCfg ? 'Removing...' : 'Remove'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-400/25 text-xs text-sky-100 leading-relaxed">
+                    <strong>Automatic Gmail Verification is ON (Zero Setup Needed):</strong> Users can sign in with Google or verify via automatic Gmail verification links right now without any App Password. Optional: paste a valid 16-character Google App Password (or Resend API key) below only if you want 6-digit numeric OTP emails too.
+                  </div>
+                )}
+
+                {((!data.emailSettings?.savedAppPasswordInOwnerPanel && !data.emailSettings?.configured) || showChangeAppPass) && (
+                  <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-violet-400/20 text-[11px] text-slate-300 leading-relaxed space-y-1">
+                    <p className="font-semibold text-white">16-Character Google App Password kaise banaye (sirf 1 baar):</p>
+                    <p>1. Google Account → Security → <strong>2-Step Verification</strong> ON karein.</p>
+                    <p>2. Phir <strong>App passwords</strong> kholein → App name &ldquo;VIBE TRIBE&rdquo; likhein → Create.</p>
+                    <p>3. Jo 16-letter code milega (jaise <span className="font-mono text-pink-300">abcd efgh ijkl mnop</span>) wo neeche paste karein (normal Gmail password kaam nahi karta).</p>
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="owner-gmail-user" className="block text-xs text-slate-300 mb-1">
+                    Sender Gmail Address
+                  </label>
+                  <input
+                    id="owner-gmail-user"
+                    type="email"
+                    required
+                    value={gmailUser}
+                    onChange={(e) => setGmailUser(e.target.value)}
+                    placeholder="gtsudip937@gmail.com"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                  />
+                </div>
+
+                {((!data.emailSettings?.savedAppPasswordInOwnerPanel && !data.emailSettings?.configured) || showChangeAppPass) && (
+                  <div>
+                    <label htmlFor="owner-gmail-app-pass" className="block text-xs text-slate-300 mb-1">
+                      16-Character Google App Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="owner-gmail-app-pass"
+                        type={showGmailAppPass ? 'text' : 'password'}
+                        value={gmailAppPassword}
+                        onChange={(e) => setGmailAppPassword(e.target.value)}
+                        placeholder="abcd efgh ijkl mnop"
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowGmailAppPass((s) => !s)}
+                        aria-label={showGmailAppPass ? 'Hide App Password' : 'Show App Password'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
+                      >
+                        {showGmailAppPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="owner-resend-key" className="block text-xs text-slate-300 mb-1">
+                    Optional Resend API Key (alternative to Gmail SMTP)
+                  </label>
+                  <input
+                    id="owner-resend-key"
+                    type="password"
+                    value={resendApiKey}
+                    onChange={(e) => setResendApiKey(e.target.value)}
+                    placeholder={data.emailSettings?.hasResendApiKey ? 'Resend key saved' : 're_... (optional)'}
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white font-mono"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingEmailCfg}
+                  className="h-11 px-6 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {savingEmailCfg
+                    ? 'Verifying & Saving...'
+                    : (data.emailSettings?.savedAppPasswordInOwnerPanel || data.emailSettings?.configured) && !showChangeAppPass
+                      ? 'Update Sender Settings'
+                      : 'Verify & Save Gmail OTP Forever'}
+                </button>
+              </form>
+
+              <form
+                onSubmit={handleTestEmailOtp}
+                className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-4 self-start"
+              >
+                <div>
+                  <h3 className="font-display text-lg font-bold text-white">Send Live Test OTP</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Verify immediately that real 6-digit OTP emails land in your Gmail inbox.
+                  </p>
+                </div>
+
+                {emailTestFeedback && (
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2 ${
+                      emailTestFeedback.type === 'success'
+                        ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                        : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
+                    }`}
+                  >
+                    {emailTestFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{emailTestFeedback.text}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="test-otp-email" className="block text-xs text-slate-300 mb-1">
+                    Recipient Gmail Address
+                  </label>
+                  <input
+                    id="test-otp-email"
+                    type="email"
+                    required
+                    value={testOtpEmail}
+                    onChange={(e) => setTestOtpEmail(e.target.value)}
+                    placeholder="gtsudip937@gmail.com"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={testingEmailOtp || !data.emailSettings?.configured}
+                  className="h-11 px-6 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-45 text-xs font-semibold text-white"
+                >
+                  {testingEmailOtp ? 'Sending Test OTP...' : 'Send Test OTP Email'}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* Owner Support Channel Links (WhatsApp, Instagram, Telegram) */}
+          {section === 'support' && (
+            <form
+              onSubmit={handleSaveSupportSettings}
+              className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-5 max-w-3xl"
+            >
+              <div>
+                <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                  <Headphones className="w-5 h-5 text-pink-400" />
+                  Support Channel Links (WhatsApp, Instagram &amp; Telegram)
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Add or update your official WhatsApp number/link, Instagram handle/URL, and Telegram handle/URL anytime. Users see these inside the Support menu.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="sup-wa" className="block text-xs text-slate-300 mb-1">
+                    WhatsApp Link or Phone Number
+                  </label>
+                  <input
+                    id="sup-wa"
+                    type="text"
+                    value={whatsappUrl}
+                    onChange={(e) => setWhatsappUrl(e.target.value)}
+                    placeholder="+91 9876543210 or https://wa.me/91..."
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="sup-ig" className="block text-xs text-slate-300 mb-1">
+                    Instagram URL or @username
+                  </label>
+                  <input
+                    id="sup-ig"
+                    type="text"
+                    value={instagramUrl}
+                    onChange={(e) => setInstagramUrl(e.target.value)}
+                    placeholder="@sudip.vibe or https://instagram.com/..."
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="sup-tg" className="block text-xs text-slate-300 mb-1">
+                    Telegram URL or @username
+                  </label>
+                  <input
+                    id="sup-tg"
+                    type="text"
+                    value={telegramUrl}
+                    onChange={(e) => setTelegramUrl(e.target.value)}
+                    placeholder="@vibetribe_support or https://t.me/..."
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="sup-email" className="block text-xs text-slate-300 mb-1">
+                    Support Email
+                  </label>
+                  <input
+                    id="sup-email"
+                    type="email"
+                    value={supportEmail}
+                    onChange={(e) => setSupportEmail(e.target.value)}
+                    placeholder="gtsudip937@gmail.com"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="sup-note" className="block text-xs text-slate-300 mb-1">
+                  Support Welcome Message
+                </label>
+                <input
+                  id="sup-note"
+                  type="text"
+                  value={supportNote}
+                  onChange={(e) => setSupportNote(e.target.value)}
+                  placeholder="Need help with your account or payment? Contact us anytime."
+                  className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSupport}
+                className="h-11 px-6 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
+              >
+                {savingSupport ? 'Saving Support Links...' : 'Save Support Links'}
+              </button>
+            </form>
+          )}
+
+          {/* Manage Communities, Premium Items & Posts */}
+          {section === 'content' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-5">
+                <form onSubmit={handleCreateCommunity} className="space-y-3">
+                  <h3 className="font-display text-base font-bold text-white">Create Community</h3>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={commName}
+                      onChange={(e) => setCommName(e.target.value)}
+                      placeholder="Community name"
+                      className="flex-1 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      value={commCat}
+                      onChange={(e) => setCommCat(e.target.value)}
+                      placeholder="Category"
+                      className="w-32 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      className="h-10 px-3 rounded-xl bg-violet-600 text-xs font-semibold text-white flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add
+                    </button>
+                  </div>
+                </form>
+
+                <form onSubmit={handleCreatePremiumItem} className="space-y-3 pt-4 border-t border-white/10">
+                  <h3 className="font-display text-base font-bold text-white">Add Premium Item</h3>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={premName}
+                      onChange={(e) => setPremName(e.target.value)}
+                      placeholder="Item name"
+                      className="flex-1 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      value={premCat}
+                      onChange={(e) => setPremCat(e.target.value)}
+                      placeholder="Category"
+                      className="w-32 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      className="h-10 px-3 rounded-xl bg-pink-600 text-xs font-semibold text-white flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-5">
+                <div className="space-y-3">
+                  <h3 className="font-display text-base font-bold text-white">Content Moderation</h3>
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {data.posts.map((p) => (
+                      <div
+                        key={p.id}
+                        className="p-3 rounded-xl bg-[#0B0918] border border-white/5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-white truncate">{p.display_name}</p>
+                          <p className="text-slate-400 truncate">{p.caption}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePost(p.id)}
+                          aria-label={`Remove post ${p.id}`}
+                          className="p-2 rounded-lg bg-rose-500/15 text-rose-200 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-white/10 space-y-3">
+                  <h3 className="font-display text-base font-bold text-white">
+                    User Meme Moderation ({data.userMemes?.length || 0})
+                  </h3>
+                  {!data.userMemes || data.userMemes.length === 0 ? (
+                    <p className="text-xs text-slate-400">No user-uploaded memes waiting for review.</p>
+                  ) : (
+                    <div className="space-y-2 max-h-60 overflow-y-auto">
+                      {data.userMemes.map((meme) => (
+                        <div
+                          key={meme.id}
+                          className="p-3 rounded-xl bg-[#0B0918] border border-white/10 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-white truncate">
+                              {meme.title} · <span className="text-violet-300">{meme.category}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              by @{meme.authorUsername || 'user'} · Top: &ldquo;{meme.topText}&rdquo; · Status:{' '}
+                              <span
+                                className={
+                                  meme.status === 'approved'
+                                    ? 'text-emerald-300'
+                                    : meme.status === 'rejected'
+                                      ? 'text-rose-300'
+                                      : 'text-amber-300'
+                                }
+                              >
+                                {meme.status}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {meme.status !== 'approved' && (
+                              <button
+                                type="button"
+                                onClick={() => handleMemeDecision(meme.id, 'approve')}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-200 font-semibold"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {meme.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => handleMemeDecision(meme.id, 'reject')}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 font-semibold"
+                              >
+                                Reject
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleMemeDecision(meme.id, 'delete')}
+                              aria-label={`Delete meme ${meme.title}`}
+                              className="p-1.5 rounded-lg bg-rose-500/15 text-rose-200"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Standalone Custom Domain Server & Android APK Configuration */}
+          {section === 'deploy' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form
+                onSubmit={handleSaveServerConfig}
+                className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-4"
+              >
+                <div>
+                  <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                    <Server className="w-5 h-5 text-violet-400" />
+                    Standalone Custom Domain &amp; APK Settings
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Bind VIBE TRIBE to your own dedicated domain and configure Android Digital Asset Links for full-screen APK launch.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-[#0B0918] border border-white/10">
+                    <span className="text-slate-400 block">Runtime Mode</span>
+                    <strong className="text-white">{data.serverConfig?.nodeEnv || 'production'}</strong>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#0B0918] border border-white/10">
+                    <span className="text-slate-400 block">Standalone Bundle</span>
+                    <strong className={data.serverConfig?.distBuilt ? 'text-emerald-300' : 'text-amber-300'}>
+                      {data.serverConfig?.distBuilt ? 'Built (dist/ ready)' : 'Run npm run build:standalone'}
+                    </strong>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="owner-custom-domain" className="block text-xs text-slate-300 mb-1">
+                    Custom Domain (without https://)
+                  </label>
+                  <input
+                    id="owner-custom-domain"
+                    type="text"
+                    value={customDomainInput}
+                    onChange={(e) => setCustomDomainInput(e.target.value)}
+                    placeholder="vibetribe.in"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="owner-public-url" className="block text-xs text-slate-300 mb-1">
+                    Full Public Website URL (HTTPS)
+                  </label>
+                  <input
+                    id="owner-public-url"
+                    type="url"
+                    value={publicUrlInput}
+                    onChange={(e) => setPublicUrlInput(e.target.value)}
+                    placeholder="https://vibetribe.in"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="owner-apk-pkg" className="block text-xs text-slate-300 mb-1">
+                      Android APK Package ID
+                    </label>
+                    <input
+                      id="owner-apk-pkg"
+                      type="text"
+                      value={androidPackageInput}
+                      onChange={(e) => setAndroidPackageInput(e.target.value)}
+                      placeholder="com.vibetribe.app"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="owner-apk-sha" className="block text-xs text-slate-300 mb-1">
+                      APK Signing SHA-256 Fingerprint
+                    </label>
+                    <input
+                      id="owner-apk-sha"
+                      type="text"
+                      value={androidSha256Input}
+                      onChange={(e) => setAndroidSha256Input(e.target.value)}
+                      placeholder="AA:BB:CC:... (for TWA assetlinks)"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white font-mono placeholder:text-slate-500"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingServerCfg}
+                  className="h-11 px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {savingServerCfg ? 'Saving...' : 'Save Domain & APK Settings'}
+                </button>
+              </form>
+
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-4">
+                <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                  <Smartphone className="w-5 h-5 text-pink-400" />
+                  Independent Server &amp; Android APK Launch Kit
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Everything is prepared in your repository to run VIBE TRIBE 100% independently on your own Linux VPS / Docker host with your own domain, SSL certificate, auto-restart service, and native Android APK (`android-apk/`).
+                </p>
+
+                <div className="space-y-2.5 text-xs">
+                  <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-1.5">
+                    <p className="font-semibold text-violet-200">1. Separate Custom-Domain VPS Auto-Setup</p>
+                    <code className="block p-2 rounded-lg bg-black/50 text-[11px] font-mono text-emerald-300 break-all">
+                      sudo bash deploy/setup-vps.sh {customDomainInput || 'yourdomain.com'}
+                    </code>
+                    <p className="text-[11px] text-slate-400">
+                      Or run via Docker Compose (`docker compose up -d --build`) / PM2 (`pm2 start ecosystem.config.cjs`). Persistent SQLite &amp; uploads stay in <span className="font-mono text-slate-200">{data.serverConfig?.dataDir || './data'}</span>.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-1.5">
+                    <p className="font-semibold text-pink-200">2. Compile Native Android `.apk` (`android-apk/`)</p>
+                    <code className="block p-2 rounded-lg bg-black/50 text-[11px] font-mono text-emerald-300 break-all">
+                      cd android-apk &amp;&amp; ./gradlew assembleDebug -PVIBE_TRIBE_URL={publicUrlInput || `https://${customDomainInput || 'yourdomain.com'}`}
+                    </code>
+                    <p className="text-[11px] text-slate-400">
+                      Or push to GitHub and trigger the included <span className="font-mono text-slate-200">Build VIBE TRIBE APK</span> Action to download a compiled `.apk` directly without installing Android Studio locally.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Admin Activity Log */}
+          {section === 'logs' && (
+            <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-2">
+              {data.logs.length === 0 ? (
+                <p className="text-xs text-slate-400">No admin activity logged yet.</p>
+              ) : (
+                data.logs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="p-3 rounded-xl bg-[#0B0918] border border-white/5 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <span className="font-mono text-violet-300">{log.action}</span>
+                      <span className="text-slate-300 ml-2">{log.details}</span>
+                    </div>
+                    <span className="text-slate-400">{formatRelativeTime(log.created_at)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </>
+      )}
+      {previewScreenshotUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="User Payment Screenshot Preview"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+          onClick={() => setPreviewScreenshotUrl(null)}
+        >
+          <div
+            className="max-w-md w-full rounded-3xl bg-[#141028] border border-white/15 p-3 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold text-white">Submitted Payment Screenshot</span>
+              <button
+                type="button"
+                onClick={() => setPreviewScreenshotUrl(null)}
+                aria-label="Close screenshot preview"
+                className="p-1.5 rounded-lg bg-white/10 text-slate-200 hover:text-white"
+              >
+                <XCircle className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewScreenshotUrl}
+              alt="Submitted user payment screenshot"
+              className="w-full max-h-[80vh] object-contain rounded-2xl bg-black"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

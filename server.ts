@@ -1,0 +1,218 @@
+import 'dotenv/config';
+import express from 'express';
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { db, getServerDeploymentConfig } from './server/db.ts';
+import { attachWebSocketServer } from './server/ws.ts';
+import { authRouter } from './server/routes/auth.ts';
+import { socialRouter } from './server/routes/social.ts';
+import { storiesRouter } from './server/routes/stories.ts';
+import { mediaRouter } from './server/routes/media.ts';
+import { chatRouter } from './server/routes/chat.ts';
+import { paymentsRouter, razorpayWebhookHandler } from './server/routes/payments.ts';
+import { ownerRouter } from './server/routes/owner.ts';
+import { groupsRouter } from './server/routes/groups.ts';
+import { checkRateLimit } from './server/authUtils.ts';
+import {
+  buildAllowedOriginsSet,
+  buildAndroidAssetLinks,
+  isOriginAllowedForRequest,
+} from './src/lib/standalone.ts';
+
+async function startServer() {
+  const app = express();
+  const host = (process.env.HOST || '0.0.0.0').trim();
+  const port = Number(process.env.PORT || 3000);
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+
+  // Security & standalone headers (allows cross-origin media inside native Android APK WebViews)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+    const isCrossOriginMedia =
+      req.path.startsWith('/api/media/file/') ||
+      req.path.startsWith('/assets/') ||
+      req.path === '/manifest.webmanifest' ||
+      req.path === '/.well-known/assetlinks.json';
+    res.setHeader('Cross-Origin-Resource-Policy', isCrossOriginMedia ? 'cross-origin' : 'same-origin');
+    next();
+  });
+
+  // Dynamic CORS for configured custom domains and native APK WebView origins
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const cfg = getServerDeploymentConfig();
+      const allowedOrigins = buildAllowedOriginsSet({
+        APP_URL: process.env.APP_URL,
+        PUBLIC_URL: process.env.PUBLIC_URL,
+        CUSTOM_DOMAIN: process.env.CUSTOM_DOMAIN,
+        ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
+        dbCustomDomain: cfg.customDomain,
+        dbPublicUrl: cfg.publicUrl,
+      });
+      const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString();
+      const hasBearerAuth = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+      const check = isOriginAllowedForRequest({
+        origin,
+        host: reqHost,
+        hasBearerAuth: hasBearerAuth || req.method === 'OPTIONS' || req.method === 'GET',
+        allowedOrigins,
+      });
+      if (check.allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Raw body webhook MUST precede express.json()
+  app.post('/api/payments/webhook', ...razorpayWebhookHandler);
+
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+  // Global API rate-limiting + CSRF Origin check on mutating API calls
+  app.use('/api', (req, res, next) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`api_global:${ip}`, 240, 60 * 1000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Slow down requests and retry shortly.' });
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      const origin = req.headers.origin;
+      const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+      const cfg = getServerDeploymentConfig();
+      const allowedOrigins = buildAllowedOriginsSet({
+        APP_URL: process.env.APP_URL,
+        PUBLIC_URL: process.env.PUBLIC_URL,
+        CUSTOM_DOMAIN: process.env.CUSTOM_DOMAIN,
+        ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
+        dbCustomDomain: cfg.customDomain,
+        dbPublicUrl: cfg.publicUrl,
+      });
+      const hasBearerAuth =
+        typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+      const originDecision = isOriginAllowedForRequest({
+        origin,
+        host: reqHost,
+        hasBearerAuth,
+        allowedOrigins,
+      });
+
+      if (!originDecision.allowed) {
+        res.status(403).json({ error: 'Cross-origin mutation blocked by security policy.' });
+        return;
+      }
+    }
+    next();
+  });
+
+  // Android Digital Asset Links for Trusted Web Activity (APK) verification on custom domain
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const cfg = getServerDeploymentConfig();
+    const fingerprints = (cfg.androidSha256 || '')
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const links = buildAndroidAssetLinks({
+      packageName: cfg.androidPackageName || 'com.vibetribe.app',
+      sha256Fingerprints: fingerprints,
+    });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.json(links);
+  });
+
+  app.get('/api/health', (_req, res) => {
+    const cfg = getServerDeploymentConfig();
+    res.json({
+      ok: true,
+      service: 'VIBE TRIBE',
+      mode: isProd ? 'production' : 'development',
+      customDomain: cfg.customDomain || null,
+      publicUrl: cfg.publicUrl || null,
+      uptimeSec: Math.floor(process.uptime()),
+    });
+  });
+
+  app.use('/api/auth', authRouter);
+  app.use('/api/social', socialRouter);
+  app.use('/api/stories', storiesRouter);
+  app.use('/api/media', mediaRouter);
+  app.use('/api/chat', chatRouter);
+  app.use('/api/payments', paymentsRouter);
+  app.use('/api/owner', ownerRouter);
+  app.use('/api/groups', groupsRouter);
+
+  // Unknown API route 404 (never fall through to HTML)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // API error handler (multer errors, etc.)
+  app.use('/api', (err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(400).json({ error: err.message || 'Invalid API request.' });
+  });
+
+  const httpServer = http.createServer(app);
+  attachWebSocketServer(httpServer);
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(port, host, () => {
+    console.log(`VIBE TRIBE standalone server [${isProd ? 'production' : 'development'}] listening on http://${host}:${port}`);
+  });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+startServer();

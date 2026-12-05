@@ -1,0 +1,6 @@
+{
+  "name": "VIBE TRIBE",
+  "description": "Your World, Your People. A modern social networking platform with real-time messaging, stories, WebRTC calling, camera studio, and creator marketplace.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-server
+data
+.git
+.env
+.playwright-cli
+.aistudio
+android-apk/.gradle
+android-apk/app/build
+android-apk/build
+*.log

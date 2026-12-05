@@ -1,0 +1,19 @@
+services:
+  vibetribe:
+    build: .
+    container_name: vibetribe-standalone
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATA_DIR: /app/data
+    volumes:
+      - vibetribe_data:/app/data
+
+volumes:
+  vibetribe_data:

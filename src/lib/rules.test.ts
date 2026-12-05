@@ -1,0 +1,370 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  INITIAL_FILTERS,
+  ALL_CATALOG_FILTERS,
+  FILTER_CATEGORIES,
+  canUseFilter,
+  buildCanvasFilterString,
+} from './filters';
+import {
+  DEFAULT_SUBSCRIPTION_PLANS,
+  ULTIMATE_FEATURE_STATS,
+  FREE_VS_PREMIUM_MATRIX,
+  computeSubscriptionPeriod,
+  isValidSubscriptionPlanId,
+} from './subscriptions';
+import {
+  EFFECTS_CATALOG,
+  TEMPLATES_CATALOG,
+  canUseEffect,
+  canUseTemplate,
+} from './effectsAndTemplates';
+import {
+  GIF_LIBRARY,
+  MEME_LIBRARY,
+  EXCLUSIVE_EMOJIS,
+  canAccessMediaAsset,
+  encodeRichMediaToken,
+  extractRichMediaFromText,
+} from './mediaStickers';
+import {
+  NICKNAME_DESIGNS,
+  UNICODE_FONT_STYLES,
+  transformNicknameText,
+  validateCustomNickname,
+} from './nicknames';
+import {
+  GROUP_THEMES,
+  canUseGroupTheme,
+  canEditGroupSettings,
+} from './groupThemes';
+import { SUPPORTED_LANGUAGES, getTranslations, isRtlLanguage } from './i18n';
+import {
+  normalizeE164,
+  normalizeEmail,
+  maskPhoneNumber,
+  validatePasswordStrength,
+  sanitizeUtrReference,
+  isValidUpiId,
+  isOtpExpired,
+  getResendRemainingSec,
+  isPathInsideDir,
+  canViewUserProfile,
+  canDownloadUserMedia,
+  canInitiatePurchase,
+  normalizeSupportLink,
+  validateManualPaytmSubmission,
+} from './security';
+import {
+  USERNAME_CHANGE_COOLDOWN_MS,
+  validateUsernameFormat,
+  getUsernameCooldownRemainingMs,
+  formatCooldownRemaining,
+  generateUsernameCandidates,
+} from './username';
+import { sanitizeBioLinks } from './bioLinks';
+import {
+  normalizeGoogleAppPassword,
+  maskGoogleAppPassword,
+  resolveEmailDeliveryConfig,
+} from './emailConfig';
+
+test('filters catalog has 20 categories and 220+ distinct filters (15 free + 205+ premium)', () => {
+  assert.equal(INITIAL_FILTERS.length, 20);
+  assert.equal(FILTER_CATEGORIES.length, 20);
+  const freeFilters = INITIAL_FILTERS.filter((f) => f.tier === 'free');
+  const initialPremium = INITIAL_FILTERS.filter((f) => f.tier === 'premium');
+  assert.equal(freeFilters.length, 15);
+  assert.equal(initialPremium.length, 5);
+  assert.ok(ALL_CATALOG_FILTERS.length >= 220);
+  const uniqueIds = new Set(ALL_CATALOG_FILTERS.map((f) => f.id));
+  assert.equal(uniqueIds.size, ALL_CATALOG_FILTERS.length);
+  assert.ok(ALL_CATALOG_FILTERS.filter((f) => f.tier === 'premium').length >= 200);
+});
+
+test('subscription plans, ultimate feature stats, and comparison matrix match requirements', () => {
+  assert.equal(DEFAULT_SUBSCRIPTION_PLANS.length, 5);
+  assert.deepEqual(
+    DEFAULT_SUBSCRIPTION_PLANS.map((p) => ({ id: p.id, days: p.durationDays, price: p.priceInr })),
+    [
+      { id: 'weekly', days: 7, price: 19 },
+      { id: 'monthly', days: 30, price: 49 },
+      { id: 'quarterly', days: 90, price: 129 },
+      { id: 'half_yearly', days: 180, price: 229 },
+      { id: 'yearly', days: 365, price: 399 },
+    ]
+  );
+  assert.equal(isValidSubscriptionPlanId('monthly'), true);
+  assert.equal(isValidSubscriptionPlanId('lifetime'), false);
+  const period = computeSubscriptionPeriod(30, null, 1_700_000_000_000);
+  assert.equal(period.expiresAt - period.startedAt, 30 * 24 * 60 * 60 * 1000);
+  assert.ok(ULTIMATE_FEATURE_STATS.length >= 8);
+  assert.ok(FREE_VS_PREMIUM_MATRIX.length >= 8);
+});
+
+test('effects, templates, media stickers, nicknames, and group themes meet catalogs and access rules', () => {
+  assert.ok(EFFECTS_CATALOG.length >= 22);
+  assert.ok(TEMPLATES_CATALOG.length >= 22);
+  assert.equal(canUseEffect(EFFECTS_CATALOG.find((e) => e.tier === 'free')!, false), true);
+  assert.equal(canUseEffect(EFFECTS_CATALOG.find((e) => e.tier === 'premium')!, false), false);
+  assert.equal(canUseEffect(EFFECTS_CATALOG.find((e) => e.tier === 'premium')!, true), true);
+  assert.equal(canUseTemplate(TEMPLATES_CATALOG.find((t) => t.tier === 'premium')!, false), false);
+  assert.equal(canUseTemplate(TEMPLATES_CATALOG.find((t) => t.tier === 'premium')!, true), true);
+
+  assert.ok(GIF_LIBRARY.length >= 500);
+  assert.ok(MEME_LIBRARY.length >= 300);
+  assert.ok(EXCLUSIVE_EMOJIS.length >= 100);
+  assert.equal(canAccessMediaAsset('free', false), true);
+  assert.equal(canAccessMediaAsset('premium', false), false);
+  assert.equal(canAccessMediaAsset('premium', true), true);
+
+  const gif = GIF_LIBRARY[0];
+  const token = encodeRichMediaToken({
+    kind: 'gif',
+    id: gif.id,
+    title: gif.title,
+    glyph: gif.glyph,
+    category: gif.category,
+    bgFrom: gif.bgFrom,
+    bgTo: gif.bgTo,
+    accent: gif.accent,
+  });
+  const parsed = extractRichMediaFromText(`Check this out ${token}`);
+  assert.equal(parsed.cleanText, 'Check this out');
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].kind, 'gif');
+
+  assert.ok(NICKNAME_DESIGNS.length >= 500);
+  assert.ok(UNICODE_FONT_STYLES.length >= 10);
+  assert.ok(transformNicknameText('Sudip', UNICODE_FONT_STYLES[1].id).length > 0);
+  assert.equal(validateCustomNickname('King Sudip', 'premium', false).valid, false);
+  assert.equal(validateCustomNickname('King Sudip', 'premium', true).valid, true);
+  assert.equal(validateCustomNickname('<script>', 'free', true).valid, false);
+
+  assert.equal(GROUP_THEMES.length, 30);
+  assert.equal(canUseGroupTheme('dark-premium', false), true);
+  assert.equal(canUseGroupTheme('neon-purple', false), false);
+  assert.equal(canUseGroupTheme('neon-purple', true), true);
+  assert.equal(canEditGroupSettings('admin'), true);
+  assert.equal(canEditGroupSettings('member'), false);
+});
+
+test('filter gating & canvas filter string respects intensity and adjustments', () => {
+  const freeFilter = INITIAL_FILTERS[0];
+  const premFilter = INITIAL_FILTERS[15];
+  assert.equal(canUseFilter(freeFilter, false), true);
+  assert.equal(canUseFilter(premFilter, false), false);
+  assert.equal(canUseFilter(premFilter, true), true);
+
+  const str = buildCanvasFilterString(freeFilter, {
+    intensity: 100,
+    brightness: 100,
+    contrast: 100,
+    saturation: 100,
+  });
+  assert.ok(str.includes('brightness('));
+  assert.ok(str.includes('contrast('));
+  assert.ok(str.includes('saturate('));
+});
+
+test('multi-language registry supports all 22 languages and RTL scripts', () => {
+  assert.equal(SUPPORTED_LANGUAGES.length, 22);
+  assert.equal(isRtlLanguage('ur'), true);
+  assert.equal(isRtlLanguage('ks'), true);
+  assert.equal(isRtlLanguage('hi'), false);
+  const hi = getTranslations('hi');
+  assert.equal(hi.navHome, 'होम');
+  assert.equal(hi.tagline, 'आपकी दुनिया, आपके लोग।');
+  const sat = getTranslations('sat');
+  assert.ok(sat.navHome.length > 0);
+});
+
+test('security helpers enforce email, phone, password strength, UTR, UPI, OTP timing, path confinement, and privacy', () => {
+  assert.equal(normalizeE164('+91', '09876543210'), '+919876543210');
+  assert.equal(normalizeE164('+91', '123'), null);
+  assert.equal(normalizeEmail('  GTSudip937@Gmail.com '), 'gtsudip937@gmail.com');
+  assert.equal(normalizeEmail('not-an-email'), null);
+  assert.equal(maskPhoneNumber('+919876543210'), '+91••••210');
+
+  assert.equal(validatePasswordStrength('short1').valid, false);
+  assert.equal(validatePasswordStrength('onlyletters').valid, false);
+  assert.equal(validatePasswordStrength('VibeTribe2026').valid, true);
+
+  assert.equal(sanitizeUtrReference(' 432198765432 '), '432198765432');
+  assert.equal(sanitizeUtrReference('123'), null);
+  assert.equal(isValidUpiId('sudip@okicici'), true);
+  assert.equal(isValidUpiId('invalid-upi'), false);
+
+  assert.equal(isOtpExpired(1000, 1000), true);
+  assert.equal(isOtpExpired(2000, 1000), false);
+  assert.equal(getResendRemainingSec(10_000, 25_000, 60), 45);
+  assert.equal(getResendRemainingSec(10_000, 90_000, 60), 0);
+
+  assert.equal(isPathInsideDir('/data/uploads/u1/pic.jpg', '/data/uploads'), true);
+  assert.equal(isPathInsideDir('/data/uploads/../secrets.txt', '/data/uploads'), false);
+
+  assert.equal(
+    canViewUserProfile('u2', { id: 'u1', profilePrivacy: 'friends', status: 'active' }, true, false),
+    true
+  );
+  assert.equal(
+    canViewUserProfile('u2', { id: 'u1', profilePrivacy: 'friends', status: 'active' }, false, false),
+    false
+  );
+  assert.equal(
+    canDownloadUserMedia('u2', 'u1', 'public', false, true, false),
+    false
+  );
+  assert.equal(
+    canDownloadUserMedia('u1', 'u1', 'private', false, false, false),
+    true
+  );
+  assert.equal(canInitiatePurchase(true).allowed, false);
+  assert.equal(canInitiatePurchase(false).allowed, true);
+
+  assert.equal(normalizeSupportLink('+91 98765 43210', 'whatsapp').url, 'https://wa.me/919876543210');
+  assert.equal(normalizeSupportLink('@sudip.vibe', 'instagram').url, 'https://instagram.com/sudip.vibe');
+  assert.equal(normalizeSupportLink('@vibetribe_help', 'telegram').url, 'https://t.me/vibetribe_help');
+  assert.equal(normalizeSupportLink('javascript:alert(1)', 'instagram').valid, false);
+});
+
+test('username validation and 15-day cooldown rules enforce valid handles and wait period', () => {
+  assert.equal(validateUsernameFormat('ab').valid, false);
+  assert.equal(validateUsernameFormat('admin').valid, false);
+  assert.equal(validateUsernameFormat('sudip..dutta').valid, false);
+  assert.deepEqual(validateUsernameFormat('@Sudip_007'), { valid: true, username: 'sudip_007' });
+
+  const candidates = generateUsernameCandidates('@Sudip_Official');
+  assert.ok(candidates.length >= 3);
+  for (const c of candidates) {
+    assert.equal(validateUsernameFormat(c).valid, true);
+  }
+
+  const t0 = 1_700_000_000_000;
+  assert.equal(getUsernameCooldownRemainingMs(0, t0), 0);
+  const fiveDaysLater = t0 + 5 * 24 * 60 * 60 * 1000;
+  const remaining = getUsernameCooldownRemainingMs(t0, fiveDaysLater);
+  assert.equal(remaining, 10 * 24 * 60 * 60 * 1000);
+  assert.equal(formatCooldownRemaining(remaining), '10 days');
+  assert.equal(getUsernameCooldownRemainingMs(t0, t0 + USERNAME_CHANGE_COOLDOWN_MS), 0);
+
+  const bioRes = sanitizeBioLinks([
+    { label: '', url: 'instagram.com/sudip' },
+    { label: 'YT', url: 'https://youtube.com/@sudip' },
+    { label: 'Extra', url: 'https://x.com/ignored' },
+  ]);
+  assert.equal(bioRes.valid, true);
+  assert.equal(bioRes.links.length, 2);
+  assert.equal(bioRes.links[0].label, 'Instagram');
+  assert.equal(bioRes.links[0].url, 'https://instagram.com/sudip');
+  assert.equal(sanitizeBioLinks([{ label: 'Bad', url: 'javascript:alert(1)' }]).valid, false);
+});
+
+test('email OTP config prioritizes Owner Panel credentials over env secrets and validates 16-char Google App Passwords', () => {
+  assert.deepEqual(normalizeGoogleAppPassword('abcd efgh ijkl mnop'), {
+    valid: true,
+    normalized: 'abcdefghijklmnop',
+  });
+  assert.equal(normalizeGoogleAppPassword('shortpass').valid, false);
+  assert.equal(maskGoogleAppPassword('abcdefghijklmnop'), '•••• •••• •••• mnop');
+
+  const resolvedWithOwner = resolveEmailDeliveryConfig({
+    ownerPanel: {
+      gmailUser: 'gtsudip937@gmail.com',
+      gmailAppPassword: 'abcd efgh ijkl mnop',
+    },
+    env: {
+      gmailUser: 'stale@gmail.com',
+      gmailAppPassword: 'zzzzzzzzzzzzzzzz',
+    },
+  });
+  assert.deepEqual(resolvedWithOwner, {
+    provider: 'gmail-smtp',
+    source: 'owner-dashboard',
+    gmailUser: 'gtsudip937@gmail.com',
+    gmailAppPassword: 'abcdefghijklmnop',
+  });
+
+  const resolvedFallback = resolveEmailDeliveryConfig({
+    ownerPanel: null,
+    env: {
+      gmailUser: 'fallback@gmail.com',
+      gmailAppPassword: '1234567890abcdef',
+    },
+  });
+  assert.deepEqual(resolvedFallback, {
+    provider: 'gmail-smtp',
+    source: 'secrets',
+    gmailUser: 'fallback@gmail.com',
+    gmailAppPassword: '1234567890abcdef',
+  });
+
+  assert.equal(resolveEmailDeliveryConfig({ ownerPanel: null, env: {} }), null);
+});
+
+test('manual Paytm QR submission validation enforces exact amount, valid UTR, optional screenshot, and UPI format', () => {
+  const ok = validateManualPaytmSubmission({
+    amountInr: 49,
+    expectedPriceInr: 49,
+    utr: '432198765432',
+    payerUpiId: 'user@paytm',
+    screenshotUrl: '/api/media/file/media_123',
+  });
+  assert.equal(ok.valid, true);
+  assert.equal(ok.cleanUtr, '432198765432');
+  assert.equal(ok.cleanScreenshotUrl, '/api/media/file/media_123');
+
+  const okNoScreenshot = validateManualPaytmSubmission({
+    amountInr: 19,
+    expectedPriceInr: 19,
+    utr: '512345678901',
+  });
+  assert.equal(okNoScreenshot.valid, true);
+  assert.equal(okNoScreenshot.cleanScreenshotUrl, '');
+
+  const wrongAmount = validateManualPaytmSubmission({
+    amountInr: 10,
+    expectedPriceInr: 49,
+    utr: '432198765432',
+  });
+  assert.equal(wrongAmount.valid, false);
+
+  const shortUtr = validateManualPaytmSubmission({
+    amountInr: 49,
+    expectedPriceInr: 49,
+    utr: '12345',
+  });
+  assert.equal(shortUtr.valid, false);
+
+  const badShot = validateManualPaytmSubmission({
+    amountInr: 49,
+    expectedPriceInr: 49,
+    utr: '432198765432',
+    screenshotUrl: 'javascript:alert(1)',
+  });
+  assert.equal(badShot.valid, false);
+});
+
+import { parseReactionsMap, toggleReactionMap, buildReplyPreview } from './chatHelpers';
+
+test('chat reaction toggling and reply preview helpers persist reactions and format attachments', () => {
+  const initial = parseReactionsMap('{"❤️":["u1"]}');
+  assert.deepEqual(initial, { '❤️': ['u1'] });
+
+  const added = toggleReactionMap(initial, '❤️', 'u2');
+  assert.deepEqual(added, { '❤️': ['u1', 'u2'] });
+
+  const toggledOff = toggleReactionMap(added, '❤️', 'u1');
+  assert.deepEqual(toggledOff, { '❤️': ['u2'] });
+
+  const emptied = toggleReactionMap(toggledOff, '❤️', 'u2');
+  assert.deepEqual(emptied, {});
+
+  assert.deepEqual(parseReactionsMap('not-json'), {});
+  assert.equal(buildReplyPreview({ text: 'Hey buddy! What up?' }), 'Hey buddy! What up?');
+  assert.equal(buildReplyPreview({ text: '', mediaType: 'image' }), '📷 Photo');
+  assert.equal(buildReplyPreview({ text: '', mediaType: 'file', fileName: 'notes.pdf' }), '📄 notes.pdf');
+});
+
+

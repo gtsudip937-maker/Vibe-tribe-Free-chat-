@@ -1,0 +1,73 @@
+export const QUICK_CHAT_REACTIONS = ['❤️', '😂', '👍', '🔥', '🙏', '😮'] as const;
+
+export function parseReactionsMap(rawJson: string | null | undefined): Record<string, string[]> {
+  if (!rawJson) return {};
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [emoji, users] of Object.entries(parsed)) {
+      if (typeof emoji === 'string' && emoji.trim() && Array.isArray(users)) {
+        const cleanUsers = Array.from(
+          new Set(users.filter((u): u is string => typeof u === 'string' && u.length > 0))
+        );
+        if (cleanUsers.length > 0) {
+          out[emoji] = cleanUsers;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function toggleReactionMap(
+  current: Record<string, string[]>,
+  emoji: string,
+  userId: string
+): Record<string, string[]> {
+  const cleanEmoji = (emoji || '').trim();
+  if (!cleanEmoji || cleanEmoji.length > 16 || !userId) {
+    return current;
+  }
+  const next: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(current)) {
+    if (Array.isArray(v) && v.length > 0) {
+      next[k] = [...v];
+    }
+  }
+
+  const existing = next[cleanEmoji] || [];
+  if (existing.includes(userId)) {
+    const filtered = existing.filter((id) => id !== userId);
+    if (filtered.length > 0) {
+      next[cleanEmoji] = filtered;
+    } else {
+      delete next[cleanEmoji];
+    }
+  } else {
+    next[cleanEmoji] = [...existing, userId];
+  }
+  return next;
+}
+
+export function buildReplyPreview(msg: {
+  text?: string;
+  mediaType?: string;
+  fileName?: string;
+}): string {
+  const cleanText = (msg.text || '')
+    .replace(/\[VIBE_MEDIA:[^\]]+\]/g, '')
+    .replace(/https?:\/\/\S+\/\?post=\S+/gi, '')
+    .trim();
+  if (cleanText) {
+    return cleanText.length > 90 ? `${cleanText.slice(0, 87)}...` : cleanText;
+  }
+  if (msg.mediaType === 'image') return '📷 Photo';
+  if (msg.mediaType === 'video') return '🎬 Video';
+  if (msg.mediaType === 'location') return `📍 ${msg.fileName || 'Location'}`;
+  if (msg.fileName) return `📄 ${msg.fileName}`;
+  if ((msg.text || '').includes('[VIBE_MEDIA:')) return '✨ GIF / Sticker';
+  return 'Message';
+}

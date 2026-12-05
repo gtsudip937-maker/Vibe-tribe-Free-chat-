@@ -1,0 +1,418 @@
+import { Router } from 'express';
+import crypto from 'node:crypto';
+import { db } from '../db.ts';
+import { requireAuth, syncExpiredSubscriptions, type AuthedRequest } from '../authUtils.ts';
+import { createNotification, isUserOnline, sendToUser } from '../ws.ts';
+import { buildReplyPreview, parseReactionsMap, toggleReactionMap } from '../../src/lib/chatHelpers.ts';
+
+export const chatRouter = Router();
+
+interface RawMessageRow {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  text: string;
+  media_url: string;
+  media_type: string;
+  file_name: string;
+  status: string;
+  reply_to_id?: string;
+  reply_preview?: string;
+  reply_sender_name?: string;
+  reactions_json?: string;
+  created_at: number;
+}
+
+function serializeDmMessage(m: RawMessageRow) {
+  return {
+    id: m.id,
+    senderId: m.sender_id,
+    receiverId: m.receiver_id,
+    text: m.text,
+    mediaUrl: m.media_url,
+    mediaType: m.media_type,
+    fileName: m.file_name,
+    status: m.status,
+    replyTo: m.reply_to_id
+      ? {
+          id: m.reply_to_id,
+          text: m.reply_preview || 'Message',
+          senderName: m.reply_sender_name || 'User',
+        }
+      : null,
+    reactions: parseReactionsMap(m.reactions_json),
+    createdAt: m.created_at,
+  };
+}
+
+chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
+  syncExpiredSubscriptions();
+  const userId = req.user!.id;
+
+  const peers = db
+    .prepare(
+      `SELECT DISTINCT
+         CASE WHEN sender_id = ? THEN receiver_id ELSE sender_id END AS peer_id
+       FROM messages
+       WHERE sender_id = ? OR receiver_id = ?`
+    )
+    .all(userId, userId, userId) as Array<{ peer_id: string }>;
+
+  const peerIds = new Set(peers.map((p) => p.peer_id));
+
+  // Include active directory contacts so users can start a chat immediately
+  const otherUsers = db
+    .prepare("SELECT id FROM users WHERE id != ? AND status = 'active' LIMIT 20")
+    .all(userId) as Array<{ id: string }>;
+  for (const u of otherUsers) peerIds.add(u.id);
+
+  const conversations = Array.from(peerIds)
+    .map((peerId) => {
+      const peer = db
+        .prepare(
+          'SELECT id, username, display_name, avatar_url, vip_badge, profile_frame, is_premium, premium_expires_at FROM users WHERE id = ?'
+        )
+        .get(peerId) as
+        | {
+            id: string;
+            username: string;
+            display_name: string;
+            avatar_url: string;
+            vip_badge: string;
+            profile_frame: string;
+            is_premium: number;
+            premium_expires_at: number | null;
+          }
+        | undefined;
+      if (!peer) return null;
+
+      const blocked = db
+        .prepare(
+          'SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)'
+        )
+        .get(userId, peerId, peerId, userId);
+      if (blocked) return null;
+
+      const lastMsg = db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(userId, peerId, peerId, userId) as
+        | {
+            id: string;
+            text: string;
+            media_type: string;
+            sender_id: string;
+            status: string;
+            created_at: number;
+          }
+        | undefined;
+
+      const unreadCount = (
+        db
+          .prepare(
+            "SELECT COUNT(*) as c FROM messages WHERE sender_id = ? AND receiver_id = ? AND status != 'read'"
+          )
+          .get(peerId, userId) as { c: number }
+      ).c;
+
+      return {
+        peer: {
+          id: peer.id,
+          username: peer.username,
+          displayName: peer.display_name,
+          avatarUrl: peer.avatar_url,
+          vipBadge: peer.vip_badge,
+          profileFrame: peer.profile_frame,
+          isPremium: Boolean(peer.is_premium && (!peer.premium_expires_at || peer.premium_expires_at > Date.now())),
+          online: isUserOnline(peer.id),
+        },
+        lastMessage: lastMsg
+          ? {
+              id: lastMsg.id,
+              text: lastMsg.text || (lastMsg.media_type ? `[${lastMsg.media_type}]` : ''),
+              senderId: lastMsg.sender_id,
+              status: lastMsg.status,
+              createdAt: lastMsg.created_at,
+            }
+          : null,
+        unreadCount,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b!.lastMessage?.createdAt || 0) - (a!.lastMessage?.createdAt || 0));
+
+  res.json({ conversations });
+});
+
+chatRouter.get('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const peerId = String(req.params.peerId);
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM (
+         SELECT * FROM messages
+         WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
+         ORDER BY created_at DESC LIMIT 500
+       )
+       ORDER BY created_at ASC`
+    )
+    .all(userId, peerId, peerId, userId) as unknown as RawMessageRow[];
+
+  db.prepare(
+    "UPDATE messages SET status = 'read' WHERE sender_id = ? AND receiver_id = ? AND status != 'read'"
+  ).run(peerId, userId);
+
+  sendToUser(peerId, 'chat:read', { byUserId: userId });
+
+  res.json({
+    messages: rows.map(serializeDmMessage),
+  });
+});
+
+chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+
+  const peerId = String(req.params.peerId);
+  const blocked = db
+    .prepare(
+      'SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)'
+    )
+    .get(user.id, peerId, peerId, user.id);
+  if (blocked) {
+    res.status(403).json({ error: 'Cannot message a blocked user.' });
+    return;
+  }
+
+  const { text, mediaUrl, mediaType, fileName, replyToId } = req.body as {
+    text?: string;
+    mediaUrl?: string;
+    mediaType?: string;
+    fileName?: string;
+    replyToId?: string;
+  };
+
+  const cleanText = (text || '').trim().slice(0, 2000);
+  if (!cleanText && !mediaUrl) {
+    res.status(400).json({ error: 'Message text or media attachment is required.' });
+    return;
+  }
+
+  let resolvedReplyId = '';
+  let resolvedReplyPreview = '';
+  let resolvedReplySender = '';
+  if (replyToId && typeof replyToId === 'string') {
+    const target = db
+      .prepare(
+        `SELECT m.id, m.text, m.media_type, m.file_name, u.display_name
+         FROM messages m
+         JOIN users u ON u.id = m.sender_id
+         WHERE m.id = ?
+           AND ((m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?))`
+      )
+      .get(replyToId.trim(), user.id, peerId, peerId, user.id) as
+      | { id: string; text: string; media_type: string; file_name: string; display_name: string }
+      | undefined;
+    if (target) {
+      resolvedReplyId = target.id;
+      resolvedReplyPreview = buildReplyPreview({
+        text: target.text,
+        mediaType: target.media_type,
+        fileName: target.file_name,
+      });
+      resolvedReplySender = target.display_name;
+    }
+  }
+
+  const id = `msg_${crypto.randomUUID()}`;
+  const now = Date.now();
+  const initialStatus = isUserOnline(peerId) ? 'delivered' : 'sent';
+
+  db.prepare(
+    `INSERT INTO messages (
+       id, sender_id, receiver_id, text, media_url, media_type, file_name, status,
+       reply_to_id, reply_preview, reply_sender_name, reactions_json, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)`
+  ).run(
+    id,
+    user.id,
+    peerId,
+    cleanText,
+    mediaUrl || '',
+    mediaType || '',
+    fileName || '',
+    initialStatus,
+    resolvedReplyId,
+    resolvedReplyPreview,
+    resolvedReplySender,
+    now
+  );
+
+  const msgObj = {
+    id,
+    senderId: user.id,
+    receiverId: peerId,
+    text: cleanText,
+    mediaUrl: mediaUrl || '',
+    mediaType: mediaType || '',
+    fileName: fileName || '',
+    status: initialStatus,
+    replyTo: resolvedReplyId
+      ? { id: resolvedReplyId, text: resolvedReplyPreview, senderName: resolvedReplySender }
+      : null,
+    reactions: {},
+    createdAt: now,
+  };
+
+  sendToUser(peerId, 'chat:message', msgObj);
+  createNotification(
+    peerId,
+    user.id,
+    'message',
+    `New message from ${user.display_name}`,
+    cleanText ? cleanText.slice(0, 80) : `Shared a ${mediaType || 'file'}`,
+    { peerId: user.id, chatTab: 'direct', messageId: id }
+  );
+
+  res.status(201).json({ message: msgObj });
+});
+
+chatRouter.post('/messages/:peerId/:messageId/react', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const peerId = String(req.params.peerId);
+  const messageId = String(req.params.messageId);
+  const { emoji } = req.body as { emoji?: string };
+  const cleanEmoji = (emoji || '').trim();
+  if (!cleanEmoji || cleanEmoji.length > 16) {
+    res.status(400).json({ error: 'Valid reaction emoji is required.' });
+    return;
+  }
+
+  const row = db
+    .prepare(
+      `SELECT id, sender_id, receiver_id, reactions_json FROM messages
+       WHERE id = ? AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))`
+    )
+    .get(messageId, userId, peerId, peerId, userId) as
+    | { id: string; sender_id: string; receiver_id: string; reactions_json: string }
+    | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Message not found in this conversation.' });
+    return;
+  }
+
+  const updated = toggleReactionMap(parseReactionsMap(row.reactions_json), cleanEmoji, userId);
+  db.prepare('UPDATE messages SET reactions_json = ? WHERE id = ?').run(JSON.stringify(updated), row.id);
+
+  const eventPayload = {
+    messageId: row.id,
+    senderId: row.sender_id,
+    receiverId: row.receiver_id,
+    reactions: updated,
+  };
+  sendToUser(peerId, 'chat:react', eventPayload);
+  sendToUser(userId, 'chat:react', eventPayload);
+
+  res.json({ messageId: row.id, reactions: updated });
+});
+
+chatRouter.delete('/messages/:peerId/:messageId', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const peerId = String(req.params.peerId);
+  const messageId = String(req.params.messageId);
+
+  const row = db
+    .prepare(
+      `SELECT id, sender_id, receiver_id FROM messages
+       WHERE id = ? AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))`
+    )
+    .get(messageId, userId, peerId, peerId, userId) as
+    | { id: string; sender_id: string; receiver_id: string }
+    | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Message not found.' });
+    return;
+  }
+  if (row.sender_id !== userId) {
+    res.status(403).json({ error: 'Only the sender can delete this message.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM messages WHERE id = ?').run(row.id);
+
+  const eventPayload = {
+    messageId: row.id,
+    senderId: row.sender_id,
+    receiverId: row.receiver_id,
+  };
+  sendToUser(peerId, 'chat:delete', eventPayload);
+  sendToUser(userId, 'chat:delete', eventPayload);
+
+  res.json({ ok: true, deletedId: row.id });
+});
+
+chatRouter.get('/calls', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const rows = db
+    .prepare(
+      `SELECT c.*,
+         cu.display_name AS caller_name, cu.avatar_url AS caller_avatar,
+         ru.display_name AS callee_name, ru.avatar_url AS callee_avatar
+       FROM calls c
+       JOIN users cu ON cu.id = c.caller_id
+       JOIN users ru ON ru.id = c.callee_id
+       WHERE c.caller_id = ? OR c.callee_id = ?
+       ORDER BY c.started_at DESC LIMIT 50`
+    )
+    .all(userId, userId);
+
+  res.json({ calls: rows });
+});
+
+chatRouter.get('/notifications', requireAuth, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 80')
+    .all(req.user!.id) as Array<{
+      id: string;
+      user_id: string;
+      actor_id: string | null;
+      type: string;
+      title: string;
+      body: string;
+      is_read: number;
+      meta_json?: string;
+      created_at: number;
+    }>;
+
+  res.json({
+    notifications: rows.map((n) => {
+      let meta: Record<string, unknown> = {};
+      if (n.meta_json) {
+        try {
+          meta = JSON.parse(n.meta_json) as Record<string, unknown>;
+        } catch {
+          meta = {};
+        }
+      }
+      return {
+        id: n.id,
+        type: n.type,
+        title: n.title,
+        body: n.body,
+        isRead: Boolean(n.is_read),
+        meta,
+        createdAt: n.created_at,
+      };
+    }),
+  });
+});
+
+chatRouter.post('/notifications/read', requireAuth, (req: AuthedRequest, res) => {
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user!.id);
+  res.json({ ok: true });
+});

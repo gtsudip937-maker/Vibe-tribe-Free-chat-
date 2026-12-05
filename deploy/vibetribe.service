@@ -1,0 +1,17 @@
+[Unit]
+Description=VIBE TRIBE Standalone Social Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/vibetribe
+EnvironmentFile=/opt/vibetribe/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/vibetribe/dist-server/server.mjs
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
