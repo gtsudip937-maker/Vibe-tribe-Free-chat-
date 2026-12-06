@@ -7,6 +7,20 @@ import {
   canUseFilter,
   buildCanvasFilterString,
 } from './filters';
+import { resolvePostgresConnectionConfig } from './persistenceConfig';
+import {
+  extractMentionUsernames,
+  sanitizeUserTagIds,
+  parseStoredUserTags,
+  formatMentionTagSummary,
+} from './mentions';
+import {
+  getNotificationVisualKind,
+  filterNotificationsByCategory,
+  formatNotificationActorHandle,
+  isNotificationNavigable,
+} from './notifications';
+import type { AppNotification } from '../types/vibe';
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
   ULTIMATE_FEATURE_STATS,
@@ -408,5 +422,133 @@ test('local smart color-grading generates bounded mood presets independently wit
   assert.ok(customA.saturation >= 60 && customA.saturation <= 150);
   assert.ok(customA.intensity >= 60 && customA.intensity <= 100);
 });
+
+test('remote PostgreSQL DATABASE_URL parser handles Neon/Supabase SSL and local/invalid URLs safely', () => {
+  assert.equal(resolvePostgresConnectionConfig({}), null);
+  assert.equal(resolvePostgresConnectionConfig({ DATABASE_URL: 'not-a-url' }), null);
+  assert.equal(resolvePostgresConnectionConfig({ DATABASE_URL: 'mysql://user:pass@host/db' }), null);
+
+  const neon = resolvePostgresConnectionConfig({
+    DATABASE_URL: 'postgresql://user:pass@ep-cool-feather.ap-southeast-1.aws.neon.tech/neondb?sslmode=require',
+  });
+  assert.ok(neon);
+  assert.equal(neon.host, 'ep-cool-feather.ap-southeast-1.aws.neon.tech');
+  assert.deepEqual(neon.ssl, { rejectUnauthorized: false });
+
+  const local = resolvePostgresConnectionConfig({
+    DATABASE_URL: 'postgres://postgres:pass@127.0.0.1:5432/vibetribe',
+  });
+  assert.ok(local);
+  assert.equal(local.ssl, false);
+
+  const disabled = resolvePostgresConnectionConfig({
+    DATABASE_URL: 'postgres://postgres:pass@db.example.com:5432/vibetribe?sslmode=disable',
+  });
+  assert.ok(disabled);
+  assert.equal(disabled.ssl, false);
+});
+
+test('mention and reel tag helpers extract @handles, sanitize IDs, and format tag summaries cleanly', () => {
+  assert.deepEqual(
+    extractMentionUsernames('Hangout with @Sudip_01 and @riya.vibe! Ignore email a@b.com and @ab and duplicate @sudip_01.'),
+    ['sudip_01', 'riya.vibe']
+  );
+  assert.deepEqual(extractMentionUsernames(''), []);
+
+  assert.deepEqual(
+    sanitizeUserTagIds([' u1 ', 'u1', '', 42, 'u2', 'u3'], 2),
+    ['u1', 'u2']
+  );
+  assert.deepEqual(sanitizeUserTagIds('not-an-array'), []);
+
+  const parsed = parseStoredUserTags(
+    JSON.stringify([
+      { id: 'u1', username: 'Sudip', displayName: 'Sudip Dutta', isPremium: true },
+      { id: 'u1', username: 'dup', displayName: 'Dup' },
+      { id: '', username: 'invalid' },
+      { id: 'u2', username: 'Aarav', avatarUrl: '/a.jpg' },
+    ])
+  );
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].username, 'sudip');
+  assert.equal(parsed[0].isPremium, true);
+  assert.equal(parsed[1].displayName, 'aarav');
+  assert.deepEqual(parseStoredUserTags('invalid-json'), []);
+
+  const summary = formatMentionTagSummary(
+    [
+      { id: '1', username: 'u1', displayName: 'U1' },
+      { id: '2', username: 'u2', displayName: 'U2' },
+      { id: '3', username: 'u3', displayName: 'U3' },
+      { id: '4', username: 'u4', displayName: 'U4' },
+    ],
+    2
+  );
+  assert.equal(summary.visible.length, 2);
+  assert.equal(summary.extraCount, 2);
+});
+
+test('notification helpers classify follow/like/comment/tag symbols, filter categories, and format actor @IDs', () => {
+  assert.equal(getNotificationVisualKind('follow'), 'follow');
+  assert.equal(getNotificationVisualKind('like'), 'like');
+  assert.equal(getNotificationVisualKind('comment'), 'comment');
+  assert.equal(getNotificationVisualKind('story_mention'), 'tag');
+  assert.equal(getNotificationVisualKind('reel_tag'), 'tag');
+  assert.equal(getNotificationVisualKind('story_reaction'), 'story');
+
+  const items: AppNotification[] = [
+    {
+      id: 'n1',
+      type: 'follow',
+      title: 'New follower',
+      body: '@friend2 started following you',
+      isRead: false,
+      actorId: 'u2',
+      actor: { id: 'u2', username: 'friend2', displayName: 'Friend Two' },
+      meta: { userId: 'u2' },
+      createdAt: 1000,
+    },
+    {
+      id: 'n2',
+      type: 'like',
+      title: 'Liked your Reel',
+      body: '@friend2 liked your Reel',
+      isRead: false,
+      actorId: 'u2',
+      actor: { id: 'u2', username: 'friend2', displayName: 'Friend Two' },
+      meta: { postId: 'p1', isReel: true, userId: 'u2' },
+      createdAt: 2000,
+    },
+    {
+      id: 'n3',
+      type: 'comment',
+      title: 'Commented on your Post',
+      body: '@friend2 commented: Nice!',
+      isRead: true,
+      actorId: 'u2',
+      actor: { id: 'u2', username: 'friend2', displayName: 'Friend Two' },
+      meta: { postId: 'p2', isReel: false, userId: 'u2' },
+      createdAt: 3000,
+    },
+  ];
+
+  assert.equal(filterNotificationsByCategory(items, 'all').length, 3);
+  assert.deepEqual(
+    filterNotificationsByCategory(items, 'follows').map((x) => x.id),
+    ['n1']
+  );
+  assert.deepEqual(
+    filterNotificationsByCategory(items, 'likes').map((x) => x.id),
+    ['n2']
+  );
+  assert.deepEqual(
+    filterNotificationsByCategory(items, 'comments').map((x) => x.id),
+    ['n3']
+  );
+  assert.equal(formatNotificationActorHandle(items[0]), '@friend2');
+  assert.equal(isNotificationNavigable(items[0]), true);
+});
+
+
 
 

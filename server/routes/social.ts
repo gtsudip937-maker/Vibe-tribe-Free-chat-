@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { db } from '../db.ts';
+import { db, resolveMentionTagsFromDb } from '../db.ts';
 import {
   optionalAuth,
   recordSecurityEvent,
@@ -19,6 +19,7 @@ import {
 } from '../../src/lib/username.ts';
 import { sanitizeBioLinks } from '../../src/lib/bioLinks.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
+import { parseStoredUserTags } from '../../src/lib/mentions.ts';
 import { validateCustomNickname } from '../../src/lib/nicknames.ts';
 
 export const socialRouter = Router();
@@ -88,6 +89,7 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
       song_title?: string;
       song_artist?: string;
       song_url?: string;
+      tagged_users_json?: string;
       created_at: number;
       username: string;
       display_name: string;
@@ -182,6 +184,7 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
         songTitle: p.song_title || '',
         songArtist: p.song_artist || '',
         songUrl: p.song_url || '',
+        taggedUsers: parseStoredUserTags(p.tagged_users_json),
         likedByMe: likedSet.has(p.id),
         createdAt: p.created_at,
         pinnedComment,
@@ -244,16 +247,18 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
 });
 
 socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
-  const { caption, mediaUrl, mediaType, filterName, isReel, songTitle, songArtist, songUrl } = req.body as {
-    caption?: string;
-    mediaUrl?: string;
-    mediaType?: string;
-    filterName?: string;
-    isReel?: boolean;
-    songTitle?: string;
-    songArtist?: string;
-    songUrl?: string;
-  };
+  const { caption, mediaUrl, mediaType, filterName, isReel, songTitle, songArtist, songUrl, taggedUserIds } =
+    req.body as {
+      caption?: string;
+      mediaUrl?: string;
+      mediaType?: string;
+      filterName?: string;
+      isReel?: boolean;
+      songTitle?: string;
+      songArtist?: string;
+      songUrl?: string;
+      taggedUserIds?: string[];
+    };
   const cleanCaption = (caption || '').trim();
   if (!cleanCaption && !mediaUrl) {
     res.status(400).json({ error: 'Write a caption or attach a photo/video.' });
@@ -263,10 +268,11 @@ socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
   const normalizedType = mediaType === 'video' ? 'video' : 'image';
   const reelFlag = Boolean(isReel || normalizedType === 'video') ? 1 : 0;
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
+  const taggedUsers = resolveMentionTagsFromDb(taggedUserIds, cleanCaption, req.user!.id);
   const id = `post_${crypto.randomUUID()}`;
   const now = Date.now();
   db.prepare(
-    'INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?)'
+    'INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, tagged_users_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?, ?)'
   ).run(
     id,
     req.user!.id,
@@ -278,10 +284,24 @@ socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
     song.songTitle,
     song.songArtist,
     song.songUrl,
+    JSON.stringify(taggedUsers),
     now
   );
 
-  res.status(201).json({ id, isReel: Boolean(reelFlag), createdAt: now });
+  for (const tagged of taggedUsers) {
+    if (tagged.id !== req.user!.id) {
+      createNotification(
+        tagged.id,
+        req.user!.id,
+        reelFlag ? 'reel_tag' : 'post_tag',
+        reelFlag ? 'Tagged in a Reel' : 'Tagged in a Post',
+        `@${req.user!.username} tagged you in a ${reelFlag ? 'Reel' : 'Post'}`,
+        { postId: id, isReel: Boolean(reelFlag) }
+      );
+    }
+  }
+
+  res.status(201).json({ id, isReel: Boolean(reelFlag), taggedUsers, createdAt: now });
 });
 
 socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
@@ -312,6 +332,7 @@ socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
         song_title?: string;
         song_artist?: string;
         song_url?: string;
+        tagged_users_json?: string;
         created_at: number;
         username: string;
         display_name: string;
@@ -353,6 +374,7 @@ socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
       songTitle: p.song_title || '',
       songArtist: p.song_artist || '',
       songUrl: p.song_url || '',
+      taggedUsers: parseStoredUserTags(p.tagged_users_json),
       likedByMe,
       createdAt: p.created_at,
       pinnedComment: null,
@@ -396,8 +418,8 @@ socialRouter.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
 
 socialRouter.post('/posts/:id/share', optionalAuth, (req: AuthedRequest, res) => {
   const postId = String(req.params.id);
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
-    | { id: string; user_id: string }
+  const post = db.prepare('SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string; is_reel: number; media_type: string }
     | undefined;
   if (!post) {
     res.status(404).json({ error: 'Post or reel not found.' });
@@ -408,14 +430,16 @@ socialRouter.post('/posts/:id/share', optionalAuth, (req: AuthedRequest, res) =>
   const row = db.prepare('SELECT shares_count FROM posts WHERE id = ?').get(postId) as {
     shares_count: number;
   };
+  const isReel = Boolean(post.is_reel || post.media_type === 'video');
 
   if (req.user && post.user_id !== req.user.id) {
     createNotification(
       post.user_id,
       req.user.id,
       'share',
-      'Your vibe was shared',
-      `@${req.user.username} shared your post`
+      isReel ? 'Your Reel was shared' : 'Your Post was shared',
+      `@${req.user.username} shared your ${isReel ? 'Reel' : 'Post'}`,
+      { postId, isReel, userId: req.user.id }
     );
   }
 
@@ -425,14 +449,15 @@ socialRouter.post('/posts/:id/share', optionalAuth, (req: AuthedRequest, res) =>
 socialRouter.post('/posts/:id/like', requireAuth, (req: AuthedRequest, res) => {
   const postId = String(req.params.id);
   const userId = req.user!.id;
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
-    | { id: string; user_id: string }
+  const post = db.prepare('SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string; is_reel: number; media_type: string }
     | undefined;
   if (!post) {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
 
+  const isReel = Boolean(post.is_reel || post.media_type === 'video');
   const existing = db
     .prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?')
     .get(postId, userId);
@@ -453,8 +478,9 @@ socialRouter.post('/posts/:id/like', requireAuth, (req: AuthedRequest, res) => {
         post.user_id,
         userId,
         'like',
-        'New post like',
-        `${req.user!.display_name} liked your post`
+        isReel ? 'Liked your Reel' : 'Liked your Post',
+        `@${req.user!.username} liked your ${isReel ? 'Reel' : 'Post'}`,
+        { postId, isReel, userId }
       );
     }
     res.json({ liked: true });
@@ -527,8 +553,8 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
     return;
   }
 
-  const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId) as
-    | { id: string; user_id: string }
+  const post = db.prepare('SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?').get(postId) as
+    | { id: string; user_id: string; is_reel: number; media_type: string }
     | undefined;
   if (!post) {
     res.status(404).json({ error: 'Post or reel not found.' });
@@ -540,6 +566,7 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
     return;
   }
 
+  const isReel = Boolean(post.is_reel || post.media_type === 'video');
   const id = `cmt_${crypto.randomUUID()}`;
   const now = Date.now();
   db.prepare(
@@ -552,9 +579,24 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
       post.user_id,
       user.id,
       'comment',
-      'New comment',
-      `@${user.username} commented: ${cleanText.slice(0, 60)}`
+      isReel ? 'Commented on your Reel' : 'Commented on your Post',
+      `@${user.username} commented: "${cleanText.slice(0, 60)}"`,
+      { postId, isReel, commentId: id, userId: user.id }
     );
+  }
+
+  const mentionedInComment = resolveMentionTagsFromDb(undefined, cleanText, user.id);
+  for (const mentioned of mentionedInComment) {
+    if (mentioned.id !== user.id && mentioned.id !== post.user_id) {
+      createNotification(
+        mentioned.id,
+        user.id,
+        'comment_mention',
+        'Mentioned in a comment',
+        `@${user.username} mentioned you: "${cleanText.slice(0, 60)}"`,
+        { postId, isReel, commentId: id, userId: user.id }
+      );
+    }
   }
 
   const updatedCount = (
@@ -1142,7 +1184,8 @@ socialRouter.post('/friends/request', requireAuth, (req: AuthedRequest, res) => 
     requesterId,
     'friend_request',
     'New friend request',
-    `${req.user!.display_name} sent you a friend request`
+    `@${req.user!.username} sent you a friend request`,
+    { userId: requesterId }
   );
 
   res.status(201).json({ id, status: 'pending' });
@@ -1165,7 +1208,8 @@ socialRouter.post('/friends/respond', requireAuth, (req: AuthedRequest, res) => 
       userId,
       'friend_accept',
       'Friend request accepted',
-      `${req.user!.display_name} accepted your friend request`
+      `@${req.user!.username} accepted your friend request`,
+      { userId }
     );
     res.json({ status: 'friends' });
   } else {
@@ -1205,7 +1249,8 @@ socialRouter.post('/users/:id/follow', requireAuth, (req: AuthedRequest, res) =>
       followerId,
       'follow',
       'New follower',
-      `${req.user!.display_name} started following you`
+      `@${req.user!.username} (${req.user!.display_name}) started following you`,
+      { userId: followerId }
     );
     res.json({ following: true });
   }

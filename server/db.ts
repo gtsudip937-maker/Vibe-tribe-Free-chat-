@@ -1,10 +1,18 @@
+import 'dotenv/config';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  restoreRemoteDbBeforeOpen,
+  scheduleDbSync,
+  syncDbSnapshotNow,
+  getPersistenceStatus,
+} from './persistence.ts';
 
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+export const DB_FILE_PATH = path.join(DATA_DIR, 'vibe-tribe.db');
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -13,9 +21,21 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'vibe-tribe.db'));
+const initialPersistenceStatus = await restoreRemoteDbBeforeOpen(DB_FILE_PATH);
+
+export const db = new DatabaseSync(DB_FILE_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+
+export function triggerRemoteDbSync(delayMs = 800): void {
+  scheduleDbSync(db, DB_FILE_PATH, delayMs);
+}
+
+export function flushRemoteDbSync(): Promise<boolean> {
+  return syncDbSnapshotNow(db, DB_FILE_PATH);
+}
+
+export { getPersistenceStatus };
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -364,12 +384,94 @@ for (const alterSql of [
   "ALTER TABLE group_messages ADD COLUMN reply_sender_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE group_messages ADD COLUMN reactions_json TEXT NOT NULL DEFAULT '{}'",
   "ALTER TABLE notifications ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE stories ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'",
+  "ALTER TABLE stories ADD COLUMN shared_reel_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN shared_reel_author_username TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN shared_reel_author_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN shared_reel_caption TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE posts ADD COLUMN tagged_users_json TEXT NOT NULL DEFAULT '[]'",
 ]) {
   try {
     db.exec(alterSql);
   } catch {
     // Column already exists
   }
+}
+
+export function resolveMentionTagsFromDb(
+  rawIds: unknown,
+  captionText: string,
+  actorUserId: string
+): Array<{ id: string; username: string; displayName: string; avatarUrl: string; isPremium: boolean }> {
+  const handles = new Set<string>();
+  const handleRegex = /(?:^|[\s(])@([a-zA-Z0-9._]{3,24})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = handleRegex.exec(captionText || '')) !== null) {
+    const clean = m[1].toLowerCase().replace(/\.+$/, '');
+    if (clean.length >= 3) handles.add(clean);
+    if (handles.size >= 10) break;
+  }
+
+  const ids = Array.isArray(rawIds)
+    ? Array.from(
+        new Set(
+          rawIds
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.trim().length <= 80)
+            .map((x) => x.trim())
+        )
+      ).slice(0, 10)
+    : [];
+
+  if (ids.length === 0 && handles.size === 0) return [];
+
+  const now = Date.now();
+  const seen = new Set<string>();
+  const resolved: Array<{ id: string; username: string; displayName: string; avatarUrl: string; isPremium: boolean }> = [];
+
+  const addCandidate = (row: {
+    id: string;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    is_premium: number;
+    premium_expires_at: number | null;
+  } | undefined) => {
+    if (!row || seen.has(row.id)) return;
+    const blocked = db
+      .prepare('SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)')
+      .get(actorUserId, row.id, row.id, actorUserId);
+    if (blocked) return;
+    seen.add(row.id);
+    resolved.push({
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      avatarUrl: row.avatar_url || '',
+      isPremium: Boolean(row.is_premium && (!row.premium_expires_at || row.premium_expires_at > now)),
+    });
+  };
+
+  for (const id of ids) {
+    if (resolved.length >= 10) break;
+    const row = db
+      .prepare("SELECT id, username, display_name, avatar_url, is_premium, premium_expires_at FROM users WHERE id = ? AND status = 'active'")
+      .get(id) as
+      | { id: string; username: string; display_name: string; avatar_url: string; is_premium: number; premium_expires_at: number | null }
+      | undefined;
+    addCandidate(row);
+  }
+
+  for (const username of handles) {
+    if (resolved.length >= 10) break;
+    const row = db
+      .prepare("SELECT id, username, display_name, avatar_url, is_premium, premium_expires_at FROM users WHERE lower(username) = ? AND status = 'active'")
+      .get(username) as
+      | { id: string; username: string; display_name: string; avatar_url: string; is_premium: number; premium_expires_at: number | null }
+      | undefined;
+    addCandidate(row);
+  }
+
+  return resolved;
 }
 
 db.exec(`
@@ -1091,4 +1193,8 @@ seedInitialData();
       );
     }
   }
+}
+
+if (initialPersistenceStatus.mode === 'postgresql-cloud' && initialPersistenceStatus.connected && !initialPersistenceStatus.lastRestoredAt) {
+  triggerRemoteDbSync(1200);
 }

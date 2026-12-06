@@ -13,15 +13,21 @@ import {
   VolumeX,
   ImagePlus,
   Smile,
+  Film,
+  AtSign,
+  Play,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { apiFetch, triggerDeviceDownload, uploadFilesToCloud, formatRelativeTime } from '../utils/api';
 import { formatSongLabel } from '../lib/music';
 import { vibeSongPlayer } from '../utils/audioPlayer';
-import type { MediaAsset, StoryItem, UserProfile } from '../types/vibe';
+import type { FeedPost, MediaAsset, StoryItem, UserMentionTag, UserProfile } from '../types/vibe';
 import { Avatar } from './Avatar';
 import { SongPicker, type SelectedSongValue } from './SongPicker';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
+import { PeopleTagPicker } from './PeopleTagPicker';
 
 interface StoriesModalProps {
   stories: StoryItem[];
@@ -31,6 +37,8 @@ interface StoriesModalProps {
   onRefresh: () => void;
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
+  onOpenReel?: (reelId: string) => void;
+  onOpenUserProfile?: (userId: string) => void;
 }
 
 const REACTION_EMOJIS = ['❤️', '🔥', '✨', '👏', '😍'];
@@ -43,10 +51,13 @@ export function StoriesModal({
   onRefresh,
   onNotify,
   onRequireAuth,
+  onOpenReel,
+  onOpenUserProfile,
 }: StoriesModalProps) {
   const [index, setIndex] = useState(0);
   const [replyText, setReplyText] = useState('');
   const [showViewers, setShowViewers] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(false);
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
 
   useEffect(() => {
@@ -60,6 +71,7 @@ export function StoriesModal({
     }
     const found = stories.findIndex((s) => s.id === activeStoryId);
     setIndex(found >= 0 ? found : 0);
+    setShowViewers(false);
   }, [activeStoryId, stories]);
 
   const story = stories[index];
@@ -69,11 +81,33 @@ export function StoriesModal({
     apiFetch(`/api/stories/${story.id}/view`, { method: 'POST' }).catch(() => {});
   }, [activeStoryId, story?.id, currentUser?.id]);
 
+  useEffect(() => {
+    if (!activeStoryId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        vibeSongPlayer.stop();
+        onClose();
+      } else if (e.key === 'ArrowLeft') {
+        setIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowRight') {
+        setIndex((i) => {
+          if (i < stories.length - 1) return i + 1;
+          vibeSongPlayer.stop();
+          onClose();
+          return i;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeStoryId, stories.length, onClose]);
+
   if (!activeStoryId || !story) return null;
 
   const isAuthor = currentUser?.id === story.userId;
   const songLabel = formatSongLabel(story.songTitle, story.songArtist);
   const storyAudioPlaying = playingKey === `story-${story.id}`;
+  const hasSharedReel = Boolean(story.sharedReelId || story.sharedReelAuthorUsername);
 
   async function handleReact(emoji: string) {
     if (!currentUser) {
@@ -145,12 +179,14 @@ export function StoriesModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Story Viewer"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-3 sm:p-6"
+      aria-label="Full-Screen Story Viewer"
+      data-testid="story-fullscreen-viewer"
+      className="fixed inset-0 z-50 w-screen h-[100dvh] bg-black flex flex-col overflow-hidden"
     >
-      <div className="relative w-full max-w-md h-[86vh] max-h-[760px] rounded-3xl overflow-hidden bg-[#120D24] border border-white/10 flex flex-col">
+      {/* Full-Screen Media Canvas */}
+      <div className="relative flex-1 w-full h-full flex items-center justify-center bg-black overflow-hidden">
         {/* Progress Bars */}
-        <div className="absolute top-3 left-3 right-3 z-20 flex gap-1.5">
+        <div className="absolute top-3 inset-x-3 sm:inset-x-6 z-30 flex gap-1.5 max-w-xl mx-auto">
           {stories.map((s, idx) => (
             <button
               key={s.id}
@@ -168,105 +204,134 @@ export function StoriesModal({
           ))}
         </div>
 
-        {/* Header */}
-        <div className="relative z-20 flex items-center justify-between px-4 pt-7 pb-3 bg-gradient-to-b from-black/75 to-transparent">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Avatar src={story.author.avatarUrl} name={story.author.displayName} size="sm" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
-                <span className="truncate">{story.author.displayName}</span>
-                {story.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                {story.author.customNickname && (
-                  <span className="text-[11px] text-violet-200 font-medium truncate">
-                    · {story.author.customNickname}
-                  </span>
-                )}
-              </p>
-              <p className="text-[11px] text-slate-300 flex items-center gap-1.5">
-                <span>{formatRelativeTime(story.createdAt)}</span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
-                  {story.privacy === 'everyone' && <Globe className="w-3 h-3" />}
-                  {story.privacy === 'friends' && <Users className="w-3 h-3" />}
-                  {story.privacy === 'selected' && <Lock className="w-3 h-3" />}
-                  {story.privacy === 'friends' ? 'Friends & Following' : story.privacy}
-                </span>
-              </p>
-              {songLabel && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    vibeSongPlayer.toggle(`story-${story.id}`, {
-                      songTitle: story.songTitle,
-                      songArtist: story.songArtist,
-                      songUrl: story.songUrl,
-                    })
-                  }
-                  className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/55 border border-white/15 text-[10px] text-pink-200 max-w-[200px]"
-                >
-                  <Music2 className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{songLabel}</span>
-                  {storyAudioPlaying ? (
-                    <Volume2 className="w-3 h-3 shrink-0 text-emerald-300" />
-                  ) : (
-                    <VolumeX className="w-3 h-3 shrink-0 opacity-75" />
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1">
-            {(story.allowSave || isAuthor) && (
-              <button
-                type="button"
-                onClick={handleSaveStory}
-                aria-label="Save story to device"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-white/85 hover:bg-white/10"
-              >
-                <Download className="w-4 h-4" />
-              </button>
-            )}
-            {isAuthor && (
-              <button
-                type="button"
-                onClick={handleDeleteStory}
-                aria-label="Delete story"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-rose-300 hover:bg-rose-500/20"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
+        {/* Floating Full-Screen Top Header */}
+        <div className="absolute top-0 inset-x-0 z-20 pt-7 pb-6 px-4 sm:px-6 bg-gradient-to-b from-black/85 via-black/45 to-transparent">
+          <div className="max-w-xl mx-auto flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
-                vibeSongPlayer.stop();
-                onClose();
+                if (onOpenUserProfile) {
+                  vibeSongPlayer.stop();
+                  onClose();
+                  onOpenUserProfile(story.author.id);
+                }
               }}
-              aria-label="Close story viewer"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-white hover:bg-white/10"
+              className="flex items-center gap-2.5 min-w-0 text-left"
             >
-              <X className="w-5 h-5" />
+              <Avatar src={story.author.avatarUrl} name={story.author.displayName} size="sm" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
+                  <span className="truncate">{story.author.displayName}</span>
+                  {story.author.isPremium && <VerifiedBlueBadge size="xs" />}
+                  {story.author.customNickname && (
+                    <span className="text-[11px] text-violet-200 font-medium truncate">
+                      · {story.author.customNickname}
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-300 flex items-center gap-1.5">
+                  <span>{formatRelativeTime(story.createdAt)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    {story.privacy === 'everyone' && <Globe className="w-3 h-3" />}
+                    {story.privacy === 'friends' && <Users className="w-3 h-3" />}
+                    {story.privacy === 'selected' && <Lock className="w-3 h-3" />}
+                    {story.privacy === 'friends' ? 'Friends & Following' : story.privacy}
+                  </span>
+                </p>
+              </div>
             </button>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {story.mediaType === 'video' && (
+                <button
+                  type="button"
+                  onClick={() => setVideoMuted((m) => !m)}
+                  aria-label={videoMuted ? 'Unmute story video' : 'Mute story video'}
+                  className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10"
+                >
+                  {videoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+              )}
+              {(story.allowSave || isAuthor) && (
+                <button
+                  type="button"
+                  onClick={handleSaveStory}
+                  aria-label="Save story to device"
+                  className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10"
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+              )}
+              {isAuthor && (
+                <button
+                  type="button"
+                  onClick={handleDeleteStory}
+                  aria-label="Delete story"
+                  className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-rose-300 hover:bg-rose-500/20"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  vibeSongPlayer.stop();
+                  onClose();
+                }}
+                aria-label="Close story viewer"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-white hover:bg-white/10"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
+
+          {songLabel && (
+            <div className="max-w-xl mx-auto mt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  vibeSongPlayer.toggle(`story-${story.id}`, {
+                    songTitle: story.songTitle,
+                    songArtist: story.songArtist,
+                    songUrl: story.songUrl,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 border border-white/15 text-[11px] text-pink-200 max-w-[260px]"
+              >
+                <Music2 className="w-3 h-3 shrink-0" />
+                <span className="truncate">{songLabel}</span>
+                {storyAudioPlaying ? (
+                  <Volume2 className="w-3 h-3 shrink-0 text-emerald-300" />
+                ) : (
+                  <VolumeX className="w-3 h-3 shrink-0 opacity-75" />
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Media Viewport */}
-        <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
+        {/* Full-bleed Story Media Frame */}
+        <div className="relative w-full h-full md:max-w-[540px] md:mx-auto flex items-center justify-center bg-black overflow-hidden">
           {story.mediaType === 'video' ? (
             <video
+              key={story.id}
               src={story.mediaUrl}
-              controls
               autoPlay
+              loop
               playsInline
-              className="w-full h-full object-contain"
+              muted={videoMuted}
+              controls
+              className="w-full h-full object-cover md:object-contain"
             />
           ) : (
             <img
+              key={story.id}
               src={story.mediaUrl}
               alt={story.caption || `${story.author.displayName}'s story`}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-cover md:object-contain"
             />
           )}
 
@@ -275,24 +340,102 @@ export function StoriesModal({
             type="button"
             aria-label="Previous story"
             onClick={() => setIndex((i) => Math.max(0, i - 1))}
-            className="absolute inset-y-12 left-0 w-1/4"
-          />
+            className="absolute inset-y-20 left-0 w-1/4 z-10 flex items-center justify-start pl-2 opacity-0 hover:opacity-100 transition-opacity"
+          >
+            {index > 0 && (
+              <span className="w-9 h-9 rounded-full bg-black/55 backdrop-blur-md text-white hidden sm:flex items-center justify-center">
+                <ChevronLeft className="w-5 h-5" />
+              </span>
+            )}
+          </button>
           <button
             type="button"
             aria-label="Next story"
-            onClick={() => (index < stories.length - 1 ? setIndex(index + 1) : onClose())}
-            className="absolute inset-y-12 right-0 w-1/4"
-          />
+            onClick={() => {
+              if (index < stories.length - 1) setIndex(index + 1);
+              else {
+                vibeSongPlayer.stop();
+                onClose();
+              }
+            }}
+            className="absolute inset-y-20 right-0 w-1/4 z-10 flex items-center justify-end pr-2 opacity-0 hover:opacity-100 transition-opacity"
+          >
+            <span className="w-9 h-9 rounded-full bg-black/55 backdrop-blur-md text-white hidden sm:flex items-center justify-center">
+              <ChevronRight className="w-5 h-5" />
+            </span>
+          </button>
 
-          {story.caption && (
-            <div className="absolute bottom-4 inset-x-4 p-3 rounded-2xl bg-black/65 backdrop-blur-md text-xs text-white">
-              <RichMediaTextRenderer text={story.caption} compact />
+          {/* Bottom Story Overlay: Shared Reel Card + @Mentions + Caption */}
+          {(hasSharedReel || (story.mentions && story.mentions.length > 0) || story.caption) && (
+            <div className="absolute bottom-3 inset-x-3 z-20 space-y-2 pointer-events-auto">
+              {hasSharedReel && (
+                <div className="p-2.5 rounded-2xl bg-black/75 backdrop-blur-md border border-pink-400/35 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0">
+                      <Film className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold text-white truncate">
+                        Reel by @{story.sharedReelAuthorUsername || story.author.username}
+                      </p>
+                      {story.sharedReelCaption && (
+                        <p className="text-[10px] text-slate-300 truncate">{story.sharedReelCaption}</p>
+                      )}
+                    </div>
+                  </div>
+                  {onOpenReel && story.sharedReelId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        vibeSongPlayer.stop();
+                        onClose();
+                        onOpenReel(story.sharedReelId!);
+                      }}
+                      className="h-8 px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white flex items-center gap-1 shrink-0"
+                    >
+                      <Play className="w-3 h-3 fill-white" />
+                      Watch Reel
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {story.mentions && story.mentions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {story.mentions.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        if (onOpenUserProfile) {
+                          vibeSongPlayer.stop();
+                          onClose();
+                          onOpenUserProfile(m.id);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/75 backdrop-blur-md border border-violet-400/40 text-xs font-semibold text-pink-200 hover:text-white hover:border-pink-400 transition-colors"
+                    >
+                      <AtSign className="w-3 h-3 text-pink-400" />
+                      <span>{m.username}</span>
+                      {m.isPremium && <VerifiedBlueBadge size="xs" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {story.caption && (
+                <div className="p-3 rounded-2xl bg-black/70 backdrop-blur-md border border-white/10 text-xs text-white">
+                  <RichMediaTextRenderer text={story.caption} compact />
+                </div>
+              )}
             </div>
           )}
         </div>
+      </div>
 
-        {/* Footer: Viewers (if author) + Reactions + Reply */}
-        <div className="p-4 bg-[#140F26] border-t border-white/10 space-y-3">
+      {/* Bottom Interactive Footer */}
+      <div className="relative z-20 bg-[#100B20]/95 backdrop-blur-md border-t border-white/10 px-4 py-3">
+        <div className="max-w-xl mx-auto space-y-2.5">
           {isAuthor && (
             <div>
               <button
@@ -326,7 +469,7 @@ export function StoriesModal({
                 key={emoji}
                 type="button"
                 onClick={() => handleReact(emoji)}
-                className="min-h-[40px] flex-1 rounded-xl bg-white/5 hover:bg-white/15 text-base transition-colors"
+                className="min-h-[38px] flex-1 rounded-xl bg-white/5 hover:bg-white/15 text-base transition-colors"
               >
                 {emoji}
               </button>
@@ -339,12 +482,12 @@ export function StoriesModal({
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
               placeholder="Reply to story..."
-              className="flex-1 h-11 px-3.5 rounded-xl bg-[#0B0816] border border-white/10 text-sm text-white placeholder:text-slate-500"
+              className="flex-1 h-10 px-3.5 rounded-xl bg-[#070511] border border-white/10 text-sm text-white placeholder:text-slate-500"
             />
             <button
               type="submit"
               aria-label="Send story reply"
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center"
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center"
             >
               <Send className="w-4 h-4" />
             </button>
@@ -358,6 +501,8 @@ export function StoriesModal({
 interface CreateStoryModalProps {
   open: boolean;
   preselectedFiles?: File[];
+  preselectedReel?: FeedPost | null;
+  availableReels?: FeedPost[];
   isPremium?: boolean;
   onClose: () => void;
   onCreated: () => void;
@@ -367,6 +512,8 @@ interface CreateStoryModalProps {
 export function CreateStoryModal({
   open,
   preselectedFiles,
+  preselectedReel,
+  availableReels = [],
   isPremium = false,
   onClose,
   onCreated,
@@ -376,7 +523,9 @@ export function CreateStoryModal({
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [recentLibrary, setRecentLibrary] = useState<MediaAsset[]>([]);
   const [pickedLibraryMedia, setPickedLibraryMedia] = useState<MediaAsset | null>(null);
+  const [pickedReel, setPickedReel] = useState<FeedPost | null>(null);
   const [caption, setCaption] = useState('');
+  const [mentions, setMentions] = useState<UserMentionTag[]>([]);
   const [privacy, setPrivacy] = useState<'everyone' | 'friends' | 'selected'>('everyone');
   const [allowSave, setAllowSave] = useState(true);
   const [storySong, setStorySong] = useState<SelectedSongValue>({
@@ -393,10 +542,29 @@ export function CreateStoryModal({
       setFiles([]);
       setPreviewUrl('');
       setPickedLibraryMedia(null);
+      setPickedReel(null);
+      setMentions([]);
+      setCaption('');
       setPickerOpen(false);
       return;
     }
-    if (preselectedFiles && preselectedFiles.length > 0) {
+    if (preselectedReel) {
+      setFiles([]);
+      setPreviewUrl('');
+      setPickedLibraryMedia(null);
+      setPickedReel(preselectedReel);
+      setCaption(
+        preselectedReel.caption
+          ? `Shared @${preselectedReel.author.username}: ${preselectedReel.caption.slice(0, 100)}`
+          : `Shared @${preselectedReel.author.username}'s Reel`
+      );
+      setStorySong({
+        songTitle: preselectedReel.songTitle || '',
+        songArtist: preselectedReel.songArtist || '',
+        songUrl: preselectedReel.songUrl || '',
+      });
+    } else if (preselectedFiles && preselectedFiles.length > 0) {
+      setPickedReel(null);
       setPickedLibraryMedia(null);
       setFiles(preselectedFiles);
       setPreviewUrl(URL.createObjectURL(preselectedFiles[0]));
@@ -408,7 +576,7 @@ export function CreateStoryModal({
         )
       )
       .catch(() => setRecentLibrary([]));
-  }, [open, preselectedFiles]);
+  }, [open, preselectedFiles, preselectedReel]);
 
   if (!open) return null;
 
@@ -416,16 +584,19 @@ export function CreateStoryModal({
     const selected = Array.from(e.target.files || []);
     if (selected.length === 0) return;
     setPickedLibraryMedia(null);
+    setPickedReel(null);
     setFiles(selected);
     setPreviewUrl(URL.createObjectURL(selected[0]));
   }
 
   async function handlePublish(e: React.FormEvent) {
     e.preventDefault();
-    if (files.length === 0 && !pickedLibraryMedia) return;
+    if (files.length === 0 && !pickedLibraryMedia && !pickedReel) return;
     setUploading(true);
     try {
       const targetPrivacy = privacy === 'everyone' ? 'public' : 'friends';
+      const mentionIds = mentions.map((m) => m.id);
+
       if (files.length > 0) {
         const uploaded = await uploadFilesToCloud(files, 'story', targetPrivacy);
         for (const item of uploaded.items) {
@@ -437,12 +608,32 @@ export function CreateStoryModal({
               caption,
               privacy,
               allowSave,
+              mentionIds,
               songTitle: storySong.songTitle,
               songArtist: storySong.songArtist,
               songUrl: storySong.songUrl,
             }),
           });
         }
+      } else if (pickedReel) {
+        await apiFetch('/api/stories', {
+          method: 'POST',
+          body: JSON.stringify({
+            mediaUrl: pickedReel.mediaUrl,
+            mediaType: pickedReel.mediaType === 'video' ? 'video' : 'image',
+            caption,
+            privacy,
+            allowSave,
+            mentionIds,
+            sharedReelId: pickedReel.id,
+            sharedReelAuthorUsername: pickedReel.author.username,
+            sharedReelAuthorName: pickedReel.author.displayName,
+            sharedReelCaption: pickedReel.caption,
+            songTitle: storySong.songTitle,
+            songArtist: storySong.songArtist,
+            songUrl: storySong.songUrl,
+          }),
+        });
       } else if (pickedLibraryMedia) {
         await apiFetch('/api/stories', {
           method: 'POST',
@@ -452,16 +643,25 @@ export function CreateStoryModal({
             caption,
             privacy,
             allowSave,
+            mentionIds,
             songTitle: storySong.songTitle,
             songArtist: storySong.songArtist,
             songUrl: storySong.songUrl,
           }),
         });
       }
-      onNotify('24-hour story published.');
+      onNotify(
+        pickedReel
+          ? 'Reel added to your 24-hour full-screen Story!'
+          : mentions.length > 0
+            ? `24h story published with ${mentions.length} mention(s)!`
+            : '24-hour story published.'
+      );
       setFiles([]);
       setPreviewUrl('');
       setPickedLibraryMedia(null);
+      setPickedReel(null);
+      setMentions([]);
       setCaption('');
       setStorySong({ songTitle: '', songArtist: '', songUrl: '' });
       vibeSongPlayer.stop();
@@ -474,25 +674,32 @@ export function CreateStoryModal({
     }
   }
 
-  const activePreviewUrl = previewUrl || pickedLibraryMedia?.url || '';
+  const activePreviewUrl = previewUrl || pickedReel?.mediaUrl || pickedLibraryMedia?.url || '';
   const activeIsVideo =
-    files[0]?.type.startsWith('video/') || pickedLibraryMedia?.mediaType === 'video';
+    files[0]?.type.startsWith('video/') ||
+    pickedReel?.mediaType === 'video' ||
+    pickedLibraryMedia?.mediaType === 'video';
+  const reelPickList = availableReels.filter((r) => Boolean(r.mediaUrl)).slice(0, 8);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Upload Story"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
     >
       <form
         onSubmit={handlePublish}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-[#141028] border border-white/10 p-6 text-white space-y-4"
+        className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-3xl bg-[#141028] border border-white/10 p-5 sm:p-6 text-white space-y-4"
       >
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-display text-lg font-semibold">Add 24h Story</h3>
-            <p className="text-[11px] text-slate-400">Open phone gallery or pick from Recents</p>
+            <h3 className="font-display text-lg font-semibold">
+              {pickedReel ? 'Share Reel to Story' : 'Add 24h Full-Screen Story'}
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Upload photo/video or pick an uploaded Reel &amp; @mention friends
+            </p>
           </div>
           <button
             type="button"
@@ -519,14 +726,22 @@ export function CreateStoryModal({
         <button
           type="button"
           onClick={() => directInputRef.current?.click()}
-          className="w-full cursor-pointer rounded-2xl border border-dashed border-violet-400/40 bg-[#0D0A1B] p-4 text-center hover:border-pink-400/70 transition-colors min-h-[160px] flex flex-col items-center justify-center gap-2"
+          className="w-full cursor-pointer rounded-2xl border border-dashed border-violet-400/40 bg-[#0D0A1B] p-4 text-center hover:border-pink-400/70 transition-colors min-h-[150px] flex flex-col items-center justify-center gap-2"
         >
           {activePreviewUrl ? (
-            activeIsVideo ? (
-              <video src={activePreviewUrl} className="max-h-52 mx-auto rounded-xl" controls />
-            ) : (
-              <img src={activePreviewUrl} alt="Story preview" className="max-h-52 mx-auto rounded-xl object-cover" />
-            )
+            <div className="space-y-2 w-full">
+              {activeIsVideo ? (
+                <video src={activePreviewUrl} className="max-h-52 mx-auto rounded-xl" controls />
+              ) : (
+                <img src={activePreviewUrl} alt="Story preview" className="max-h-52 mx-auto rounded-xl object-cover" />
+              )}
+              {pickedReel && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-pink-500/20 border border-pink-400/35 text-[11px] font-semibold text-pink-200">
+                  <Film className="w-3.5 h-3.5" />
+                  Reel by @{pickedReel.author.username}
+                </span>
+              )}
+            </div>
           ) : (
             <div className="space-y-1.5 flex flex-col items-center">
               <ImagePlus className="w-8 h-8 text-pink-300" />
@@ -535,6 +750,50 @@ export function CreateStoryModal({
             </div>
           )}
         </button>
+
+        {reelPickList.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5 text-pink-400" />
+              Or Put an Uploaded Reel on Story
+            </p>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {reelPickList.map((reel) => (
+                <button
+                  key={reel.id}
+                  type="button"
+                  onClick={() => {
+                    setFiles([]);
+                    setPreviewUrl('');
+                    setPickedLibraryMedia(null);
+                    setPickedReel(reel);
+                    if (!caption.trim()) {
+                      setCaption(
+                        reel.caption
+                          ? `Shared @${reel.author.username}: ${reel.caption.slice(0, 90)}`
+                          : `Shared @${reel.author.username}'s Reel`
+                      );
+                    }
+                  }}
+                  className={`relative w-20 h-24 shrink-0 rounded-xl overflow-hidden border text-left ${
+                    pickedReel?.id === reel.id
+                      ? 'border-pink-400 ring-2 ring-pink-400/50'
+                      : 'border-white/10'
+                  }`}
+                >
+                  {reel.mediaType === 'video' ? (
+                    <video src={reel.mediaUrl} className="w-full h-full object-cover" muted />
+                  ) : (
+                    <img src={reel.mediaUrl} alt={reel.caption} className="w-full h-full object-cover" />
+                  )}
+                  <span className="absolute inset-x-0 bottom-0 p-1 bg-black/70 text-[9px] font-semibold text-white truncate">
+                    @{reel.author.username}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {recentLibrary.length > 0 && (
           <div className="space-y-1.5">
@@ -547,6 +806,7 @@ export function CreateStoryModal({
                   onClick={() => {
                     setFiles([]);
                     setPreviewUrl('');
+                    setPickedReel(null);
                     setPickedLibraryMedia(item);
                   }}
                   className={`relative aspect-square rounded-xl overflow-hidden border ${
@@ -566,6 +826,14 @@ export function CreateStoryModal({
           </div>
         )}
 
+        {/* Mention People in Story */}
+        <PeopleTagPicker
+          label="Mention Friends in Story (@)"
+          selected={mentions}
+          onChange={setMentions}
+          placeholder="Search @username to mention..."
+        />
+
         {/* Song Picker for Story */}
         <SongPicker
           value={storySong}
@@ -577,7 +845,7 @@ export function CreateStoryModal({
         <div>
           <div className="flex items-center justify-between mb-1">
             <label htmlFor="story-caption" className="block text-xs text-slate-300">
-              Caption
+              Caption (you can also type @username)
             </label>
             <button
               type="button"
@@ -592,7 +860,7 @@ export function CreateStoryModal({
             type="text"
             value={caption}
             onChange={(e) => setCaption(e.target.value)}
-            placeholder="Share a moment or insert GIF/sticker..."
+            placeholder="Share a moment, @mention friends, or insert GIF..."
             className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
           />
         </div>
@@ -626,10 +894,10 @@ export function CreateStoryModal({
 
         <button
           type="submit"
-          disabled={(files.length === 0 && !pickedLibraryMedia) || uploading}
+          disabled={(files.length === 0 && !pickedLibraryMedia && !pickedReel) || uploading}
           className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white disabled:opacity-50"
         >
-          {uploading ? 'Uploading...' : 'Publish Story'}
+          {uploading ? 'Publishing...' : pickedReel ? 'Add Reel to Story' : 'Publish Story'}
         </button>
       </form>
 

@@ -2,25 +2,315 @@
 import "dotenv/config";
 import express2 from "express";
 import http from "node:http";
-import path7 from "node:path";
-import fs6 from "node:fs";
+import path8 from "node:path";
+import fs7 from "node:fs";
 
 // server/db.ts
+import "dotenv/config";
 import { DatabaseSync } from "node:sqlite";
+import fs2 from "node:fs";
+import path2 from "node:path";
+import crypto from "node:crypto";
+
+// server/persistence.ts
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
-var DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), "data"));
-var UPLOADS_DIR = path.join(DATA_DIR, "uploads");
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+import { Pool } from "pg";
+
+// src/lib/persistenceConfig.ts
+function resolvePostgresConnectionConfig(env = process.env) {
+  const raw = (env.DATABASE_URL || env.POSTGRES_URL || env.POSTGRESQL_URL || "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+      return null;
+    }
+    const host = (parsed.hostname || "").toLowerCase();
+    const sslMode = (parsed.searchParams.get("sslmode") || "").toLowerCase();
+    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    const disableSsl = isLocal || sslMode === "disable";
+    return {
+      connectionString: raw,
+      host,
+      ssl: disableSsl ? false : { rejectUnauthorized: false }
+    };
+  } catch {
+    return null;
+  }
 }
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+// server/persistence.ts
+var pool = null;
+var configuredHost = null;
+var status = {
+  mode: "local-sqlite",
+  connected: false,
+  host: null,
+  lastRestoredAt: null,
+  lastSyncedAt: null,
+  lastError: null
+};
+var syncTimer = null;
+var firstPendingAt = 0;
+var syncInFlight = null;
+var syncQueued = false;
+async function ensureSchema(pgPool) {
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS vibe_tribe_state (
+      id TEXT PRIMARY KEY,
+      db_bytes BYTEA NOT NULL,
+      updated_at BIGINT NOT NULL
+    );
+  `);
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS vibe_tribe_media (
+      rel_path TEXT PRIMARY KEY,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      data BYTEA NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+  `);
 }
-var db = new DatabaseSync(path.join(DATA_DIR, "vibe-tribe.db"));
+function getOrCreatePool() {
+  if (pool) return pool;
+  const cfg = resolvePostgresConnectionConfig(process.env);
+  if (!cfg) return null;
+  configuredHost = cfg.host;
+  pool = new Pool({
+    connectionString: cfg.connectionString,
+    ssl: cfg.ssl,
+    max: 3,
+    idleTimeoutMillis: 3e4,
+    connectionTimeoutMillis: 12e3
+  });
+  pool.on("error", (err) => {
+    status.lastError = err.message;
+  });
+  return pool;
+}
+function isRemotePersistenceEnabled() {
+  return Boolean(resolvePostgresConnectionConfig(process.env));
+}
+function getPersistenceStatus() {
+  return { ...status };
+}
+async function restoreRemoteDbBeforeOpen(dbFilePath) {
+  const pgPool = getOrCreatePool();
+  if (!pgPool) {
+    status = {
+      mode: "local-sqlite",
+      connected: false,
+      host: null,
+      lastRestoredAt: null,
+      lastSyncedAt: null,
+      lastError: null
+    };
+    return getPersistenceStatus();
+  }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await ensureSchema(pgPool);
+      const result = await pgPool.query(
+        "SELECT db_bytes, updated_at FROM vibe_tribe_state WHERE id = 'primary'"
+      );
+      status = {
+        mode: "postgresql-cloud",
+        connected: true,
+        host: configuredHost,
+        lastRestoredAt: null,
+        lastSyncedAt: result.rows[0] ? Number(result.rows[0].updated_at) || null : null,
+        lastError: null
+      };
+      const snapshot = result.rows[0]?.db_bytes;
+      if (snapshot && snapshot.length > 0) {
+        fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+        for (const suffix of ["-wal", "-shm"]) {
+          const sidecar = `${dbFilePath}${suffix}`;
+          if (fs.existsSync(sidecar)) {
+            fs.rmSync(sidecar, { force: true });
+          }
+        }
+        const tmpRestore = `${dbFilePath}.restore.${process.pid}.tmp`;
+        fs.writeFileSync(tmpRestore, snapshot);
+        fs.renameSync(tmpRestore, dbFilePath);
+        status.lastRestoredAt = Date.now();
+        console.log(
+          `[Persistence] Restored VIBE TRIBE database (${Math.round(snapshot.length / 1024)} KB) from PostgreSQL (${configuredHost}).`
+        );
+      } else {
+        console.log(`[Persistence] Connected to PostgreSQL (${configuredHost}); starting fresh state.`);
+      }
+      return getPersistenceStatus();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "PostgreSQL restore failed";
+      status.mode = "postgresql-cloud";
+      status.connected = false;
+      status.host = configuredHost;
+      status.lastError = message;
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 1200));
+      } else {
+        console.error(`[Persistence] Remote restore error (${configuredHost}): ${message}`);
+      }
+    }
+  }
+  return getPersistenceStatus();
+}
+async function runSnapshotSync(db2, dbFilePath) {
+  const pgPool = getOrCreatePool();
+  if (!pgPool) return false;
+  const tmpSnap = `${dbFilePath}.snap.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await ensureSchema(pgPool);
+    const escapedPath = tmpSnap.replace(/'/g, "''");
+    db2.exec(`VACUUM INTO '${escapedPath}'`);
+    const bytes = await fs.promises.readFile(tmpSnap);
+    const now = Date.now();
+    await pgPool.query(
+      `INSERT INTO vibe_tribe_state (id, db_bytes, updated_at)
+       VALUES ('primary', $1, $2)
+       ON CONFLICT (id) DO UPDATE SET
+         db_bytes = excluded.db_bytes,
+         updated_at = excluded.updated_at`,
+      [bytes, now]
+    );
+    status.mode = "postgresql-cloud";
+    status.connected = true;
+    status.host = configuredHost;
+    status.lastSyncedAt = now;
+    status.lastError = null;
+    return true;
+  } catch (err) {
+    status.lastError = err instanceof Error ? err.message : "Snapshot sync failed";
+    console.error(`[Persistence] Sync error: ${status.lastError}`);
+    return false;
+  } finally {
+    fs.promises.unlink(tmpSnap).catch(() => {
+    });
+  }
+}
+async function syncDbSnapshotNow(db2, dbFilePath) {
+  if (!isRemotePersistenceEnabled()) return false;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+    firstPendingAt = 0;
+  }
+  if (syncInFlight) {
+    syncQueued = true;
+    await syncInFlight;
+    if (!syncQueued) return true;
+  }
+  let ok = true;
+  do {
+    syncQueued = false;
+    syncInFlight = runSnapshotSync(db2, dbFilePath);
+    ok = await syncInFlight;
+    syncInFlight = null;
+  } while (syncQueued);
+  return ok;
+}
+function scheduleDbSync(db2, dbFilePath, delayMs = 800) {
+  if (!isRemotePersistenceEnabled()) return;
+  const now = Date.now();
+  if (!firstPendingAt) {
+    firstPendingAt = now;
+  }
+  if (now - firstPendingAt >= 4e3) {
+    void syncDbSnapshotNow(db2, dbFilePath);
+    return;
+  }
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+  }
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    firstPendingAt = 0;
+    void syncDbSnapshotNow(db2, dbFilePath);
+  }, delayMs);
+  syncTimer.unref?.();
+}
+async function saveRemoteMediaBlob(relPath, mimeType, absFilePath) {
+  const pgPool = getOrCreatePool();
+  if (!pgPool) return false;
+  const cleanRel = relPath.replace(/\\/g, "/");
+  try {
+    await ensureSchema(pgPool);
+    const data = await fs.promises.readFile(absFilePath);
+    await pgPool.query(
+      `INSERT INTO vibe_tribe_media (rel_path, mime_type, data, created_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (rel_path) DO UPDATE SET
+         mime_type = excluded.mime_type,
+         data = excluded.data`,
+      [cleanRel, mimeType || "application/octet-stream", data, Date.now()]
+    );
+    return true;
+  } catch (err) {
+    console.error("[Persistence] Media save error:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+async function restoreRemoteMediaBlob(relPath, absFilePath) {
+  const pgPool = getOrCreatePool();
+  if (!pgPool) return false;
+  const cleanRel = relPath.replace(/\\/g, "/");
+  try {
+    const result = await pgPool.query(
+      "SELECT data FROM vibe_tribe_media WHERE rel_path = $1",
+      [cleanRel]
+    );
+    const bytes = result.rows[0]?.data;
+    if (!bytes || bytes.length === 0) return false;
+    await fs.promises.mkdir(path.dirname(absFilePath), { recursive: true });
+    const tmpFile = `${absFilePath}.dl.${process.pid}.tmp`;
+    await fs.promises.writeFile(tmpFile, bytes);
+    await fs.promises.rename(tmpFile, absFilePath);
+    return true;
+  } catch (err) {
+    console.error("[Persistence] Media restore error:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+async function deleteRemoteMediaBlob(relPath) {
+  const pgPool = getOrCreatePool();
+  if (!pgPool) return;
+  const cleanRel = relPath.replace(/\\/g, "/");
+  try {
+    await pgPool.query("DELETE FROM vibe_tribe_media WHERE rel_path = $1", [cleanRel]);
+  } catch {
+  }
+}
+async function shutdownRemotePersistence(db2, dbFilePath) {
+  if (isRemotePersistenceEnabled()) {
+    await syncDbSnapshotNow(db2, dbFilePath);
+  }
+  if (pool) {
+    const p = pool;
+    pool = null;
+    await p.end().catch(() => {
+    });
+  }
+}
+
+// server/db.ts
+var DATA_DIR = path2.resolve(process.env.DATA_DIR || path2.join(process.cwd(), "data"));
+var UPLOADS_DIR = path2.join(DATA_DIR, "uploads");
+var DB_FILE_PATH = path2.join(DATA_DIR, "vibe-tribe.db");
+if (!fs2.existsSync(DATA_DIR)) {
+  fs2.mkdirSync(DATA_DIR, { recursive: true });
+}
+if (!fs2.existsSync(UPLOADS_DIR)) {
+  fs2.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+var initialPersistenceStatus = await restoreRemoteDbBeforeOpen(DB_FILE_PATH);
+var db = new DatabaseSync(DB_FILE_PATH);
 db.exec("PRAGMA journal_mode = WAL;");
 db.exec("PRAGMA foreign_keys = ON;");
+function triggerRemoteDbSync(delayMs = 800) {
+  scheduleDbSync(db, DB_FILE_PATH, delayMs);
+}
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
@@ -1017,6 +1307,9 @@ seedInitialData();
     }
   }
 }
+if (initialPersistenceStatus.mode === "postgresql-cloud" && initialPersistenceStatus.connected && !initialPersistenceStatus.lastRestoredAt) {
+  triggerRemoteDbSync(1200);
+}
 
 // server/ws.ts
 import { WebSocketServer, WebSocket } from "ws";
@@ -1024,14 +1317,14 @@ import crypto3 from "node:crypto";
 
 // server/authUtils.ts
 import crypto2 from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 var RUNTIME_FALLBACK_KEY = crypto2.randomBytes(32);
 function readFileKeyHex() {
-  const keyPath = path2.resolve(process.cwd(), "data", ".app-secret.key");
+  const keyPath = path3.resolve(process.cwd(), "data", ".app-secret.key");
   try {
-    if (fs2.existsSync(keyPath)) {
-      const existing = fs2.readFileSync(keyPath, "utf8").trim();
+    if (fs3.existsSync(keyPath)) {
+      const existing = fs3.readFileSync(keyPath, "utf8").trim();
       if (/^[a-f0-9]{64}$/i.test(existing)) {
         return existing;
       }
@@ -1041,9 +1334,9 @@ function readFileKeyHex() {
   return null;
 }
 function writeFileKeyHex(hex) {
-  const keyPath = path2.resolve(process.cwd(), "data", ".app-secret.key");
+  const keyPath = path3.resolve(process.cwd(), "data", ".app-secret.key");
   try {
-    fs2.writeFileSync(keyPath, hex, { mode: 384 });
+    fs3.writeFileSync(keyPath, hex, { mode: 384 });
   } catch {
   }
 }
@@ -1398,6 +1691,7 @@ function createNotification(userId, actorId, type, title, body, meta) {
   db.prepare(
     "INSERT INTO notifications (id, user_id, actor_id, type, title, body, is_read, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)"
   ).run(id, userId, actorId, type, title, body, JSON.stringify(safeMeta), now);
+  triggerRemoteDbSync();
   sendToUser(userId, "notification:new", {
     id,
     userId,
@@ -1453,6 +1747,7 @@ function attachWebSocketServer(httpServer) {
             db.prepare(
               "UPDATE messages SET status = 'read' WHERE sender_id = ? AND receiver_id = ? AND status != 'read'"
             ).run(peerId, userId);
+            triggerRemoteDbSync();
             sendToUser(peerId, "chat:read", { byUserId: userId });
           }
           return;
@@ -1498,6 +1793,7 @@ function attachWebSocketServer(httpServer) {
             const callId = String(payload.callId || "");
             if (callId) {
               db.prepare("UPDATE calls SET status = 'connected' WHERE id = ?").run(callId);
+              triggerRemoteDbSync();
             }
             sendToUser(peerId, "call:answer", {
               callId,
@@ -1521,6 +1817,7 @@ function attachWebSocketServer(httpServer) {
                 Date.now(),
                 callId
               );
+              triggerRemoteDbSync();
             }
             sendToUser(peerId, "call:reject", { callId, fromUserId: userId });
             return;
@@ -1533,6 +1830,7 @@ function attachWebSocketServer(httpServer) {
               db.prepare(
                 "UPDATE calls SET status = ?, duration_sec = ?, ended_at = ? WHERE id = ?"
               ).run(missed ? "missed" : "ended", durationSec, Date.now(), callId);
+              triggerRemoteDbSync();
             }
             if (missed && freshUser) {
               createNotification(
@@ -1568,12 +1866,12 @@ function attachWebSocketServer(httpServer) {
 // server/routes/auth.ts
 import { Router } from "express";
 import crypto4 from "node:crypto";
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs4 from "node:fs";
+import path5 from "node:path";
 import nodemailer from "nodemailer";
 
 // src/lib/security.ts
-import path3 from "node:path";
+import path4 from "node:path";
 function normalizeE164(countryCode, localNumber) {
   const cc = countryCode.replace(/[^\d+]/g, "");
   const cleanCc = cc.startsWith("+") ? cc : `+${cc}`;
@@ -1651,9 +1949,9 @@ function isOtpExpired(expiresAtMs, nowMs) {
   return nowMs >= expiresAtMs;
 }
 function isPathInsideDir(targetPath, baseDir) {
-  const resolvedBase = path3.resolve(baseDir);
-  const resolvedTarget = path3.resolve(targetPath);
-  return resolvedTarget.startsWith(resolvedBase + path3.sep);
+  const resolvedBase = path4.resolve(baseDir);
+  const resolvedTarget = path4.resolve(targetPath);
+  return resolvedTarget.startsWith(resolvedBase + path4.sep);
 }
 function canViewUserProfile(viewerId, target, isFriend, isBlocked, viewerIsOwner = false) {
   if (viewerIsOwner) return true;
@@ -1885,10 +2183,10 @@ function findAvailableUsername(rawBase) {
   const cleanSeed = (rawBase || "viber").replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "viber";
   return `${cleanSeed}_${crypto4.randomInt(1e3, 9999)}`;
 }
-var EMAIL_SETTINGS_BACKUP_PATH = path4.resolve(process.cwd(), "data", ".email-settings.json");
+var EMAIL_SETTINGS_BACKUP_PATH = path5.resolve(process.cwd(), "data", ".email-settings.json");
 function writeEmailSettingsBackup(payload) {
   try {
-    fs3.writeFileSync(EMAIL_SETTINGS_BACKUP_PATH, JSON.stringify(payload), { mode: 384 });
+    fs4.writeFileSync(EMAIL_SETTINGS_BACKUP_PATH, JSON.stringify(payload), { mode: 384 });
   } catch {
   }
   try {
@@ -1898,8 +2196,8 @@ function writeEmailSettingsBackup(payload) {
 }
 function clearEmailSettingsBackup() {
   try {
-    if (fs3.existsSync(EMAIL_SETTINGS_BACKUP_PATH)) {
-      fs3.unlinkSync(EMAIL_SETTINGS_BACKUP_PATH);
+    if (fs4.existsSync(EMAIL_SETTINGS_BACKUP_PATH)) {
+      fs4.unlinkSync(EMAIL_SETTINGS_BACKUP_PATH);
     }
   } catch {
   }
@@ -1914,8 +2212,8 @@ function readEmailSettingsRow() {
   ).get();
   if (!dbRow) {
     try {
-      if (fs3.existsSync(EMAIL_SETTINGS_BACKUP_PATH)) {
-        const raw = JSON.parse(fs3.readFileSync(EMAIL_SETTINGS_BACKUP_PATH, "utf8"));
+      if (fs4.existsSync(EMAIL_SETTINGS_BACKUP_PATH)) {
+        const raw = JSON.parse(fs4.readFileSync(EMAIL_SETTINGS_BACKUP_PATH, "utf8"));
         const passDecrypted = raw.gmailAppPasswordEnc ? decryptSecret(raw.gmailAppPasswordEnc) : "";
         const resendDecrypted = raw.resendApiKeyEnc ? decryptSecret(raw.resendApiKeyEnc) : "";
         const smtpPassDecrypted = raw.smtpPassEnc ? decryptSecret(raw.smtpPassEnc) : "";
@@ -2247,11 +2545,11 @@ async function sendRealEmailOtp(toEmail, code, purpose) {
   }
 }
 authRouter.get("/providers", (_req, res) => {
-  const status = getEmailDeliveryStatus();
+  const status2 = getEmailDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
   res.json({
-    emailOtpConfigured: status.configured,
-    emailProvider: status.provider,
+    emailOtpConfigured: status2.configured,
+    emailProvider: status2.provider,
     razorpayConfigured,
     directAccountSignupAvailable: true,
     hasGoogleSignIn: false,
@@ -4097,8 +4395,8 @@ storiesRouter.delete("/:id", requireAuth, (req, res) => {
 // server/routes/media.ts
 import { Router as Router4 } from "express";
 import multer from "multer";
-import fs4 from "node:fs";
-import path5 from "node:path";
+import fs5 from "node:fs";
+import path6 from "node:path";
 import crypto7 from "node:crypto";
 
 // src/lib/colorGrade.ts
@@ -4174,14 +4472,14 @@ var storage = multer.diskStorage({
   destination: (req, _file, cb) => {
     const authedReq = req;
     const userFolder = authedReq.user?.id.replace(/[^a-zA-Z0-9_-]/g, "") || "public";
-    const dest = path5.join(UPLOADS_DIR, userFolder);
-    if (!fs4.existsSync(dest)) {
-      fs4.mkdirSync(dest, { recursive: true });
+    const dest = path6.join(UPLOADS_DIR, userFolder);
+    if (!fs5.existsSync(dest)) {
+      fs5.mkdirSync(dest, { recursive: true });
     }
     cb(null, dest);
   },
   filename: (_req, file, cb) => {
-    const ext = path5.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 10) || ".bin";
+    const ext = path6.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 10) || ".bin";
     cb(null, `${Date.now()}_${crypto7.randomBytes(6).toString("hex")}${ext}`);
   }
 });
@@ -4193,7 +4491,7 @@ var upload = multer({
   storage,
   limits: { fileSize: 25 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const ext = path5.extname(file.originalname || "").toLowerCase();
+    const ext = path6.extname(file.originalname || "").toLowerCase();
     const ok = ALLOWED_MIME_PREFIXES.some((p) => file.mimetype.startsWith(p)) || ALLOWED_EXTRA_MIMES.has(file.mimetype) || ALLOWED_IMAGE_EXTS.has(ext) || ALLOWED_VIDEO_EXTS.has(ext) || ALLOWED_AUDIO_EXTS.has(ext) || ALLOWED_DOC_EXTS.has(ext);
     if (!ok) {
       cb(new Error("Unsupported file type. Upload images, videos, songs/audio, PDF, TXT, DOC, XLS, PPT, or ZIP files."));
@@ -4202,7 +4500,7 @@ var upload = multer({
     cb(null, true);
   }
 });
-mediaRouter.post("/upload", requireAuth, upload.array("files", 10), (req, res) => {
+mediaRouter.post("/upload", requireAuth, upload.array("files", 10), async (req, res) => {
   const files = req.files || [];
   if (files.length === 0) {
     res.status(400).json({ error: "Select at least one file to upload." });
@@ -4215,35 +4513,39 @@ mediaRouter.post("/upload", requireAuth, upload.array("files", 10), (req, res) =
     `INSERT INTO media_library (id, user_id, file_path, url, media_type, source, privacy, original_name, size_bytes, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
-  const items = files.map((file) => {
-    const id = `med_${crypto7.randomUUID()}`;
-    const ext = path5.extname(file.originalname || "").toLowerCase();
-    const mediaType = file.mimetype.startsWith("video/") || ALLOWED_VIDEO_EXTS.has(ext) ? "video" : file.mimetype.startsWith("image/") || ALLOWED_IMAGE_EXTS.has(ext) ? "image" : file.mimetype.startsWith("audio/") || ALLOWED_AUDIO_EXTS.has(ext) ? "audio" : "file";
-    const url = `/api/media/file/${id}`;
-    const relPath = path5.relative(UPLOADS_DIR, file.path);
-    insert.run(
-      id,
-      req.user.id,
-      relPath,
-      url,
-      mediaType,
-      source,
-      privacy,
-      file.originalname.slice(0, 120),
-      file.size,
-      now
-    );
-    return {
-      id,
-      url,
-      mediaType,
-      source,
-      privacy,
-      originalName: file.originalname,
-      sizeBytes: file.size,
-      createdAt: now
-    };
-  });
+  const items = await Promise.all(
+    files.map(async (file) => {
+      const id = `med_${crypto7.randomUUID()}`;
+      const ext = path6.extname(file.originalname || "").toLowerCase();
+      const mediaType = file.mimetype.startsWith("video/") || ALLOWED_VIDEO_EXTS.has(ext) ? "video" : file.mimetype.startsWith("image/") || ALLOWED_IMAGE_EXTS.has(ext) ? "image" : file.mimetype.startsWith("audio/") || ALLOWED_AUDIO_EXTS.has(ext) ? "audio" : "file";
+      const url = `/api/media/file/${id}`;
+      const relPath = path6.relative(UPLOADS_DIR, file.path);
+      insert.run(
+        id,
+        req.user.id,
+        relPath,
+        url,
+        mediaType,
+        source,
+        privacy,
+        file.originalname.slice(0, 120),
+        file.size,
+        now
+      );
+      await saveRemoteMediaBlob(relPath, file.mimetype, file.path);
+      return {
+        id,
+        url,
+        mediaType,
+        source,
+        privacy,
+        originalName: file.originalname,
+        sizeBytes: file.size,
+        createdAt: now
+      };
+    })
+  );
+  triggerRemoteDbSync();
   res.status(201).json({ items });
 });
 mediaRouter.get("/my", requireAuth, (req, res) => {
@@ -4301,11 +4603,11 @@ mediaRouter.post("/memes", requireAuth, (req, res) => {
   const safeCategory = allowedCats.includes(category || "") ? category : "Trending Memes";
   const id = `umeme_${crypto7.randomUUID()}`;
   const now = Date.now();
-  const status = req.user.role === "owner" ? "approved" : "pending";
+  const status2 = req.user.role === "owner" ? "approved" : "pending";
   db.prepare(
     `INSERT INTO user_memes (id, user_id, title, category, top_text, bottom_text, media_url, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, req.user.id, cleanTitle || "Community Meme", safeCategory, cleanTop, cleanBottom, cleanUrl, status, now);
+  ).run(id, req.user.id, cleanTitle || "Community Meme", safeCategory, cleanTop, cleanBottom, cleanUrl, status2, now);
   res.status(201).json({
     meme: {
       id,
@@ -4317,12 +4619,12 @@ mediaRouter.post("/memes", requireAuth, (req, res) => {
       topText: cleanTop,
       bottomText: cleanBottom,
       mediaUrl: cleanUrl,
-      status,
+      status: status2,
       createdAt: now
     }
   });
 });
-mediaRouter.get("/file/:id", optionalAuth, (req, res) => {
+mediaRouter.get("/file/:id", optionalAuth, async (req, res) => {
   const mediaId = String(req.params.id);
   const row = db.prepare(
     `SELECT m.*, u.allow_media_save FROM media_library m
@@ -4362,10 +4664,17 @@ mediaRouter.get("/file/:id", optionalAuth, (req, res) => {
     res.status(403).json({ error: "Private media access denied." });
     return;
   }
-  const resolved = path5.resolve(UPLOADS_DIR, row.file_path);
-  if (!isPathInsideDir(resolved, UPLOADS_DIR) || !fs4.existsSync(resolved)) {
+  const resolved = path6.resolve(UPLOADS_DIR, row.file_path);
+  if (!isPathInsideDir(resolved, UPLOADS_DIR)) {
     res.status(404).json({ error: "File unavailable." });
     return;
+  }
+  if (!fs5.existsSync(resolved)) {
+    const restored = await restoreRemoteMediaBlob(row.file_path, resolved);
+    if (!restored || !fs5.existsSync(resolved)) {
+      res.status(404).json({ error: "File unavailable." });
+      return;
+    }
   }
   if (isDownload) {
     res.download(resolved, row.original_name);
@@ -4380,11 +4689,13 @@ mediaRouter.delete("/:id", requireAuth, (req, res) => {
     res.status(404).json({ error: "Media item not found." });
     return;
   }
-  const resolved = path5.resolve(UPLOADS_DIR, row.file_path);
-  if (isPathInsideDir(resolved, UPLOADS_DIR) && fs4.existsSync(resolved)) {
-    fs4.unlinkSync(resolved);
+  const resolved = path6.resolve(UPLOADS_DIR, row.file_path);
+  if (isPathInsideDir(resolved, UPLOADS_DIR) && fs5.existsSync(resolved)) {
+    fs5.unlinkSync(resolved);
   }
   db.prepare("DELETE FROM media_library WHERE id = ?").run(mediaId);
+  void deleteRemoteMediaBlob(row.file_path);
+  triggerRemoteDbSync();
   res.json({ ok: true });
 });
 mediaRouter.post("/ai-effect", requireAuth, (req, res) => {
@@ -4851,8 +5162,8 @@ function computeSubscriptionPeriod(durationDays, currentExpiresAt, nowMs = Date.
     expiresAt: baseStart + safeDays * DAY_MS
   };
 }
-function isSubscriptionActive(expiresAt, status, nowMs = Date.now()) {
-  if (status && status !== "active") return false;
+function isSubscriptionActive(expiresAt, status2, nowMs = Date.now()) {
+  if (status2 && status2 !== "active") return false;
   if (!expiresAt || !Number.isFinite(expiresAt)) return false;
   return expiresAt > nowMs;
 }
@@ -5410,8 +5721,8 @@ paymentsRouter.get("/history", requireAuth, (req, res) => {
 });
 
 // server/routes/owner.ts
-import fs5 from "node:fs";
-import path6 from "node:path";
+import fs6 from "node:fs";
+import path7 from "node:path";
 import { Router as Router7 } from "express";
 import crypto10 from "node:crypto";
 
@@ -5584,8 +5895,9 @@ ownerRouter.get("/overview", (_req, res) => {
     serverConfig: {
       ...getServerDeploymentConfig(),
       nodeEnv: process.env.NODE_ENV || "development",
-      distBuilt: fs5.existsSync(path6.resolve(process.cwd(), "dist", "index.html")),
-      dataDir: DATA_DIR
+      distBuilt: fs6.existsSync(path7.resolve(process.cwd(), "dist", "index.html")),
+      dataDir: DATA_DIR,
+      persistence: getPersistenceStatus()
     },
     posts: db.prepare(
       `SELECT p.*, u.username, u.display_name FROM posts p JOIN users u ON u.id = p.user_id ORDER BY p.created_at DESC LIMIT 50`
@@ -6121,8 +6433,8 @@ ownerRouter.post("/users/:id/action", (req, res) => {
 });
 ownerRouter.post("/reports/:id/resolve", (req, res) => {
   const reportId = String(req.params.id);
-  const { status } = req.body;
-  const safeStatus = status === "reviewed" ? "reviewed" : "resolved";
+  const { status: status2 } = req.body;
+  const safeStatus = status2 === "reviewed" ? "reviewed" : "resolved";
   db.prepare("UPDATE reports SET status = ? WHERE id = ?").run(safeStatus, reportId);
   logAdminAction(req.user.id, "review_report", "report", reportId, `Marked report ${safeStatus}`);
   res.json({ ok: true });
@@ -6171,9 +6483,9 @@ ownerRouter.post("/memes/:id/decision", (req, res) => {
     db.prepare("DELETE FROM user_memes WHERE id = ?").run(memeId);
     logAdminAction(req.user.id, "delete_meme", "user_meme", memeId, `Deleted meme "${row.title}"`);
   } else if (decision === "approve" || decision === "reject") {
-    const status = decision === "approve" ? "approved" : "rejected";
-    db.prepare("UPDATE user_memes SET status = ? WHERE id = ?").run(status, memeId);
-    logAdminAction(req.user.id, `meme_${status}`, "user_meme", memeId, `${status.toUpperCase()} meme "${row.title}"`);
+    const status2 = decision === "approve" ? "approved" : "rejected";
+    db.prepare("UPDATE user_memes SET status = ? WHERE id = ?").run(status2, memeId);
+    logAdminAction(req.user.id, `meme_${status2}`, "user_meme", memeId, `${status2.toUpperCase()} meme "${row.title}"`);
   } else {
     res.status(400).json({ error: "Decision must be approve, reject, or delete." });
     return;
@@ -6185,8 +6497,9 @@ ownerRouter.get("/server-config", (_req, res) => {
     serverConfig: {
       ...getServerDeploymentConfig(),
       nodeEnv: process.env.NODE_ENV || "development",
-      distBuilt: fs5.existsSync(path6.resolve(process.cwd(), "dist", "index.html")),
-      dataDir: DATA_DIR
+      distBuilt: fs6.existsSync(path7.resolve(process.cwd(), "dist", "index.html")),
+      dataDir: DATA_DIR,
+      persistence: getPersistenceStatus()
     }
   });
 });
@@ -6244,8 +6557,9 @@ ownerRouter.put("/server-config", (req, res) => {
     serverConfig: {
       ...getServerDeploymentConfig(),
       nodeEnv: process.env.NODE_ENV || "development",
-      distBuilt: fs5.existsSync(path6.resolve(process.cwd(), "dist", "index.html")),
-      dataDir: DATA_DIR
+      distBuilt: fs6.existsSync(path7.resolve(process.cwd(), "dist", "index.html")),
+      dataDir: DATA_DIR,
+      persistence: getPersistenceStatus()
     }
   });
 });
@@ -6749,8 +7063,8 @@ async function startServer() {
   const app = express2();
   const host = (process.env.HOST || "0.0.0.0").trim();
   const port = Number(process.env.PORT || 3e3);
-  const distDir = path7.resolve(process.cwd(), "dist");
-  const isProd = process.env.NODE_ENV === "production" && fs6.existsSync(distDir);
+  const distDir = path8.resolve(process.cwd(), "dist");
+  const isProd = process.env.NODE_ENV === "production" && fs7.existsSync(distDir);
   app.disable("x-powered-by");
   app.set("trust proxy", true);
   app.use((req, res, next) => {
@@ -6826,6 +7140,11 @@ async function startServer() {
         res.status(403).json({ error: "Cross-origin mutation blocked by security policy." });
         return;
       }
+      res.on("finish", () => {
+        if (res.statusCode < 500) {
+          triggerRemoteDbSync();
+        }
+      });
     }
     next();
   });
@@ -6841,12 +7160,18 @@ async function startServer() {
   });
   app.get("/api/health", (_req, res) => {
     const cfg = getServerDeploymentConfig();
+    const persistence = getPersistenceStatus();
     res.json({
       ok: true,
       service: "VIBE TRIBE",
       mode: isProd ? "production" : "development",
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
+      persistence: {
+        mode: persistence.mode,
+        connected: persistence.connected,
+        lastSyncedAt: persistence.lastSyncedAt
+      },
       uptimeSec: Math.floor(process.uptime())
     });
   });
@@ -6885,21 +7210,25 @@ async function startServer() {
       })
     );
     app.get("*", (_req, res) => {
-      res.sendFile(path7.join(distDir, "index.html"));
+      res.sendFile(path8.join(distDir, "index.html"));
     });
   }
   httpServer.listen(port, host, () => {
     console.log(`VIBE TRIBE standalone server [${isProd ? "production" : "development"}] listening on http://${host}:${port}`);
   });
   const shutdown = () => {
-    httpServer.close(() => {
+    httpServer.close(async () => {
+      try {
+        await shutdownRemotePersistence(db, DB_FILE_PATH);
+      } catch {
+      }
       try {
         db.close();
       } catch {
       }
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 5e3).unref();
+    setTimeout(() => process.exit(0), 7e3).unref();
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

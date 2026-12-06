@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { DATA_DIR, db, getServerDeploymentConfig } from '../db.ts';
+import { DATA_DIR, db, getPersistenceStatus, getServerDeploymentConfig } from '../db.ts';
 import {
   requireOwner,
   recordSecurityEvent,
@@ -138,6 +138,7 @@ ownerRouter.get('/overview', (_req, res) => {
       nodeEnv: process.env.NODE_ENV || 'development',
       distBuilt: fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')),
       dataDir: DATA_DIR,
+      persistence: getPersistenceStatus(),
     },
     posts: db
       .prepare(
@@ -932,6 +933,7 @@ ownerRouter.get('/server-config', (_req: AuthedRequest, res) => {
       nodeEnv: process.env.NODE_ENV || 'development',
       distBuilt: fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')),
       dataDir: DATA_DIR,
+      persistence: getPersistenceStatus(),
     },
   });
 });
@@ -1007,6 +1009,7 @@ ownerRouter.put('/server-config', (req: AuthedRequest, res) => {
       nodeEnv: process.env.NODE_ENV || 'development',
       distBuilt: fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')),
       dataDir: DATA_DIR,
+      persistence: getPersistenceStatus(),
     },
   });
 });

@@ -26,6 +26,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 All user data, SQLite DB (`vibe-tribe.db`), and uploads persist inside the `/app/data` Docker volume.
+On free ephemeral hosts like Render Free Tier, add a `DATABASE_URL` environment variable (from a free Neon or Supabase PostgreSQL database) so accounts, chats, settings, and uploaded media automatically restore across restarts and redeploys.
 
 ### Option C: Local / Manual Standalone Production Start
 ```bash

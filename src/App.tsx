@@ -6,7 +6,7 @@ import {
   Camera,
   MessageCircle,
   User,
-  Bell,
+  Heart,
   Crown,
   Shield,
   Lock,
@@ -49,6 +49,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { SupportModal } from './components/SupportModal';
 import { ShareSheetModal } from './components/ShareSheetModal';
 import { VerifiedBlueBadge } from './components/VerifiedBlueBadge';
+import { NotificationsPanel } from './components/NotificationsPanel';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
 
@@ -88,6 +89,10 @@ export default function App() {
   const [activeStoryId, setActiveStoryId] = useState<string | null>(null);
   const [createStoryOpen, setCreateStoryOpen] = useState(false);
   const [storyPreselectedFiles, setStoryPreselectedFiles] = useState<File[] | undefined>(undefined);
+  const [storyPreselectedReel, setStoryPreselectedReel] = useState<FeedPost | null>(null);
+  const [focusedReelId, setFocusedReelId] = useState<string | null>(null);
+  const [exploreTargetUserId, setExploreTargetUserId] = useState<string | null>(null);
+  const [focusedHomePostId, setFocusedHomePostId] = useState<string | null>(null);
   const [shareSheetPost, setShareSheetPost] = useState<FeedPost | null>(null);
   const [sharedPostId] = useState<string | null>(() => {
     try {
@@ -216,6 +221,7 @@ export default function App() {
       body: JSON.stringify({
         mediaUrl: post.mediaUrl,
         mediaType: post.mediaType === 'video' ? 'video' : 'image',
+        sharedReelId: post.id,
         caption: post.caption
           ? `Shared @${post.author.username}: ${post.caption.slice(0, 110)}`
           : `Shared @${post.author.username}'s vibe`,
@@ -317,9 +323,30 @@ export default function App() {
 
   function openNotificationTarget(n: {
     type?: string;
+    actorId?: string | null;
+    actor?: { id: string } | null;
     meta?: Record<string, string | number | boolean>;
   }) {
     const meta = n.meta || {};
+    if (meta.storyId) {
+      setActiveStoryId(String(meta.storyId));
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    if (meta.postId) {
+      const targetPostId = String(meta.postId);
+      if (meta.isReel) {
+        setFocusedReelId(targetPostId);
+        setActiveView('reels');
+      } else {
+        setFocusedHomePostId(targetPostId);
+        setActiveView('home');
+      }
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
     if (meta.groupId) {
       setChatInitialTab('groups');
       setChatGroupId(String(meta.groupId));
@@ -332,6 +359,16 @@ export default function App() {
       setChatInitialTab('direct');
       setChatPeerId(String(meta.peerId));
       setActiveView('chats');
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    const profileTargetId = meta.userId
+      ? String(meta.userId)
+      : n.actor?.id || n.actorId || '';
+    if (profileTargetId) {
+      setExploreTargetUserId(profileTargetId);
+      setActiveView('explore');
       setNotifOpen(false);
       setAlertBanner(null);
       return;
@@ -661,9 +698,14 @@ export default function App() {
                 }
               }}
               aria-label={t.notifications}
-              className="relative h-9 w-9 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center"
+              title="Notifications (Follows, Likes, Comments & @Tags)"
+              className={`relative h-9 w-9 sm:min-h-[40px] sm:min-w-[40px] rounded-xl flex items-center justify-center transition-colors ${
+                notifOpen
+                  ? 'bg-pink-500/20 text-pink-200 border border-pink-400/35'
+                  : 'bg-white/5 hover:bg-white/10 text-slate-200'
+              }`}
             >
-              <Bell className="w-4 h-4" />
+              <Heart className={`w-4 h-4 ${unreadNotifs > 0 || notifOpen ? 'fill-pink-400 text-pink-300' : ''}`} />
               {unreadNotifs > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-pink-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
                   {unreadNotifs}
@@ -864,72 +906,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Notifications Popover */}
-      {notifOpen && (
-        <div
-          role="dialog"
-          aria-label="Notifications"
-          className="fixed top-16 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-[#15112B] border border-white/15 shadow-2xl p-4 space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white">{t.notifications}</h3>
-            <div className="flex items-center gap-1.5">
-              {notifPermission !== 'unsupported' && notifPermission !== 'granted' && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const perm = await requestBrowserNotificationPermission();
-                    setNotifPermission(perm);
-                    if (perm === 'granted') {
-                      playMessageAlertSound();
-                      notify('Call & message alerts enabled!');
-                    }
-                  }}
-                  className="px-2 py-1 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-[10px] font-semibold text-violet-200"
-                >
-                  Enable Alerts
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setNotifOpen(false)}
-                aria-label="Close notifications"
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-          {notifications.length === 0 ? (
-            <p className="text-xs text-slate-400 py-4 text-center">No notifications yet.</p>
-          ) : (
-            <div className="space-y-2 max-h-72 overflow-y-auto">
-              {notifications.map((n) => {
-                const clickable = Boolean(
-                  n.meta?.peerId || n.meta?.groupId || n.type === 'message' || n.type === 'call' || n.type === 'group'
-                );
-                return (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => clickable && openNotificationTarget(n)}
-                    className={`w-full text-left p-2.5 rounded-xl bg-[#0B0918] border border-white/5 text-xs ${
-                      clickable ? 'hover:border-violet-400/40 cursor-pointer' : 'cursor-default'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-white">{n.title}</p>
-                      {clickable && <span className="text-[10px] text-pink-300 font-semibold shrink-0">Open</span>}
-                    </div>
-                    <p className="text-slate-300 mt-0.5">{n.body}</p>
-                    <p className="text-[10px] text-slate-500 mt-1">{formatRelativeTime(n.createdAt)}</p>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      <NotificationsPanel
+        open={notifOpen}
+        title={t.notifications}
+        notifications={notifications}
+        notifPermission={notifPermission}
+        onEnableAlerts={async () => {
+          const perm = await requestBrowserNotificationPermission();
+          setNotifPermission(perm);
+          if (perm === 'granted') {
+            playMessageAlertSound();
+            notify('Call & activity alerts enabled!');
+          }
+        }}
+        onClose={() => setNotifOpen(false)}
+        onOpenNotification={(n) => openNotificationTarget(n)}
+        onOpenUserProfile={(uid) => {
+          setExploreTargetUserId(uid);
+          setActiveView('explore');
+          setNotifOpen(false);
+        }}
+      />
 
       {/* Main Content Workspace */}
       {activeView === 'chats' ? (
@@ -969,14 +966,24 @@ export default function App() {
             notifications={notifications}
             onOpenStory={(id) => setActiveStoryId(id)}
             onOpenCreateStory={(preselected) => {
+              setStoryPreselectedReel(null);
               setStoryPreselectedFiles(preselected);
               setCreateStoryOpen(true);
+            }}
+            onAddReelToStory={(post) => {
+              setStoryPreselectedFiles(undefined);
+              setStoryPreselectedReel(post);
+              setCreateStoryOpen(true);
+            }}
+            onOpenUserProfile={(uid) => {
+              setExploreTargetUserId(uid);
+              setActiveView('explore');
             }}
             onNavigate={(tab) => setActiveView(tab)}
             onSharePost={(post) => setShareSheetPost(post)}
             onRefresh={refreshAll}
             onNotify={notify}
-            highlightedPostId={sharedPostId}
+            highlightedPostId={focusedHomePostId || sharedPostId}
             onRequireAuth={() => {
               setAuthModalTab('password');
               setAuthModalOpen(true);
@@ -989,6 +996,8 @@ export default function App() {
             t={t}
             currentUser={currentUser}
             posts={posts}
+            focusedReelId={focusedReelId}
+            onClearFocusedReel={() => setFocusedReelId(null)}
             onRefresh={refreshAll}
             onNotify={notify}
             onRequireAuth={() => {
@@ -996,6 +1005,15 @@ export default function App() {
               setAuthModalOpen(true);
             }}
             onSharePost={(post) => setShareSheetPost(post)}
+            onAddReelToStory={(post) => {
+              setStoryPreselectedFiles(undefined);
+              setStoryPreselectedReel(post);
+              setCreateStoryOpen(true);
+            }}
+            onOpenUserProfile={(uid) => {
+              setExploreTargetUserId(uid);
+              setActiveView('explore');
+            }}
             onOpenStudio={() => setActiveView('camera')}
             onFullscreenChange={setReelsFullscreen}
             onBack={() => {
@@ -1009,6 +1027,8 @@ export default function App() {
           <ExploreDirectory
             t={t}
             currentUser={currentUser}
+            initialUserId={exploreTargetUserId}
+            onClearInitialUser={() => setExploreTargetUserId(null)}
             onStartChat={(userId) => {
               setChatPeerId(userId);
               setActiveView('chats');
@@ -1204,15 +1224,26 @@ export default function App() {
           setAuthModalTab('password');
           setAuthModalOpen(true);
         }}
+        onOpenReel={(reelId) => {
+          setFocusedReelId(reelId);
+          setActiveView('reels');
+        }}
+        onOpenUserProfile={(uid) => {
+          setExploreTargetUserId(uid);
+          setActiveView('explore');
+        }}
       />
 
       <CreateStoryModal
         open={createStoryOpen}
         preselectedFiles={storyPreselectedFiles}
+        preselectedReel={storyPreselectedReel}
+        availableReels={posts.filter((p) => Boolean(p.mediaUrl && (p.isReel || p.mediaType === 'video')))}
         isPremium={Boolean(currentUser?.isPremium || currentUser?.role === 'owner')}
         onClose={() => {
           setCreateStoryOpen(false);
           setStoryPreselectedFiles(undefined);
+          setStoryPreselectedReel(null);
         }}
         onCreated={refreshAll}
         onNotify={notify}

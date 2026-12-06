@@ -21,6 +21,8 @@ import {
   Check,
   Smile,
   X,
+  AtSign,
+  PlusCircle,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import { formatSongLabel } from '../lib/music';
@@ -30,12 +32,16 @@ import type {
   FeedPost,
   PostComment,
   StoryItem,
+  UserMentionTag,
   UserProfile,
 } from '../types/vibe';
 import { Avatar } from './Avatar';
 import { SongPicker, type SelectedSongValue } from './SongPicker';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
+import { PeopleTagPicker } from './PeopleTagPicker';
+import { NotificationCategoryBadge } from './NotificationsPanel';
+import { formatNotificationActorHandle } from '../lib/notifications';
 import { vibeSongPlayer } from '../utils/audioPlayer';
 import { apiFetch, formatRelativeTime, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
 
@@ -50,6 +56,8 @@ interface HomeFeedProps {
   notifications: AppNotification[];
   onOpenStory: (storyId: string) => void;
   onOpenCreateStory: (preselectedFiles?: File[]) => void;
+  onAddReelToStory?: (post: FeedPost) => void;
+  onOpenUserProfile?: (userId: string) => void;
   onNavigate: (tab: 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store') => void;
   onSharePost: (post: FeedPost) => void;
   onRefresh: () => void;
@@ -79,6 +87,8 @@ export function HomeFeed({
   notifications,
   onOpenStory,
   onOpenCreateStory,
+  onAddReelToStory,
+  onOpenUserProfile,
   onNavigate,
   onSharePost,
   onRefresh,
@@ -91,6 +101,7 @@ export function HomeFeed({
   const [caption, setCaption] = useState('');
   const [postFiles, setPostFiles] = useState<File[]>([]);
   const [postPreview, setPostPreview] = useState<string>('');
+  const [postTaggedUsers, setPostTaggedUsers] = useState<UserMentionTag[]>([]);
   const [postSong, setPostSong] = useState<SelectedSongValue>({
     songTitle: '',
     songArtist: '',
@@ -320,6 +331,7 @@ export function HomeFeed({
           mediaUrl,
           mediaType,
           filterName: 'Natural Glow',
+          taggedUserIds: postTaggedUsers.map((u) => u.id),
           songTitle: postSong.songTitle,
           songArtist: postSong.songArtist,
           songUrl: postSong.songUrl,
@@ -328,6 +340,7 @@ export function HomeFeed({
       setCaption('');
       setPostFiles([]);
       setPostPreview('');
+      setPostTaggedUsers([]);
       setPostSong({ songTitle: '', songArtist: '', songUrl: '' });
       setComposerOpen(false);
       vibeSongPlayer.stop();
@@ -491,6 +504,7 @@ export function HomeFeed({
                     setComposerOpen(false);
                     setPostFiles([]);
                     setPostPreview('');
+                    setPostTaggedUsers([]);
                   }}
                   aria-label="Collapse post composer"
                   className="p-1 text-slate-400 hover:text-white"
@@ -509,7 +523,7 @@ export function HomeFeed({
                   rows={2}
                   value={caption}
                   onChange={(e) => setCaption(e.target.value)}
-                  placeholder="Write a caption for your post..."
+                  placeholder="Write a caption for your post... Use @username to tag friends"
                   className="flex-1 bg-[#0B0918] border border-white/10 rounded-2xl px-3.5 py-2 text-sm text-white placeholder:text-slate-500 resize-none"
                 />
               </div>
@@ -523,6 +537,13 @@ export function HomeFeed({
                   )}
                 </div>
               )}
+
+              <PeopleTagPicker
+                label="Tag Friends / People (@username)"
+                selected={postTaggedUsers}
+                onChange={setPostTaggedUsers}
+                placeholder="Search @username to tag..."
+              />
 
               <SongPicker
                 value={postSong}
@@ -798,21 +819,40 @@ export function HomeFeed({
                       </div>
 
                       {post.mediaUrl && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            triggerDeviceDownload(
-                              post.mediaUrl,
-                              `vibetribe-${post.author.username}-${post.id}.jpg`
-                            )
-                              .then(() => onNotify(t.savedNotice))
-                              .catch((e) => onNotify(e.message))
-                          }
-                          className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 hover:text-white flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Save</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onAddReelToStory && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!currentUser) {
+                                  onRequireAuth();
+                                  return;
+                                }
+                                onAddReelToStory(post);
+                              }}
+                              aria-label={`Add @${post.author.username}'s post to your Story`}
+                              className="min-h-[38px] px-3 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 border border-pink-400/30 text-xs font-semibold text-pink-200 hover:text-white flex items-center gap-1.5 transition-colors"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Add to Story</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerDeviceDownload(
+                                post.mediaUrl,
+                                `vibetribe-${post.author.username}-${post.id}.jpg`
+                              )
+                                .then(() => onNotify(t.savedNotice))
+                                .catch((e) => onNotify(e.message))
+                            }
+                            className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 hover:text-white flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Save</span>
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -821,6 +861,22 @@ export function HomeFeed({
                       <div className="mt-1">
                         <RichMediaTextRenderer text={post.caption} />
                       </div>
+                      {post.taggedUsers && post.taggedUsers.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          {post.taggedUsers.map((tag) => (
+                            <button
+                              key={tag.id}
+                              type="button"
+                              onClick={() => onOpenUserProfile?.(tag.id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-violet-500/15 border border-violet-400/30 text-[11px] font-medium text-violet-200 hover:text-white hover:border-pink-400/50 transition-colors"
+                            >
+                              <AtSign className="w-3 h-3 text-pink-300" />
+                              <span>{tag.username}</span>
+                              {tag.isPremium && <VerifiedBlueBadge size="xs" />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Always Readable Inline Comments Preview (visible to everyone) */}
@@ -1102,12 +1158,43 @@ export function HomeFeed({
             </p>
           ) : (
             <div className="space-y-2.5">
-              {notifications.slice(0, 5).map((n) => (
-                <div key={n.id} className="text-xs border-b border-white/5 pb-2 last:border-0">
-                  <p className="font-medium text-white">{n.title}</p>
-                  <p className="text-slate-400 mt-0.5">{n.body}</p>
-                </div>
-              ))}
+              {notifications.slice(0, 6).map((n) => {
+                const actorHandle = formatNotificationActorHandle(n);
+                const actorId = n.actor?.id || n.actorId || (n.meta?.userId ? String(n.meta.userId) : '');
+                return (
+                  <div
+                    key={n.id}
+                    className="flex items-start gap-2.5 text-xs border-b border-white/5 pb-2.5 last:border-0 last:pb-0"
+                  >
+                    <div className="relative shrink-0 mt-0.5">
+                      <Avatar
+                        src={n.actor?.avatarUrl}
+                        name={n.actor?.displayName || actorHandle || n.title}
+                        size="xs"
+                      />
+                      <span className="absolute -bottom-1 -right-1 scale-75 origin-bottom-right">
+                        <NotificationCategoryBadge type={n.type} />
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {actorHandle && actorId ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenUserProfile?.(actorId)}
+                            className="font-semibold text-pink-200 hover:text-white truncate"
+                          >
+                            {actorHandle}
+                          </button>
+                        ) : (
+                          <span className="font-medium text-white">{n.title}</span>
+                        )}
+                      </div>
+                      <p className="text-slate-400 mt-0.5 break-words">{n.body}</p>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

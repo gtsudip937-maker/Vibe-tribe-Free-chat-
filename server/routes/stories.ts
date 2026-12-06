@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { db } from '../db.ts';
+import { db, resolveMentionTagsFromDb } from '../db.ts';
 import { optionalAuth, requireAuth, syncExpiredSubscriptions, type AuthedRequest } from '../authUtils.ts';
 import { createNotification } from '../ws.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
+import { parseStoredUserTags } from '../../src/lib/mentions.ts';
 
 export const storiesRouter = Router();
 
@@ -32,6 +33,11 @@ storiesRouter.get('/', optionalAuth, (req: AuthedRequest, res) => {
       song_title?: string;
       song_artist?: string;
       song_url?: string;
+      mentions_json?: string;
+      shared_reel_id?: string;
+      shared_reel_author_username?: string;
+      shared_reel_author_name?: string;
+      shared_reel_caption?: string;
       expires_at: number;
       created_at: number;
       username: string;
@@ -146,6 +152,11 @@ storiesRouter.get('/', optionalAuth, (req: AuthedRequest, res) => {
       songTitle: s.song_title || '',
       songArtist: s.song_artist || '',
       songUrl: s.song_url || '',
+      mentions: parseStoredUserTags(s.mentions_json),
+      sharedReelId: s.shared_reel_id || '',
+      sharedReelAuthorUsername: s.shared_reel_author_username || '',
+      sharedReelAuthorName: s.shared_reel_author_name || '',
+      sharedReelCaption: s.shared_reel_caption || '',
       connectionRelation,
       expiresAt: s.expires_at,
       createdAt: s.created_at,
@@ -172,49 +183,151 @@ storiesRouter.get('/', optionalAuth, (req: AuthedRequest, res) => {
 });
 
 storiesRouter.post('/', requireAuth, (req: AuthedRequest, res) => {
-  const { mediaUrl, mediaType, caption, privacy, allowedIds, allowSave, songTitle, songArtist, songUrl } =
-    req.body as {
-      mediaUrl?: string;
-      mediaType?: 'image' | 'video';
-      caption?: string;
-      privacy?: 'everyone' | 'friends' | 'selected';
-      allowedIds?: string[];
-      allowSave?: boolean;
-      songTitle?: string;
-      songArtist?: string;
-      songUrl?: string;
-    };
+  const {
+    mediaUrl,
+    mediaType,
+    caption,
+    privacy,
+    allowedIds,
+    allowSave,
+    songTitle,
+    songArtist,
+    songUrl,
+    mentionIds,
+    sharedReelId,
+    sharedReelAuthorUsername,
+    sharedReelAuthorName,
+    sharedReelCaption,
+  } = req.body as {
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video';
+    caption?: string;
+    privacy?: 'everyone' | 'friends' | 'selected';
+    allowedIds?: string[];
+    allowSave?: boolean;
+    songTitle?: string;
+    songArtist?: string;
+    songUrl?: string;
+    mentionIds?: string[];
+    sharedReelId?: string;
+    sharedReelAuthorUsername?: string;
+    sharedReelAuthorName?: string;
+    sharedReelCaption?: string;
+  };
 
-  if (!mediaUrl) {
+  let cleanMediaUrl = (mediaUrl || '').trim();
+  let cleanMediaType: 'image' | 'video' = mediaType === 'video' ? 'video' : 'image';
+  let reelId = typeof sharedReelId === 'string' ? sharedReelId.trim().slice(0, 80) : '';
+  let reelAuthorUsername = (sharedReelAuthorUsername || '').trim().slice(0, 40);
+  let reelAuthorName = (sharedReelAuthorName || '').trim().slice(0, 80);
+  let reelCaption = (sharedReelCaption || '').trim().slice(0, 180);
+  let reelOwnerId: string | null = null;
+
+  if (reelId) {
+    const reelRow = db
+      .prepare(
+        `SELECT p.id, p.user_id, p.media_url, p.media_type, p.caption, u.username, u.display_name
+         FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.id = ? AND u.status = 'active'`
+      )
+      .get(reelId) as
+      | {
+          id: string;
+          user_id: string;
+          media_url: string;
+          media_type: string;
+          caption: string;
+          username: string;
+          display_name: string;
+        }
+      | undefined;
+
+    if (reelRow) {
+      reelOwnerId = reelRow.user_id;
+      if (!cleanMediaUrl && reelRow.media_url) {
+        cleanMediaUrl = reelRow.media_url;
+        cleanMediaType = reelRow.media_type === 'video' ? 'video' : 'image';
+      }
+      reelAuthorUsername = reelRow.username;
+      reelAuthorName = reelRow.display_name;
+      if (!reelCaption) reelCaption = reelRow.caption.slice(0, 180);
+    } else {
+      reelId = '';
+    }
+  }
+
+  if (!cleanMediaUrl) {
     res.status(400).json({ error: 'Story media is required.' });
     return;
   }
 
+  const cleanCaption = (caption || '').trim().slice(0, 180);
+  const mentions = resolveMentionTagsFromDb(mentionIds, cleanCaption, req.user!.id);
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
   const now = Date.now();
   const id = `story_${crypto.randomUUID()}`;
   const expiresAt = now + 24 * 60 * 60 * 1000;
 
   db.prepare(
-    `INSERT INTO stories (id, user_id, media_url, media_type, caption, privacy, allowed_ids_json, allow_save, song_title, song_artist, song_url, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO stories (
+       id, user_id, media_url, media_type, caption, privacy, allowed_ids_json, allow_save,
+       song_title, song_artist, song_url, mentions_json,
+       shared_reel_id, shared_reel_author_username, shared_reel_author_name, shared_reel_caption,
+       expires_at, created_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     req.user!.id,
-    mediaUrl,
-    mediaType === 'video' ? 'video' : 'image',
-    (caption || '').trim().slice(0, 180),
+    cleanMediaUrl,
+    cleanMediaType,
+    cleanCaption,
     privacy === 'friends' || privacy === 'selected' ? privacy : 'everyone',
     JSON.stringify(Array.isArray(allowedIds) ? allowedIds : []),
     allowSave === false ? 0 : 1,
     song.songTitle,
     song.songArtist,
     song.songUrl,
+    JSON.stringify(mentions),
+    reelId,
+    reelAuthorUsername,
+    reelAuthorName,
+    reelCaption,
     expiresAt,
     now
   );
 
-  res.status(201).json({ id, expiresAt, createdAt: now });
+  for (const mentioned of mentions) {
+    if (mentioned.id !== req.user!.id) {
+      createNotification(
+        mentioned.id,
+        req.user!.id,
+        'story_mention',
+        'Mentioned in Story',
+        `@${req.user!.username} mentioned you in their 24h story`,
+        { storyId: id }
+      );
+    }
+  }
+
+  if (reelOwnerId && reelOwnerId !== req.user!.id && !mentions.some((m) => m.id === reelOwnerId)) {
+    createNotification(
+      reelOwnerId,
+      req.user!.id,
+      'story_mention',
+      'Reel shared to Story',
+      `@${req.user!.username} shared your Reel to their 24h story`,
+      { storyId: id, postId: reelId }
+    );
+  }
+
+  res.status(201).json({
+    id,
+    expiresAt,
+    createdAt: now,
+    mentions,
+    sharedReelId: reelId,
+  });
 });
 
 storiesRouter.post('/:id/view', requireAuth, (req: AuthedRequest, res) => {
@@ -262,8 +375,9 @@ storiesRouter.post('/:id/react', requireAuth, (req: AuthedRequest, res) => {
       replyText ? 'story_reply' : 'story_reaction',
       replyText ? 'Story reply' : 'Story reaction',
       replyText
-        ? `${req.user!.display_name} replied to your story: "${replyText.trim().slice(0, 60)}"`
-        : `${req.user!.display_name} reacted ${emoji} to your story`
+        ? `@${req.user!.username} replied to your story: "${replyText.trim().slice(0, 60)}"`
+        : `@${req.user!.username} reacted ${emoji} to your story`,
+      { storyId, userId: req.user!.id }
     );
   }
 

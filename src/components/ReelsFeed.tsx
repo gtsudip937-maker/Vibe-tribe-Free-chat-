@@ -25,6 +25,8 @@ import {
   Play,
   ChevronUp,
   ChevronDown,
+  PlusCircle,
+  AtSign,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import { formatSongLabel } from '../lib/music';
@@ -34,11 +36,12 @@ import {
   buildCanvasFilterString,
   canUseFilter,
 } from '../lib/filters';
-import type { FeedPost, MediaAsset, PostComment, UserProfile } from '../types/vibe';
+import type { FeedPost, MediaAsset, PostComment, UserMentionTag, UserProfile } from '../types/vibe';
 import { Avatar } from './Avatar';
 import { SongPicker, type SelectedSongValue } from './SongPicker';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
+import { PeopleTagPicker } from './PeopleTagPicker';
 import { vibeSongPlayer } from '../utils/audioPlayer';
 import {
   apiFetch,
@@ -51,10 +54,14 @@ interface ReelsFeedProps {
   t: TranslationKeys;
   currentUser: UserProfile | null;
   posts: FeedPost[];
+  focusedReelId?: string | null;
+  onClearFocusedReel?: () => void;
   onRefresh: () => void;
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
   onSharePost: (post: FeedPost) => void;
+  onAddReelToStory?: (reel: FeedPost) => void;
+  onOpenUserProfile?: (userId: string) => void;
   onOpenStudio: () => void;
   onFullscreenChange?: (fullscreen: boolean) => void;
   onBack?: () => void;
@@ -64,10 +71,14 @@ export function ReelsFeed({
   t,
   currentUser,
   posts,
+  focusedReelId,
+  onClearFocusedReel,
   onRefresh,
   onNotify,
   onRequireAuth,
   onSharePost,
+  onAddReelToStory,
+  onOpenUserProfile,
   onOpenStudio,
   onFullscreenChange,
   onBack,
@@ -77,6 +88,7 @@ export function ReelsFeed({
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+  const programmaticScrollUntilRef = useRef<number>(0);
 
   const [reelTab, setReelTab] = useState<'all' | 'videos' | 'mine'>('all');
   const [mutedMap, setMutedMap] = useState<Record<string, boolean>>({});
@@ -96,6 +108,7 @@ export function ReelsFeed({
     songArtist: '',
     songUrl: '',
   });
+  const [reelTaggedUsers, setReelTaggedUsers] = useState<UserMentionTag[]>([]);
   const [uploading, setUploading] = useState(false);
   const directReelInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -149,11 +162,35 @@ export function ReelsFeed({
   }, [visibleReels.length, activeReelIndex]);
 
   useEffect(() => {
+    if (!focusedReelId) return;
+    setReelTab('all');
+    const idx = allReels.findIndex((r) => r.id === focusedReelId);
+    if (idx >= 0) {
+      setIsFullScreen(true);
+      setActiveReelIndex(idx);
+      programmaticScrollUntilRef.current = Date.now() + 250;
+      const syncScroll = () => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const slide = el.querySelector<HTMLElement>(`[data-reel-id="${focusedReelId}"]`);
+        const targetTop = slide ? slide.offsetTop : idx * (el.clientHeight || window.innerHeight);
+        el.scrollTop = targetTop;
+      };
+      requestAnimationFrame(() => {
+        syncScroll();
+        window.setTimeout(syncScroll, 60);
+      });
+    }
+    onClearFocusedReel?.();
+  }, [focusedReelId, allReels.length]);
+
+  useEffect(() => {
     if (!isFullScreen || !scrollContainerRef.current) return;
     const el = scrollContainerRef.current;
     const h = el.clientHeight || window.innerHeight;
     if (h > 0 && Math.abs(el.scrollTop - activeReelIndex * h) > 12) {
-      el.scrollTo({ top: activeReelIndex * h, behavior: 'auto' });
+      programmaticScrollUntilRef.current = Date.now() + 200;
+      el.scrollTop = activeReelIndex * h;
     }
   }, [isFullScreen]);
 
@@ -230,6 +267,7 @@ export function ReelsFeed({
           mediaType,
           filterName: reelFilter,
           isReel: true,
+          taggedUserIds: reelTaggedUsers.map((u) => u.id),
           songTitle: reelSong.songTitle,
           songArtist: reelSong.songArtist,
           songUrl: reelSong.songUrl,
@@ -239,10 +277,15 @@ export function ReelsFeed({
       setReelPreview('');
       setRecentPickedMedia(null);
       setReelCaption('');
+      setReelTaggedUsers([]);
       setReelSong({ songTitle: '', songArtist: '', songUrl: '' });
       setUploaderOpen(false);
       vibeSongPlayer.stop();
-      onNotify('Reel published to VIBE TRIBE!');
+      onNotify(
+        reelTaggedUsers.length > 0
+          ? `Reel published & tagged ${reelTaggedUsers.length} user(s)!`
+          : 'Reel published to VIBE TRIBE!'
+      );
       onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to upload Reel');
@@ -506,6 +549,7 @@ export function ReelsFeed({
             <div
               ref={scrollContainerRef}
               onScroll={(e) => {
+                if (Date.now() < programmaticScrollUntilRef.current) return;
                 const el = e.currentTarget;
                 const h = el.clientHeight || 1;
                 const nextIdx = Math.round(el.scrollTop / h);
@@ -513,7 +557,7 @@ export function ReelsFeed({
                   setActiveReelIndex(nextIdx);
                 }
               }}
-              className="flex-1 h-[100dvh] w-full overflow-y-auto snap-y snap-mandatory scroll-smooth"
+              className="flex-1 h-[100dvh] w-full overflow-y-auto snap-y snap-mandatory"
             >
               {visibleReels.map((reel, idx) => {
                 const isMuted = mutedMap[reel.id] ?? true;
@@ -533,6 +577,7 @@ export function ReelsFeed({
                 return (
                   <article
                     key={reel.id}
+                    data-reel-id={reel.id}
                     data-testid="fullscreen-reel-slide"
                     className="relative h-[100dvh] w-full snap-start snap-always flex items-center justify-center bg-black overflow-hidden"
                   >
@@ -643,6 +688,27 @@ export function ReelsFeed({
                           </span>
                           <span className="text-[11px] font-bold tabular-nums">{reel.sharesCount}</span>
                         </button>
+
+                        {onAddReelToStory && reel.mediaUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!currentUser) {
+                                onRequireAuth();
+                                return;
+                              }
+                              onAddReelToStory(reel);
+                            }}
+                            aria-label={`Add reel by @${reel.author.username} to your Story`}
+                            title="Add Reel to Story"
+                            className="flex flex-col items-center gap-0.5 text-white drop-shadow"
+                          >
+                            <span className="w-11 h-11 rounded-full bg-gradient-to-tr from-[#8B5CF6]/80 to-[#EC4899]/80 hover:opacity-95 backdrop-blur-md flex items-center justify-center">
+                              <PlusCircle className="w-4 h-4" />
+                            </span>
+                            <span className="text-[10px] font-semibold">Story</span>
+                          </button>
+                        )}
 
                         {reel.mediaUrl && (
                           <button
@@ -755,6 +821,22 @@ export function ReelsFeed({
                         <div className="text-xs text-white leading-relaxed line-clamp-3">
                           <RichMediaTextRenderer text={reel.caption} compact />
                         </div>
+
+                        {reel.taggedUsers && reel.taggedUsers.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {reel.taggedUsers.map((tag) => (
+                              <button
+                                key={tag.id}
+                                type="button"
+                                onClick={() => onOpenUserProfile?.(tag.id)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/65 backdrop-blur-md border border-violet-400/35 text-[11px] font-semibold text-pink-200 hover:text-white"
+                              >
+                                <AtSign className="w-3 h-3 text-pink-400" />
+                                <span>{tag.username}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         {songLabel && (
                           <button
@@ -1075,17 +1157,24 @@ export function ReelsFeed({
 
                 <div>
                   <label htmlFor="reel-caption" className="block text-xs text-slate-300 mb-1">
-                    Reel Caption &amp; Hashtags
+                    Reel Caption, Hashtags &amp; @mentions
                   </label>
                   <textarea
                     id="reel-caption"
                     rows={3}
                     value={reelCaption}
                     onChange={(e) => setReelCaption(e.target.value)}
-                    placeholder="Describe your Reel, mood, or #vibetribe tags..."
+                    placeholder="Describe your Reel, mood, @mention friends, or #vibetribe tags..."
                     className="w-full p-3 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500 resize-none"
                   />
                 </div>
+
+                <PeopleTagPicker
+                  label="Tag People in Reel (@)"
+                  selected={reelTaggedUsers}
+                  onChange={setReelTaggedUsers}
+                  placeholder="Search @username to tag in Reel..."
+                />
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1434,6 +1523,21 @@ export function ReelsFeed({
                       </span>
                       <RichMediaTextRenderer text={reel.caption} compact />
                     </div>
+                    {reel.taggedUsers && reel.taggedUsers.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {reel.taggedUsers.map((tag) => (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            onClick={() => onOpenUserProfile?.(tag.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/65 border border-violet-400/35 text-[10px] font-semibold text-pink-200 hover:text-white"
+                          >
+                            <AtSign className="w-2.5 h-2.5 text-pink-400" />
+                            {tag.username}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {songLabel && (
                       <button
                         type="button"
@@ -1473,13 +1577,30 @@ export function ReelsFeed({
                           ? `Read all ${reel.commentsCount} comments`
                           : 'Be first to comment'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onSharePost(reel)}
-                      className="text-slate-300 hover:text-white font-medium flex items-center gap-1"
-                    >
-                      <Share2 className="w-3.5 h-3.5" /> Share
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {onAddReelToStory && reel.mediaUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!currentUser) {
+                              onRequireAuth();
+                              return;
+                            }
+                            onAddReelToStory(reel);
+                          }}
+                          className="text-pink-300 hover:text-white font-semibold flex items-center gap-1"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" /> Story
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onSharePost(reel)}
+                        className="text-slate-300 hover:text-white font-medium flex items-center gap-1"
+                      >
+                        <Share2 className="w-3.5 h-3.5" /> Share
+                      </button>
+                    </div>
                   </div>
 
                   {/* Always show readable pinned/latest comment preview when collapsed */}

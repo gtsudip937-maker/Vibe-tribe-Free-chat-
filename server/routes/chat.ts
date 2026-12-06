@@ -375,8 +375,21 @@ chatRouter.get('/calls', requireAuth, (req: AuthedRequest, res) => {
 });
 
 chatRouter.get('/notifications', requireAuth, (req: AuthedRequest, res) => {
+  const now = Date.now();
   const rows = db
-    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 80')
+    .prepare(
+      `SELECT n.*,
+              a.username AS actor_username,
+              a.display_name AS actor_display_name,
+              a.avatar_url AS actor_avatar_url,
+              a.is_premium AS actor_is_premium,
+              a.premium_expires_at AS actor_premium_expires_at
+       FROM notifications n
+       LEFT JOIN users a ON a.id = n.actor_id
+       WHERE n.user_id = ?
+       ORDER BY n.created_at DESC
+       LIMIT 80`
+    )
     .all(req.user!.id) as Array<{
       id: string;
       user_id: string;
@@ -387,6 +400,11 @@ chatRouter.get('/notifications', requireAuth, (req: AuthedRequest, res) => {
       is_read: number;
       meta_json?: string;
       created_at: number;
+      actor_username?: string | null;
+      actor_display_name?: string | null;
+      actor_avatar_url?: string | null;
+      actor_is_premium?: number | null;
+      actor_premium_expires_at?: number | null;
     }>;
 
   res.json({
@@ -399,12 +417,27 @@ chatRouter.get('/notifications', requireAuth, (req: AuthedRequest, res) => {
           meta = {};
         }
       }
+      const actor =
+        n.actor_id && n.actor_username
+          ? {
+              id: n.actor_id,
+              username: n.actor_username,
+              displayName: n.actor_display_name || n.actor_username,
+              avatarUrl: n.actor_avatar_url || '',
+              isPremium: Boolean(
+                n.actor_is_premium &&
+                  (!n.actor_premium_expires_at || n.actor_premium_expires_at > now)
+              ),
+            }
+          : null;
       return {
         id: n.id,
         type: n.type,
         title: n.title,
         body: n.body,
         isRead: Boolean(n.is_read),
+        actorId: n.actor_id,
+        actor,
         meta,
         createdAt: n.created_at,
       };

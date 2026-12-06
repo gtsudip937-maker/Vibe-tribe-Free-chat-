@@ -1,7 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'node:http';
 import crypto from 'node:crypto';
-import { db } from './db.ts';
+import { db, triggerRemoteDbSync } from './db.ts';
 import { getUserByToken } from './authUtils.ts';
 
 interface ConnectedClient {
@@ -75,11 +75,46 @@ export function createNotification(
   db.prepare(
     'INSERT INTO notifications (id, user_id, actor_id, type, title, body, is_read, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)'
   ).run(id, userId, actorId, type, title, body, JSON.stringify(safeMeta), now);
+  triggerRemoteDbSync();
+
+  let actor: {
+    id: string;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    isPremium: boolean;
+  } | null = null;
+  if (actorId) {
+    const row = db
+      .prepare(
+        'SELECT id, username, display_name, avatar_url, is_premium, premium_expires_at FROM users WHERE id = ?'
+      )
+      .get(actorId) as
+      | {
+          id: string;
+          username: string;
+          display_name: string;
+          avatar_url: string;
+          is_premium: number;
+          premium_expires_at: number | null;
+        }
+      | undefined;
+    if (row) {
+      actor = {
+        id: row.id,
+        username: row.username,
+        displayName: row.display_name,
+        avatarUrl: row.avatar_url || '',
+        isPremium: Boolean(row.is_premium && (!row.premium_expires_at || row.premium_expires_at > now)),
+      };
+    }
+  }
 
   sendToUser(userId, 'notification:new', {
     id,
     userId,
     actorId,
+    actor,
     type,
     title,
     body,
@@ -144,6 +179,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             db.prepare(
               "UPDATE messages SET status = 'read' WHERE sender_id = ? AND receiver_id = ? AND status != 'read'"
             ).run(peerId, userId);
+            triggerRemoteDbSync();
             sendToUser(peerId, 'chat:read', { byUserId: userId });
           }
           return;
@@ -209,6 +245,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             const callId = String(payload.callId || '');
             if (callId) {
               db.prepare("UPDATE calls SET status = 'connected' WHERE id = ?").run(callId);
+              triggerRemoteDbSync();
             }
             sendToUser(peerId, 'call:answer', {
               callId,
@@ -234,6 +271,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
                 Date.now(),
                 callId
               );
+              triggerRemoteDbSync();
             }
             sendToUser(peerId, 'call:reject', { callId, fromUserId: userId });
             return;
@@ -247,6 +285,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
               db.prepare(
                 'UPDATE calls SET status = ?, duration_sec = ?, ended_at = ? WHERE id = ?'
               ).run(missed ? 'missed' : 'ended', durationSec, Date.now(), callId);
+              triggerRemoteDbSync();
             }
             if (missed && freshUser) {
               createNotification(

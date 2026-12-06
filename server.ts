@@ -3,7 +3,8 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
-import { db, getServerDeploymentConfig } from './server/db.ts';
+import { db, DB_FILE_PATH, getPersistenceStatus, getServerDeploymentConfig, triggerRemoteDbSync } from './server/db.ts';
+import { shutdownRemotePersistence } from './server/persistence.ts';
 import { attachWebSocketServer } from './server/ws.ts';
 import { authRouter } from './server/routes/auth.ts';
 import { socialRouter } from './server/routes/social.ts';
@@ -119,6 +120,12 @@ async function startServer() {
         res.status(403).json({ error: 'Cross-origin mutation blocked by security policy.' });
         return;
       }
+
+      res.on('finish', () => {
+        if (res.statusCode < 500) {
+          triggerRemoteDbSync();
+        }
+      });
     }
     next();
   });
@@ -140,12 +147,18 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     const cfg = getServerDeploymentConfig();
+    const persistence = getPersistenceStatus();
     res.json({
       ok: true,
       service: 'VIBE TRIBE',
       mode: isProd ? 'production' : 'development',
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
+      persistence: {
+        mode: persistence.mode,
+        connected: persistence.connected,
+        lastSyncedAt: persistence.lastSyncedAt,
+      },
       uptimeSec: Math.floor(process.uptime()),
     });
   });
@@ -200,7 +213,12 @@ async function startServer() {
   });
 
   const shutdown = () => {
-    httpServer.close(() => {
+    httpServer.close(async () => {
+      try {
+        await shutdownRemotePersistence(db, DB_FILE_PATH);
+      } catch {
+        // Ignore
+      }
       try {
         db.close();
       } catch {
@@ -208,7 +226,7 @@ async function startServer() {
       }
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 5000).unref();
+    setTimeout(() => process.exit(0), 7000).unref();
   };
 
   process.on('SIGTERM', shutdown);

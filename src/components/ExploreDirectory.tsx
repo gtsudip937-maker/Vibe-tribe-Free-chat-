@@ -19,6 +19,8 @@ import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 interface ExploreDirectoryProps {
   t: TranslationKeys;
   currentUser: UserProfile | null;
+  initialUserId?: string | null;
+  onClearInitialUser?: () => void;
   onStartChat: (userId: string) => void;
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
@@ -27,6 +29,8 @@ interface ExploreDirectoryProps {
 export function ExploreDirectory({
   t,
   currentUser,
+  initialUserId,
+  onClearInitialUser,
   onStartChat,
   onNotify,
   onRequireAuth,
@@ -58,6 +62,16 @@ export function ExploreDirectory({
   useEffect(() => {
     loadDirectory();
   }, [filter]);
+
+  useEffect(() => {
+    if (!initialUserId) return;
+    apiFetch<{ user: UserProfile }>(`/api/social/users/${initialUserId}`)
+      .then((res) => {
+        if (res.user) setSelectedProfile(res.user);
+      })
+      .catch((err) => onNotify(err instanceof Error ? err.message : 'Unable to open user profile'))
+      .finally(() => onClearInitialUser?.());
+  }, [initialUserId]);
 
   async function handleFriendRequest(userId: string) {
     if (!currentUser) {

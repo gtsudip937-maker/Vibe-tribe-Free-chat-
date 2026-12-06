@@ -3,7 +3,12 @@ import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { db, UPLOADS_DIR } from '../db.ts';
+import { db, triggerRemoteDbSync, UPLOADS_DIR } from '../db.ts';
+import {
+  deleteRemoteMediaBlob,
+  restoreRemoteMediaBlob,
+  saveRemoteMediaBlob,
+} from '../persistence.ts';
 import { optionalAuth, requireAuth, type AuthedRequest } from '../authUtils.ts';
 import { canDownloadUserMedia, isPathInsideDir } from '../../src/lib/security.ts';
 import { generateSmartColorGrade } from '../../src/lib/colorGrade.ts';
@@ -67,7 +72,7 @@ const upload = multer({
   },
 });
 
-mediaRouter.post('/upload', requireAuth, upload.array('files', 10), (req: AuthedRequest, res) => {
+mediaRouter.post('/upload', requireAuth, upload.array('files', 10), async (req: AuthedRequest, res) => {
   const files = (req.files as Express.Multer.File[]) || [];
   if (files.length === 0) {
     res.status(400).json({ error: 'Select at least one file to upload.' });
@@ -84,45 +89,50 @@ mediaRouter.post('/upload', requireAuth, upload.array('files', 10), (req: Authed
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
-  const items = files.map((file) => {
-    const id = `med_${crypto.randomUUID()}`;
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    const mediaType =
-      file.mimetype.startsWith('video/') || ALLOWED_VIDEO_EXTS.has(ext)
-        ? 'video'
-        : file.mimetype.startsWith('image/') || ALLOWED_IMAGE_EXTS.has(ext)
-          ? 'image'
-          : file.mimetype.startsWith('audio/') || ALLOWED_AUDIO_EXTS.has(ext)
-            ? 'audio'
-            : 'file';
-    const url = `/api/media/file/${id}`;
-    const relPath = path.relative(UPLOADS_DIR, file.path);
+  const items = await Promise.all(
+    files.map(async (file) => {
+      const id = `med_${crypto.randomUUID()}`;
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const mediaType =
+        file.mimetype.startsWith('video/') || ALLOWED_VIDEO_EXTS.has(ext)
+          ? 'video'
+          : file.mimetype.startsWith('image/') || ALLOWED_IMAGE_EXTS.has(ext)
+            ? 'image'
+            : file.mimetype.startsWith('audio/') || ALLOWED_AUDIO_EXTS.has(ext)
+              ? 'audio'
+              : 'file';
+      const url = `/api/media/file/${id}`;
+      const relPath = path.relative(UPLOADS_DIR, file.path);
 
-    insert.run(
-      id,
-      req.user!.id,
-      relPath,
-      url,
-      mediaType,
-      source,
-      privacy,
-      file.originalname.slice(0, 120),
-      file.size,
-      now
-    );
+      insert.run(
+        id,
+        req.user!.id,
+        relPath,
+        url,
+        mediaType,
+        source,
+        privacy,
+        file.originalname.slice(0, 120),
+        file.size,
+        now
+      );
 
-    return {
-      id,
-      url,
-      mediaType,
-      source,
-      privacy,
-      originalName: file.originalname,
-      sizeBytes: file.size,
-      createdAt: now,
-    };
-  });
+      await saveRemoteMediaBlob(relPath, file.mimetype, file.path);
 
+      return {
+        id,
+        url,
+        mediaType,
+        source,
+        privacy,
+        originalName: file.originalname,
+        sizeBytes: file.size,
+        createdAt: now,
+      };
+    })
+  );
+
+  triggerRemoteDbSync();
   res.status(201).json({ items });
 });
 
@@ -242,7 +252,7 @@ mediaRouter.post('/memes', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-mediaRouter.get('/file/:id', optionalAuth, (req: AuthedRequest, res) => {
+mediaRouter.get('/file/:id', optionalAuth, async (req: AuthedRequest, res) => {
   const mediaId = String(req.params.id);
   const row = db
     .prepare(
@@ -306,9 +316,16 @@ mediaRouter.get('/file/:id', optionalAuth, (req: AuthedRequest, res) => {
   }
 
   const resolved = path.resolve(UPLOADS_DIR, row.file_path);
-  if (!isPathInsideDir(resolved, UPLOADS_DIR) || !fs.existsSync(resolved)) {
+  if (!isPathInsideDir(resolved, UPLOADS_DIR)) {
     res.status(404).json({ error: 'File unavailable.' });
     return;
+  }
+  if (!fs.existsSync(resolved)) {
+    const restored = await restoreRemoteMediaBlob(row.file_path, resolved);
+    if (!restored || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'File unavailable.' });
+      return;
+    }
   }
 
   if (isDownload) {
@@ -334,6 +351,8 @@ mediaRouter.delete('/:id', requireAuth, (req: AuthedRequest, res) => {
     fs.unlinkSync(resolved);
   }
   db.prepare('DELETE FROM media_library WHERE id = ?').run(mediaId);
+  void deleteRemoteMediaBlob(row.file_path);
+  triggerRemoteDbSync();
   res.json({ ok: true });
 });
 

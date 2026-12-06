@@ -149,6 +149,14 @@ interface OwnerOverviewData {
     distBuilt: boolean;
     dataDir: string;
     updatedAt: number;
+    persistence?: {
+      mode: 'postgresql-cloud' | 'local-sqlite';
+      connected: boolean;
+      host: string | null;
+      lastRestoredAt: number | null;
+      lastSyncedAt: number | null;
+      lastError: string | null;
+    };
   };
 }
 
@@ -2157,7 +2165,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div className="p-3 rounded-xl bg-[#0B0918] border border-white/10">
                     <span className="text-slate-400 block">Runtime Mode</span>
                     <strong className="text-white">{data.serverConfig?.nodeEnv || 'production'}</strong>
@@ -2166,6 +2174,23 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                     <span className="text-slate-400 block">Standalone Bundle</span>
                     <strong className={data.serverConfig?.distBuilt ? 'text-emerald-300' : 'text-amber-300'}>
                       {data.serverConfig?.distBuilt ? 'Built (dist/ ready)' : 'Run npm run build:standalone'}
+                    </strong>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#0B0918] border border-white/10">
+                    <span className="text-slate-400 block">Database Persistence</span>
+                    <strong
+                      className={
+                        data.serverConfig?.persistence?.mode === 'postgresql-cloud' &&
+                        data.serverConfig?.persistence?.connected
+                          ? 'text-emerald-300'
+                          : 'text-amber-300'
+                      }
+                    >
+                      {data.serverConfig?.persistence?.mode === 'postgresql-cloud'
+                        ? data.serverConfig?.persistence?.connected
+                          ? 'PostgreSQL Cloud Sync'
+                          : 'Postgres Reconnecting'
+                        : 'Local SQLite Only'}
                     </strong>
                   </div>
                 </div>

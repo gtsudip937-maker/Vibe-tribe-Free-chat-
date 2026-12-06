@@ -63,6 +63,14 @@ export interface PostComment {
   };
 }
 
+export interface UserMentionTag {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string;
+  isPremium?: boolean;
+}
+
 export interface FeedPost {
   id: string;
   userId: string;
@@ -78,6 +86,7 @@ export interface FeedPost {
   songTitle?: string;
   songArtist?: string;
   songUrl?: string;
+  taggedUsers?: UserMentionTag[];
   likedByMe: boolean;
   createdAt: number;
   pinnedComment?: PostComment | null;
@@ -117,6 +126,11 @@ export interface StoryItem {
   songTitle?: string;
   songArtist?: string;
   songUrl?: string;
+  mentions?: UserMentionTag[];
+  sharedReelId?: string;
+  sharedReelAuthorUsername?: string;
+  sharedReelAuthorName?: string;
+  sharedReelCaption?: string;
   connectionRelation?: 'you' | 'friend' | 'following' | 'follower' | 'public';
   expiresAt: number;
   createdAt: number;
@@ -207,6 +221,14 @@ export interface AppNotification {
   title: string;
   body: string;
   isRead: boolean;
+  actorId?: string | null;
+  actor?: {
+    id: string;
+    username: string;
+    displayName: string;
+    avatarUrl?: string;
+    isPremium?: boolean;
+  } | null;
   meta?: Record<string, string | number | boolean>;
   createdAt: number;
 }
