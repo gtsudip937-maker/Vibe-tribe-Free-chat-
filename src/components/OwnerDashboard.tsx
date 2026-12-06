@@ -18,19 +18,9 @@ import {
   EyeOff,
   Crown,
   Search,
-  Cloud,
-  RefreshCw,
   Server,
   Smartphone,
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
-import {
-  auth,
-  clearOwnerEmailConfigFromCloudVault,
-  loadOwnerEmailConfigFromCloudVault,
-  saveOwnerEmailConfigToCloudVault,
-  signInOwnerWithGoogleForVault,
-} from '../firebase';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
   ManualPaymentConfig,
@@ -123,6 +113,11 @@ interface OwnerOverviewData {
     source: string | null;
     savedInOwnerPanel?: boolean;
     savedAppPasswordInOwnerPanel?: boolean;
+    savedSmtpInOwnerPanel?: boolean;
+    smtpHost?: string;
+    smtpPort?: number;
+    smtpUser?: string;
+    hasSmtpPass?: boolean;
     gmailUser: string;
     hasGmailAppPassword: boolean;
     maskedAppPassword?: string;
@@ -191,23 +186,21 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
   const [processingTxnId, setProcessingTxnId] = useState<string | null>(null);
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
 
-  // Owner Gmail OTP configuration state
+  // Owner Standalone Email & Custom Domain SMTP configuration state
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPass, setSmtpPass] = useState('');
+  const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [gmailUser, setGmailUser] = useState('gtsudip937@gmail.com');
   const [gmailAppPassword, setGmailAppPassword] = useState('');
   const [showGmailAppPass, setShowGmailAppPass] = useState(false);
-  const [showChangeAppPass, setShowChangeAppPass] = useState(false);
+  const [showLegacyAppPass, setShowLegacyAppPass] = useState(false);
   const [resendApiKey, setResendApiKey] = useState('');
   const [testOtpEmail, setTestOtpEmail] = useState('gtsudip937@gmail.com');
   const [savingEmailCfg, setSavingEmailCfg] = useState(false);
   const [clearingEmailCfg, setClearingEmailCfg] = useState(false);
   const [testingEmailOtp, setTestingEmailOtp] = useState(false);
-  const [syncingCloudVault, setSyncingCloudVault] = useState(false);
-  const [vaultLinked, setVaultLinked] = useState<boolean>(() =>
-    Boolean(
-      auth.currentUser?.emailVerified &&
-        (auth.currentUser.email || '').trim().toLowerCase() === 'gtsudip937@gmail.com'
-    )
-  );
   const [emailSaveFeedback, setEmailSaveFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [emailTestFeedback, setEmailTestFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
@@ -254,6 +247,9 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
         setPlanDrafts(nextDrafts);
       }
       if (res.emailSettings) {
+        setSmtpHost(res.emailSettings.smtpHost || '');
+        setSmtpPort(String(res.emailSettings.smtpPort || 465));
+        setSmtpUser(res.emailSettings.smtpUser || '');
         setGmailUser(res.emailSettings.gmailUser || 'gtsudip937@gmail.com');
         onEmailConfigChange?.(res.emailSettings.configured);
       }
@@ -280,18 +276,6 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
       setError(err instanceof Error ? err.message : 'Unable to load Owner console');
     }
   }
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setVaultLinked(
-        Boolean(
-          fbUser?.emailVerified &&
-            (fbUser.email || '').trim().toLowerCase() === 'gtsudip937@gmail.com'
-        )
-      );
-    });
-    return () => unsub();
-  }, []);
 
   useEffect(() => {
     if (currentUser?.role === 'owner') {
@@ -465,102 +449,42 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
     e.preventDefault();
     setSavingEmailCfg(true);
     setEmailSaveFeedback(null);
-    const typedPass = gmailAppPassword.trim();
-    const typedResend = resendApiKey.trim();
     try {
       const saved = await apiFetch<{ smtpVerified?: boolean; emailSettings?: { configured: boolean } }>(
         '/api/owner/email-settings',
         {
           method: 'PUT',
           body: JSON.stringify({
+            smtpHost,
+            smtpPort: Number(smtpPort || 465),
+            smtpUser,
+            smtpPass,
+            resendApiKey,
             gmailUser,
             gmailAppPassword,
-            resendApiKey,
           }),
         }
       );
 
-      let syncedCloud = false;
-      if (typedPass || typedResend) {
-        syncedCloud = await saveOwnerEmailConfigToCloudVault({
-          gmailUser,
-          gmailAppPassword: typedPass,
-          resendApiKey: typedResend,
-        }).catch(() => false);
-      }
-
+      setSmtpPass('');
       setGmailAppPassword('');
       setResendApiKey('');
-      setShowChangeAppPass(false);
+      setShowLegacyAppPass(false);
       if (saved.emailSettings) {
         onEmailConfigChange?.(saved.emailSettings.configured);
       }
       const okMsg = saved.smtpVerified
-        ? syncedCloud
-          ? 'Google App Password verified, saved in Owner Panel & backed up in your private Cloud Vault! Real 6-digit OTPs will stay active automatically.'
-          : 'Google App Password verified with Gmail & saved permanently in Owner Panel! Real 6-digit OTPs will now deliver to users.'
-        : 'Gmail OTP settings saved permanently in Owner Panel!';
+        ? 'Custom SMTP verified & saved on your VIBE TRIBE server! Real 6-digit OTPs will deliver automatically.'
+        : 'Email OTP delivery settings saved on your VIBE TRIBE server!';
       setEmailSaveFeedback({ type: 'success', text: okMsg });
       onNotify(okMsg);
       loadOverview();
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Unable to save Gmail OTP settings';
+      const errMsg = err instanceof Error ? err.message : 'Unable to save Email & SMTP settings';
       setEmailSaveFeedback({ type: 'error', text: errMsg });
       onNotify(errMsg);
     } finally {
       setSavingEmailCfg(false);
-    }
-  }
-
-  async function handleSyncCloudVault() {
-    setSyncingCloudVault(true);
-    setEmailSaveFeedback(null);
-    try {
-      await signInOwnerWithGoogleForVault();
-      setVaultLinked(true);
-
-      const typedPass = gmailAppPassword.trim();
-      const typedResend = resendApiKey.trim();
-      const vaultCreds = await loadOwnerEmailConfigFromCloudVault();
-
-      if (typedPass || typedResend) {
-        await saveOwnerEmailConfigToCloudVault({
-          gmailUser,
-          gmailAppPassword: typedPass,
-          resendApiKey: typedResend,
-        });
-        const okMsg =
-          'Private Google Cloud Vault linked & backed up your current App Password!';
-        setEmailSaveFeedback({ type: 'success', text: okMsg });
-        onNotify(okMsg);
-      } else if (vaultCreds) {
-        const restored = await apiFetch<{ emailSettings?: { configured: boolean } }>(
-          '/api/owner/email-settings/restore',
-          {
-            method: 'POST',
-            body: JSON.stringify(vaultCreds),
-          }
-        );
-        if (restored.emailSettings) {
-          onEmailConfigChange?.(restored.emailSettings.configured);
-        }
-        const okMsg =
-          'Google Cloud Vault connected & your saved Gmail App Password was restored automatically — zero re-typing needed!';
-        setEmailSaveFeedback({ type: 'success', text: okMsg });
-        onNotify(okMsg);
-        loadOverview();
-      } else {
-        const okMsg =
-          'Google Cloud Vault linked! Enter & save your 16-character App Password once below so future restarts restore it automatically.';
-        setEmailSaveFeedback({ type: 'success', text: okMsg });
-        onNotify(okMsg);
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Unable to connect Google Cloud Vault';
-      setEmailSaveFeedback({ type: 'error', text: errMsg });
-      onNotify(errMsg);
-    } finally {
-      setSyncingCloudVault(false);
     }
   }
 
@@ -572,19 +496,23 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
         method: 'PUT',
         body: JSON.stringify({ clearCredentials: true }),
       });
-      await clearOwnerEmailConfigFromCloudVault().catch(() => false);
+      setSmtpHost('');
+      setSmtpPort('465');
+      setSmtpUser('');
+      setSmtpPass('');
       setGmailAppPassword('');
       setResendApiKey('');
-      setShowChangeAppPass(false);
+      setShowLegacyAppPass(false);
       if (cleared.emailSettings) {
         onEmailConfigChange?.(cleared.emailSettings.configured);
       }
-      const msg = 'Saved Owner Panel Gmail credentials removed. Enter a new 16-character Google App Password anytime.';
+      const msg =
+        'Saved SMTP/Email OTP credentials removed. Direct Username + Password signup still works independently.';
       setEmailSaveFeedback({ type: 'success', text: msg });
       onNotify(msg);
       loadOverview();
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Unable to clear Gmail OTP settings';
+      const errMsg = err instanceof Error ? err.message : 'Unable to clear Email & SMTP settings';
       setEmailSaveFeedback({ type: 'error', text: errMsg });
       onNotify(errMsg);
     } finally {
@@ -614,7 +542,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
         method: 'POST',
         body: JSON.stringify({ testEmail: testOtpEmail }),
       });
-      const okMsg = `Real 6-digit test OTP sent to ${res.sentTo}! Check your Gmail inbox.`;
+      const okMsg = `Real 6-digit test OTP sent to ${res.sentTo}! Check your inbox.`;
       setEmailTestFeedback({ type: 'success', text: okMsg });
       onNotify(okMsg);
     } catch (err) {
@@ -770,8 +698,8 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
               [
                 'email',
                 data?.emailSettings?.configured || data?.emailSettings?.savedInOwnerPanel
-                  ? 'Gmail OTP'
-                  : 'Gmail OTP (Setup)',
+                  ? 'Email & SMTP'
+                  : 'Email & SMTP (Optional)',
               ],
               ['support', 'Support Links'],
               ['deploy', 'Server & APK'],
@@ -1687,7 +1615,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
             </div>
           )}
 
-          {/* Owner Gmail OTP Delivery Configuration & Live Test */}
+          {/* Standalone Email & Custom Domain SMTP Configuration & Live Test */}
           {section === 'email' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <form
@@ -1698,51 +1626,23 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   <div>
                     <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
                       <Mail className="w-5 h-5 text-pink-400" />
-                      Gmail Verification &amp; 6-Digit OTP Settings
+                      Standalone Email &amp; Custom Domain SMTP
                     </h3>
                     <p className="text-xs text-slate-400 mt-1">
-                      Automatic Google Sign-In &amp; Gmail email verification already work automatically with zero password needed. Optionally save a valid 16-character Google App Password (or Resend API Key) here once—or in your server <span className="font-mono text-slate-300">.env</span> file—if you also want 6-digit numeric OTP codes sent from your Gmail.
+                      Direct VIBE TRIBE Username + Email + Password accounts run 100% independently on your own SQLite server with zero Google dependency. Connect your own Domain SMTP (Hostinger, Zoho, Brevo, custom mail server) or Resend API Key below if you also want 6-digit Email OTP verification &amp; recovery emails.
                     </p>
                   </div>
                   <span
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${
                       data.emailSettings?.savedInOwnerPanel || data.emailSettings?.configured
                         ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-sky-500/20 text-sky-200'
+                        : 'bg-violet-500/20 text-violet-200'
                     }`}
                   >
                     {data.emailSettings?.savedInOwnerPanel || data.emailSettings?.configured
-                      ? '6-Digit OTP Active'
-                      : 'Auto Google/Email Active'}
+                      ? 'Email OTP Active'
+                      : 'Standalone Auth Ready'}
                   </span>
-                </div>
-
-                {/* Private Google Cloud Vault Auto-Restore Card */}
-                <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-violet-400/25 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="space-y-0.5 min-w-0 flex-1">
-                    <p className="font-semibold text-white flex items-center gap-1.5">
-                      <Cloud className="w-4 h-4 text-violet-300 shrink-0" />
-                      Private Cloud Vault (1-Time Auto-Restore)
-                    </p>
-                    <p className="text-[11px] text-slate-300 leading-relaxed">
-                      {vaultLinked
-                        ? 'Linked with gtsudip937@gmail.com — saving your App Password backs it up securely in Cloud Vault and auto-restores across server restarts.'
-                        : 'Link your Owner Google account once so your App Password stays synced in Cloud Vault and restores automatically after any server restart.'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={syncingCloudVault}
-                    onClick={handleSyncCloudVault}
-                    className="h-9 px-3.5 rounded-xl bg-violet-500/25 hover:bg-violet-500/35 border border-violet-400/35 text-[11px] font-semibold text-white flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${syncingCloudVault ? 'animate-spin' : ''}`} />
-                    {syncingCloudVault
-                      ? 'Syncing...'
-                      : vaultLinked
-                        ? 'Restore / Sync Vault'
-                        : 'Link Google Vault'}
-                  </button>
                 </div>
 
                 {emailSaveFeedback && (
@@ -1762,99 +1662,112 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   </div>
                 )}
 
-                {data.emailSettings?.savedAppPasswordInOwnerPanel || data.emailSettings?.configured ? (
+                {data.emailSettings?.configured || data.emailSettings?.savedInOwnerPanel ? (
                   <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="space-y-0.5">
                       <p className="font-semibold text-emerald-200 flex items-center gap-1.5">
                         <CheckCircle2 className="w-4 h-4" />
-                        {data.emailSettings.savedAppPasswordInOwnerPanel
-                          ? `App Password Saved Forever (${data.emailSettings.maskedAppPassword || '•••• •••• ••••'})`
-                          : 'Gmail OTP Active & Ready'}
+                        {data.emailSettings.savedSmtpInOwnerPanel
+                          ? `Custom SMTP Active (${data.emailSettings.smtpHost})`
+                          : data.emailSettings.hasResendApiKey
+                            ? 'Resend API Email Delivery Active'
+                            : 'Email OTP Active & Ready'}
                       </p>
                       <p className="text-[11px] text-emerald-100/80">
-                        Verified sender: {data.emailSettings.gmailUser || 'gtsudip937@gmail.com'}
+                        Sender: {data.emailSettings.smtpUser || data.emailSettings.gmailUser || 'Configured'}
                         {data.emailSettings.savedAt ? ` · Updated ${formatRelativeTime(data.emailSettings.savedAt)}` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    {data.emailSettings.savedInOwnerPanel && (
                       <button
                         type="button"
-                        onClick={() => setShowChangeAppPass((s) => !s)}
-                        className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
+                        disabled={clearingEmailCfg}
+                        onClick={handleClearEmailSettings}
+                        className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium text-rose-200 disabled:opacity-50"
                       >
-                        {showChangeAppPass ? 'Keep Saved Password' : 'Change App Password'}
+                        {clearingEmailCfg ? 'Removing...' : 'Remove Credentials'}
                       </button>
-                      {data.emailSettings.savedInOwnerPanel && (
-                        <button
-                          type="button"
-                          disabled={clearingEmailCfg}
-                          onClick={handleClearEmailSettings}
-                          className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium text-rose-200 disabled:opacity-50"
-                        >
-                          {clearingEmailCfg ? 'Removing...' : 'Remove'}
-                        </button>
-                      )}
-                    </div>
+                    )}
                   </div>
                 ) : (
-                  <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-400/25 text-xs text-sky-100 leading-relaxed">
-                    <strong>Automatic Gmail Verification is ON (Zero Setup Needed):</strong> Users can sign in with Google or verify via automatic Gmail verification links right now without any App Password. Optional: paste a valid 16-character Google App Password (or Resend API key) below only if you want 6-digit numeric OTP emails too.
+                  <div className="p-3.5 rounded-2xl bg-violet-500/10 border border-violet-400/25 text-xs text-slate-200 leading-relaxed">
+                    <strong>100% Google-Free Mode Active:</strong> Users can create standalone VIBE TRIBE accounts with Username, Email &amp; Password right now with zero Google login. Configure your Custom Domain SMTP or Resend API Key below whenever you want 6-digit OTP emails active too.
                   </div>
                 )}
 
-                {((!data.emailSettings?.savedAppPasswordInOwnerPanel && !data.emailSettings?.configured) || showChangeAppPass) && (
-                  <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-violet-400/20 text-[11px] text-slate-300 leading-relaxed space-y-1">
-                    <p className="font-semibold text-white">16-Character Google App Password kaise banaye (sirf 1 baar):</p>
-                    <p>1. Google Account → Security → <strong>2-Step Verification</strong> ON karein.</p>
-                    <p>2. Phir <strong>App passwords</strong> kholein → App name &ldquo;VIBE TRIBE&rdquo; likhein → Create.</p>
-                    <p>3. Jo 16-letter code milega (jaise <span className="font-mono text-pink-300">abcd efgh ijkl mnop</span>) wo neeche paste karein (normal Gmail password kaam nahi karta).</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label htmlFor="owner-smtp-host" className="block text-xs text-slate-300 mb-1">
+                      Custom Domain SMTP Host
+                    </label>
+                    <input
+                      id="owner-smtp-host"
+                      type="text"
+                      value={smtpHost}
+                      onChange={(e) => setSmtpHost(e.target.value)}
+                      placeholder="smtp.hostinger.com / mail.vibetribe.in"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                    />
                   </div>
-                )}
-
-                <div>
-                  <label htmlFor="owner-gmail-user" className="block text-xs text-slate-300 mb-1">
-                    Sender Gmail Address
-                  </label>
-                  <input
-                    id="owner-gmail-user"
-                    type="email"
-                    required
-                    value={gmailUser}
-                    onChange={(e) => setGmailUser(e.target.value)}
-                    placeholder="gtsudip937@gmail.com"
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
-                  />
+                  <div>
+                    <label htmlFor="owner-smtp-port" className="block text-xs text-slate-300 mb-1">
+                      SMTP Port
+                    </label>
+                    <input
+                      id="owner-smtp-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={smtpPort}
+                      onChange={(e) => setSmtpPort(e.target.value)}
+                      placeholder="465"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
+                    />
+                  </div>
                 </div>
 
-                {((!data.emailSettings?.savedAppPasswordInOwnerPanel && !data.emailSettings?.configured) || showChangeAppPass) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="owner-gmail-app-pass" className="block text-xs text-slate-300 mb-1">
-                      16-Character Google App Password
+                    <label htmlFor="owner-smtp-user" className="block text-xs text-slate-300 mb-1">
+                      SMTP Username / Sender Email
+                    </label>
+                    <input
+                      id="owner-smtp-user"
+                      type="text"
+                      value={smtpUser}
+                      onChange={(e) => setSmtpUser(e.target.value)}
+                      placeholder="noreply@vibetribe.in"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="owner-smtp-pass" className="block text-xs text-slate-300 mb-1">
+                      SMTP Password
                     </label>
                     <div className="relative">
                       <input
-                        id="owner-gmail-app-pass"
-                        type={showGmailAppPass ? 'text' : 'password'}
-                        value={gmailAppPassword}
-                        onChange={(e) => setGmailAppPassword(e.target.value)}
-                        placeholder="abcd efgh ijkl mnop"
-                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
+                        id="owner-smtp-pass"
+                        type={showSmtpPass ? 'text' : 'password'}
+                        value={smtpPass}
+                        onChange={(e) => setSmtpPass(e.target.value)}
+                        placeholder={data.emailSettings?.hasSmtpPass ? 'Saved (enter new to replace)' : 'SMTP password'}
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
                       />
                       <button
                         type="button"
-                        onClick={() => setShowGmailAppPass((s) => !s)}
-                        aria-label={showGmailAppPass ? 'Hide App Password' : 'Show App Password'}
+                        onClick={() => setShowSmtpPass((s) => !s)}
+                        aria-label={showSmtpPass ? 'Hide SMTP password' : 'Show SMTP password'}
                         className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
                       >
-                        {showGmailAppPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        {showSmtpPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
                   </div>
-                )}
+                </div>
 
                 <div>
                   <label htmlFor="owner-resend-key" className="block text-xs text-slate-300 mb-1">
-                    Optional Resend API Key (alternative to Gmail SMTP)
+                    Resend API Key (Fast HTTPS email alternative to SMTP)
                   </label>
                   <input
                     id="owner-resend-key"
@@ -1866,16 +1779,63 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   />
                 </div>
 
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowLegacyAppPass((s) => !s)}
+                    className="text-[11px] text-slate-400 hover:text-violet-300 underline underline-offset-2"
+                  >
+                    {showLegacyAppPass ? 'Hide optional 16-character App Password fields' : 'Use 16-character Email App Password instead'}
+                  </button>
+                </div>
+
+                {showLegacyAppPass && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[#0B0918] border border-white/10">
+                    <div>
+                      <label htmlFor="owner-gmail-user" className="block text-xs text-slate-300 mb-1">
+                        Sender Email Address
+                      </label>
+                      <input
+                        id="owner-gmail-user"
+                        type="email"
+                        value={gmailUser}
+                        onChange={(e) => setGmailUser(e.target.value)}
+                        placeholder="noreply@yourdomain.com"
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="owner-gmail-app-pass" className="block text-xs text-slate-300 mb-1">
+                        16-Character App Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="owner-gmail-app-pass"
+                          type={showGmailAppPass ? 'text' : 'password'}
+                          value={gmailAppPassword}
+                          onChange={(e) => setGmailAppPassword(e.target.value)}
+                          placeholder="abcd efgh ijkl mnop"
+                          className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#131026] border border-white/10 text-sm text-white font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowGmailAppPass((s) => !s)}
+                          aria-label={showGmailAppPass ? 'Hide App Password' : 'Show App Password'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
+                        >
+                          {showGmailAppPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={savingEmailCfg}
                   className="h-11 px-6 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-50"
                 >
-                  {savingEmailCfg
-                    ? 'Verifying & Saving...'
-                    : (data.emailSettings?.savedAppPasswordInOwnerPanel || data.emailSettings?.configured) && !showChangeAppPass
-                      ? 'Update Sender Settings'
-                      : 'Verify & Save Gmail OTP Forever'}
+                  {savingEmailCfg ? 'Verifying & Saving...' : 'Verify & Save SMTP Settings'}
                 </button>
               </form>
 
@@ -1886,7 +1846,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                 <div>
                   <h3 className="font-display text-lg font-bold text-white">Send Live Test OTP</h3>
                   <p className="text-xs text-slate-400 mt-1">
-                    Verify immediately that real 6-digit OTP emails land in your Gmail inbox.
+                    Verify immediately that real 6-digit OTP emails deliver through your configured SMTP or Resend sender.
                   </p>
                 </div>
 
@@ -1909,7 +1869,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
 
                 <div>
                   <label htmlFor="test-otp-email" className="block text-xs text-slate-300 mb-1">
-                    Recipient Gmail Address
+                    Recipient Email Address
                   </label>
                   <input
                     id="test-otp-email"
@@ -1917,7 +1877,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                     required
                     value={testOtpEmail}
                     onChange={(e) => setTestOtpEmail(e.target.value)}
-                    placeholder="gtsudip937@gmail.com"
+                    placeholder="you@yourdomain.com"
                     className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
                   />
                 </div>

@@ -3,10 +3,10 @@ import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { GoogleGenAI, Type } from '@google/genai';
 import { db, UPLOADS_DIR } from '../db.ts';
 import { optionalAuth, requireAuth, type AuthedRequest } from '../authUtils.ts';
 import { canDownloadUserMedia, isPathInsideDir } from '../../src/lib/security.ts';
+import { generateSmartColorGrade } from '../../src/lib/colorGrade.ts';
 
 export const mediaRouter = Router();
 
@@ -337,48 +337,14 @@ mediaRouter.delete('/:id', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
-// Server-side Gemini AI Photo Effect (for Premium members)
-mediaRouter.post('/ai-effect', requireAuth, async (req: AuthedRequest, res) => {
+// Standalone Smart Studio Color-Grading Effect (runs 100% locally on VIBE TRIBE server)
+mediaRouter.post('/ai-effect', requireAuth, (req: AuthedRequest, res) => {
   if (!req.user!.is_premium && req.user!.role !== 'owner') {
-    res.status(403).json({ error: 'AI Photo Effects require VIBE TRIBE Premium Membership.' });
-    return;
-  }
-
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    res.status(503).json({ error: 'GEMINI_API_KEY is not configured in server secrets.' });
+    res.status(403).json({ error: 'Smart Studio Effects require VIBE TRIBE Premium Membership.' });
     return;
   }
 
   const { mood } = req.body as { mood?: string };
-  try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'vibe-tribe-standalone/1.0' } },
-    });
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Create a balanced photo color-grading preset for mood "${(mood || 'Twilight Editorial').slice(0, 80)}". Return values within realistic photography ranges.`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            presetName: { type: Type.STRING },
-            brightness: { type: Type.NUMBER, description: '75 to 125' },
-            contrast: { type: Type.NUMBER, description: '80 to 135' },
-            saturation: { type: Type.NUMBER, description: '60 to 150' },
-            intensity: { type: Type.NUMBER, description: '60 to 100' },
-          },
-          required: ['presetName', 'brightness', 'contrast', 'saturation', 'intensity'],
-        },
-      },
-    });
-    const parsed = JSON.parse(response.text || '{}');
-    res.json({ preset: parsed });
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'AI photo grading failed.',
-    });
-  }
+  const preset = generateSmartColorGrade(mood);
+  res.json({ preset });
 });

@@ -69,6 +69,7 @@ import {
   maskGoogleAppPassword,
   resolveEmailDeliveryConfig,
 } from './emailConfig';
+import { generateSmartColorGrade } from './colorGrade';
 
 test('filters catalog has 20 categories and 220+ distinct filters (15 free + 205+ premium)', () => {
   assert.equal(INITIAL_FILTERS.length, 20);
@@ -300,6 +301,30 @@ test('email OTP config prioritizes Owner Panel credentials over env secrets and 
     gmailAppPassword: '1234567890abcdef',
   });
 
+  const resolvedCustomSmtp = resolveEmailDeliveryConfig({
+    ownerPanel: {
+      smtpHost: 'smtp.hostinger.com',
+      smtpPort: 465,
+      smtpUser: 'noreply@vibetribe.in',
+      smtpPass: 'supersecret-smtp-pass',
+      gmailUser: 'gtsudip937@gmail.com',
+      gmailAppPassword: 'abcd efgh ijkl mnop',
+    },
+    env: {
+      smtpHost: 'smtp.stale.com',
+      smtpUser: 'stale@stale.com',
+      smtpPass: 'stalepass',
+    },
+  });
+  assert.deepEqual(resolvedCustomSmtp, {
+    provider: 'smtp',
+    source: 'owner-dashboard',
+    host: 'smtp.hostinger.com',
+    port: 465,
+    user: 'noreply@vibetribe.in',
+    pass: 'supersecret-smtp-pass',
+  });
+
   assert.equal(resolveEmailDeliveryConfig({ ownerPanel: null, env: {} }), null);
 });
 
@@ -365,6 +390,23 @@ test('chat reaction toggling and reply preview helpers persist reactions and for
   assert.equal(buildReplyPreview({ text: 'Hey buddy! What up?' }), 'Hey buddy! What up?');
   assert.equal(buildReplyPreview({ text: '', mediaType: 'image' }), '📷 Photo');
   assert.equal(buildReplyPreview({ text: '', mediaType: 'file', fileName: 'notes.pdf' }), '📄 notes.pdf');
+});
+
+test('local smart color-grading generates bounded mood presets independently without external AI keys', () => {
+  const neon = generateSmartColorGrade('Midnight Neon City');
+  assert.equal(neon.presetName, 'Midnight Neon');
+  assert.ok(neon.brightness >= 75 && neon.brightness <= 125);
+  assert.ok(neon.contrast >= 80 && neon.contrast <= 135);
+  assert.ok(neon.saturation >= 60 && neon.saturation <= 150);
+  assert.ok(neon.intensity >= 60 && neon.intensity <= 100);
+
+  const customA = generateSmartColorGrade('Mountain Breeze');
+  const customB = generateSmartColorGrade('Mountain Breeze');
+  assert.deepEqual(customA, customB);
+  assert.ok(customA.brightness >= 75 && customA.brightness <= 125);
+  assert.ok(customA.contrast >= 80 && customA.contrast <= 135);
+  assert.ok(customA.saturation >= 60 && customA.saturation <= 150);
+  assert.ok(customA.intensity >= 60 && customA.intensity <= 100);
 });
 
 

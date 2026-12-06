@@ -14,7 +14,7 @@ This codebase runs **100% independently** on your own domain and server without 
    sudo bash deploy/setup-vps.sh yourdomain.com gtsudip937@gmail.com
    ```
    This automatically installs Node.js 22, builds the standalone frontend (`dist/`) + backend (`dist-server/server.mjs`), configures **Nginx** (including `/ws` WebSocket chat/calls and 50 MB uploads), issues a free **HTTPS SSL certificate**, and enables a **systemd service** so your server runs 24/7 and auto-restarts on reboot.
-4. Edit `/opt/vibetribe/.env` anytime if you want to add `GMAIL_APP_PASSWORD`, `GEMINI_API_KEY`, or `RAZORPAY_KEY_ID`, then restart:
+4. Edit `/opt/vibetribe/.env` anytime if you want to add `SMTP_HOST` / `RESEND_API_KEY` or `RAZORPAY_KEY_ID`, then restart:
    ```bash
    sudo systemctl restart vibetribe
    ```

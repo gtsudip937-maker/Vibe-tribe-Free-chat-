@@ -7,7 +7,7 @@ export type EmailConfigResolution =
     }
   | {
       provider: 'smtp';
-      source: 'secrets';
+      source: 'owner-dashboard' | 'secrets';
       host: string;
       port: number;
       user: string;
@@ -34,7 +34,7 @@ export function normalizeGoogleAppPassword(raw: string | undefined | null): {
       valid: false,
       normalized,
       error:
-        'Google App Password must be 16 characters (Google Account > Security > 2-Step Verification > App passwords).',
+        'Google App Password must be 16 characters (Account > Security > 2-Step Verification > App passwords).',
     };
   }
   return { valid: true, normalized };
@@ -52,6 +52,10 @@ export interface EmailConfigInputs {
     gmailUser?: string | null;
     gmailAppPassword?: string | null;
     resendApiKey?: string | null;
+    smtpHost?: string | null;
+    smtpPort?: number | string | null;
+    smtpUser?: string | null;
+    smtpPass?: string | null;
   } | null;
   env?: {
     gmailUser?: string | null;
@@ -68,11 +72,24 @@ export interface EmailConfigInputs {
 /**
  * Resolves the active email delivery transport.
  * Owner Panel credentials saved in the database ALWAYS take priority over
- * fallback environment variables so an outdated env secret never blocks
- * newly saved Owner Panel Google App Passwords.
+ * fallback environment variables. Supports Custom Domain SMTP, Resend API, or Gmail SMTP.
  */
 export function resolveEmailDeliveryConfig(input: EmailConfigInputs): EmailConfigResolution | null {
   const defaultFrom = (input.env?.resendFrom || '').trim() || 'VIBE TRIBE <onboarding@resend.dev>';
+
+  const ownerSmtpHost = (input.ownerPanel?.smtpHost || '').trim();
+  const ownerSmtpUser = (input.ownerPanel?.smtpUser || '').trim();
+  const ownerSmtpPass = (input.ownerPanel?.smtpPass || '').trim();
+  if (ownerSmtpHost && ownerSmtpUser && ownerSmtpPass) {
+    return {
+      provider: 'smtp',
+      source: 'owner-dashboard',
+      host: ownerSmtpHost,
+      port: Number(input.ownerPanel?.smtpPort || 465),
+      user: ownerSmtpUser,
+      pass: ownerSmtpPass,
+    };
+  }
 
   const ownerGmail = (input.ownerPanel?.gmailUser || '').trim();
   const ownerPass = (input.ownerPanel?.gmailAppPassword || '').replace(/\s+/g, '');

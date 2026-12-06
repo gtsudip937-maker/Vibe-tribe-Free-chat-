@@ -187,10 +187,7 @@ class MainActivity : AppCompatActivity() {
                 val host = url.host?.lowercase() ?: ""
                 val isAppOrAuthHost =
                     host == configuredHost.lowercase() ||
-                    host == "www.${configuredHost.lowercase()}" ||
-                    host.endsWith("accounts.google.com") ||
-                    host.endsWith("firebaseapp.com") ||
-                    host.endsWith("googleapis.com")
+                    host == "www.${configuredHost.lowercase()}"
 
                 if ((scheme == "http" || scheme == "https") && !isAppOrAuthHost && configuredHost.isNotEmpty()) {
                     try {

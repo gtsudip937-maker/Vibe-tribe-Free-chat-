@@ -17,7 +17,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'VIBE TRIBE — Your World, Your People.',
           short_name: 'VIBE TRIBE',
-          description: 'Social networking with Gmail OTP, real-time chat, WebRTC calls, stories, snap studio, and creator store.',
+          description: 'Standalone social platform with Email OTP, real-time chat, WebRTC calls, stories, snap studio, and creator store.',
           theme_color: '#0B0A1A',
           background_color: '#0B0A1A',
           display: 'standalone',
@@ -79,10 +79,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

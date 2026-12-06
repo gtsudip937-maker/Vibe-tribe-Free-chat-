@@ -551,6 +551,10 @@ db.exec(`
     gmail_user TEXT NOT NULL DEFAULT '',
     gmail_app_password_enc TEXT NOT NULL DEFAULT '',
     resend_api_key_enc TEXT NOT NULL DEFAULT '',
+    smtp_host TEXT NOT NULL DEFAULT '',
+    smtp_port INTEGER NOT NULL DEFAULT 465,
+    smtp_user TEXT NOT NULL DEFAULT '',
+    smtp_pass_enc TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
   );
 
@@ -569,6 +573,19 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
 `);
+
+for (const alterSql of [
+  "ALTER TABLE email_settings ADD COLUMN smtp_host TEXT NOT NULL DEFAULT '';",
+  'ALTER TABLE email_settings ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 465;',
+  "ALTER TABLE email_settings ADD COLUMN smtp_user TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN smtp_pass_enc TEXT NOT NULL DEFAULT '';",
+]) {
+  try {
+    db.exec(alterSql);
+  } catch {
+    // Column already exists
+  }
+}
 
 export interface ServerDeploymentConfig {
   customDomain: string;

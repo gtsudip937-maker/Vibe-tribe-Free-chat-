@@ -49,12 +49,6 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { SupportModal } from './components/SupportModal';
 import { ShareSheetModal } from './components/ShareSheetModal';
 import { VerifiedBlueBadge } from './components/VerifiedBlueBadge';
-import { onAuthStateChanged } from 'firebase/auth';
-import {
-  auth,
-  loadOwnerEmailConfigFromCloudVault,
-  syncSignedInUserToFirestore,
-} from './firebase';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
 
@@ -83,7 +77,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [appLocked, setAppLocked] = useState<boolean>(() => hasAppPinConfigured());
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalTab, setAuthModalTab] = useState<'otp' | 'password' | 'owner'>('otp');
+  const [authModalTab, setAuthModalTab] = useState<'otp' | 'password' | 'owner'>('password');
 
   // Feed & Stories state
   const [onlineCount, setOnlineCount] = useState(0);
@@ -169,7 +163,7 @@ export default function App() {
 
   async function handleQuickFollow(targetId: string) {
     if (!currentUser) {
-      setAuthModalTab('otp');
+      setAuthModalTab('password');
       setAuthModalOpen(true);
       return;
     }
@@ -450,85 +444,6 @@ export default function App() {
     };
   }, [token]);
 
-  useEffect(() => {
-    let active = true;
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      if (!active || !fbUser || !fbUser.emailVerified || !currentUser) return;
-      void syncSignedInUserToFirestore({
-        username: currentUser.username,
-        displayName: currentUser.displayName,
-        customNickname: currentUser.customNickname,
-        avatarUrl: currentUser.avatarUrl,
-        profileTheme: currentUser.profileTheme,
-        language: currentUser.language,
-        driveFolderLinked: false,
-      }).catch((err) => {
-        console.error('Firestore profile sync failed:', err);
-      });
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [
-    currentUser?.id,
-    currentUser?.username,
-    currentUser?.displayName,
-    currentUser?.customNickname,
-    currentUser?.avatarUrl,
-    currentUser?.profileTheme,
-    currentUser?.language,
-  ]);
-
-  // Auto-restore Owner Gmail OTP credentials from private Google Cloud Vault across restarts
-  useEffect(() => {
-    if (currentUser?.role !== 'owner' || !token) return;
-    let cancelled = false;
-    let attempted = false;
-
-    async function tryAutoRestoreVault(fbUser: typeof auth.currentUser) {
-      if (cancelled || attempted || !fbUser || !fbUser.emailVerified) return;
-      if ((fbUser.email || '').trim().toLowerCase() !== 'gtsudip937@gmail.com') return;
-      attempted = true;
-      try {
-        const status = await apiFetch<{
-          emailSettings?: { configured?: boolean; savedInOwnerPanel?: boolean };
-        }>('/api/owner/email-settings');
-        if (status.emailSettings?.configured || status.emailSettings?.savedInOwnerPanel) {
-          setEmailOtpConfigured(true);
-          return;
-        }
-        const vault = await loadOwnerEmailConfigFromCloudVault();
-        if (!vault || cancelled) return;
-        const restored = await apiFetch<{
-          ok?: boolean;
-          emailSettings?: { configured?: boolean };
-        }>('/api/owner/email-settings/restore', {
-          method: 'POST',
-          body: JSON.stringify(vault),
-        });
-        if (!cancelled && restored.emailSettings?.configured) {
-          setEmailOtpConfigured(true);
-          notify('Gmail OTP auto-restored from your Cloud Vault!');
-          window.dispatchEvent(new CustomEvent('vibe:payment-sync'));
-        }
-      } catch {
-        // Silent fallback if Vault is empty or unavailable
-      }
-    }
-
-    if (auth.currentUser) {
-      void tryAutoRestoreVault(auth.currentUser);
-    }
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      void tryAutoRestoreVault(fbUser);
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [currentUser?.id, currentUser?.role, token]);
-
   function handleIntroDone() {
     try {
       sessionStorage.setItem('vibetribe_intro_played', '1');
@@ -789,7 +704,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setAuthModalTab('otp');
+                  setAuthModalTab('password');
                   setAuthModalOpen(true);
                 }}
                 className="h-9 sm:min-h-[40px] px-3 sm:px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white whitespace-nowrap shrink-0"
@@ -902,7 +817,7 @@ export default function App() {
                             setUserSearchOpen(false);
                             setMobileSearchOpen(false);
                             if (!currentUser) {
-                              setAuthModalTab('otp');
+                              setAuthModalTab('password');
                               setAuthModalOpen(true);
                               return;
                             }
@@ -1032,7 +947,7 @@ export default function App() {
           onUnlockClick={() => setActiveView('store')}
           onNotify={notify}
           onRequireAuth={() => {
-            setAuthModalTab('otp');
+            setAuthModalTab('password');
             setAuthModalOpen(true);
           }}
           onBack={() => {
@@ -1063,7 +978,7 @@ export default function App() {
             onNotify={notify}
             highlightedPostId={sharedPostId}
             onRequireAuth={() => {
-              setAuthModalTab('otp');
+              setAuthModalTab('password');
               setAuthModalOpen(true);
             }}
           />
@@ -1077,7 +992,7 @@ export default function App() {
             onRefresh={refreshAll}
             onNotify={notify}
             onRequireAuth={() => {
-              setAuthModalTab('otp');
+              setAuthModalTab('password');
               setAuthModalOpen(true);
             }}
             onSharePost={(post) => setShareSheetPost(post)}
@@ -1100,7 +1015,7 @@ export default function App() {
             }}
             onNotify={notify}
             onRequireAuth={() => {
-              setAuthModalTab('otp');
+              setAuthModalTab('password');
               setAuthModalOpen(true);
             }}
           />
@@ -1112,7 +1027,7 @@ export default function App() {
             currentUser={currentUser}
             onNotify={notify}
             onRequireAuth={() => {
-              setAuthModalTab('otp');
+              setAuthModalTab('password');
               setAuthModalOpen(true);
             }}
             onOpenStore={() => setActiveView('store')}
@@ -1142,7 +1057,7 @@ export default function App() {
               setActiveView('chats');
             }}
             onRequireAuth={() => {
-              setAuthModalTab('otp');
+              setAuthModalTab('password');
               setAuthModalOpen(true);
             }}
           />
@@ -1286,7 +1201,7 @@ export default function App() {
         onNotify={notify}
         onRequireAuth={() => {
           setActiveStoryId(null);
-          setAuthModalTab('otp');
+          setAuthModalTab('password');
           setAuthModalOpen(true);
         }}
       />
@@ -1310,7 +1225,7 @@ export default function App() {
         onNotify={notify}
         onRequireAuth={() => {
           setShareSheetPost(null);
-          setAuthModalTab('otp');
+          setAuthModalTab('password');
           setAuthModalOpen(true);
         }}
         onSharedSuccess={(postId, newCount) => {

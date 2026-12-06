@@ -24,6 +24,7 @@ import {
   getEmailDeliveryStatus,
   resetEmailTransportCache,
   sendRealEmailOtp,
+  verifyCustomSmtpCredentials,
   verifyGmailSmtpCredentials,
   writeEmailSettingsBackup,
   clearEmailSettingsBackup,
@@ -377,7 +378,6 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
     cleanQr &&
     cleanQr !== '/owner-upi-qr.png' &&
     !cleanQr.startsWith('/assets/payments/') &&
-    !cleanQr.startsWith('/assets/aistudio/') &&
     !cleanQr.startsWith('/api/media/file/') &&
     !cleanQr.startsWith('data:image/')
   ) {
@@ -461,81 +461,24 @@ ownerRouter.get('/email-settings', (_req: AuthedRequest, res) => {
   res.json({ emailSettings: getEmailDeliveryStatus() });
 });
 
-ownerRouter.post('/email-settings/restore', (req: AuthedRequest, res) => {
-  const { gmailUser, gmailAppPassword, resendApiKey } = req.body as {
-    gmailUser?: string;
-    gmailAppPassword?: string;
-    resendApiKey?: string;
-  };
-
-  const cleanGmail = gmailUser ? normalizeEmail(gmailUser) : '';
-  if (gmailUser && !cleanGmail) {
-    res.status(400).json({ error: 'Invalid Gmail address in backup.' });
-    return;
-  }
-
-  let cleanPass = '';
-  if (gmailAppPassword && gmailAppPassword.trim()) {
-    const parsedPass = normalizeGoogleAppPassword(gmailAppPassword);
-    if (!parsedPass.valid) {
-      res.status(400).json({ error: parsedPass.error });
-      return;
-    }
-    cleanPass = parsedPass.normalized;
-  }
-
-  const cleanResend = (resendApiKey || '').trim();
-  if (cleanResend && !cleanResend.startsWith('re_')) {
-    res.status(400).json({ error: 'Invalid Resend API key in backup.' });
-    return;
-  }
-
-  if (!cleanPass && !cleanResend) {
-    res.status(400).json({ error: 'No valid email credentials found to restore.' });
-    return;
-  }
-
-  const passEnc = cleanPass ? encryptSecret(cleanPass) : '';
-  const resendEnc = cleanResend ? encryptSecret(cleanResend) : '';
-  const updatedAt = Date.now();
-
-  db.prepare(
-    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, updated_at)
-     VALUES ('default', ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       gmail_user = excluded.gmail_user,
-       gmail_app_password_enc = excluded.gmail_app_password_enc,
-       resend_api_key_enc = excluded.resend_api_key_enc,
-       updated_at = excluded.updated_at`
-  ).run(cleanGmail || '', passEnc, resendEnc, updatedAt);
-
-  writeEmailSettingsBackup({
-    gmailUser: cleanGmail || '',
-    gmailAppPasswordEnc: passEnc,
-    resendApiKeyEnc: resendEnc,
-    updatedAt,
-  });
-
-  resetEmailTransportCache();
-  logAdminAction(
-    req.user!.id,
-    'restore_email_settings',
-    'email_settings',
-    'default',
-    `Auto-restored Gmail OTP sender (${cleanGmail || 'Resend'}) from Cloud Vault`
-  );
-  res.json({
-    ok: true,
-    restored: true,
-    emailSettings: getEmailDeliveryStatus(),
-  });
-});
-
 ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
-  const { gmailUser, gmailAppPassword, resendApiKey, clearCredentials } = req.body as {
+  const {
+    gmailUser,
+    gmailAppPassword,
+    resendApiKey,
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPass,
+    clearCredentials,
+  } = req.body as {
     gmailUser?: string;
     gmailAppPassword?: string;
     resendApiKey?: string;
+    smtpHost?: string;
+    smtpPort?: number | string;
+    smtpUser?: string;
+    smtpPass?: string;
     clearCredentials?: boolean;
   };
 
@@ -543,21 +486,48 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
     db.prepare("DELETE FROM email_settings WHERE id = 'default'").run();
     clearEmailSettingsBackup();
     resetEmailTransportCache();
-    logAdminAction(req.user!.id, 'clear_email_settings', 'email_settings', 'default', 'Cleared Owner Gmail OTP settings');
+    logAdminAction(req.user!.id, 'clear_email_settings', 'email_settings', 'default', 'Cleared Owner Email OTP settings');
     res.json({ emailSettings: getEmailDeliveryStatus() });
     return;
   }
 
   const existing = db
-    .prepare("SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc FROM email_settings WHERE id = 'default'")
+    .prepare(
+      "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc FROM email_settings WHERE id = 'default'"
+    )
     .get() as
-    | { gmail_user: string; gmail_app_password_enc: string; resend_api_key_enc: string }
+    | {
+        gmail_user: string;
+        gmail_app_password_enc: string;
+        resend_api_key_enc: string;
+        smtp_host?: string;
+        smtp_port?: number;
+        smtp_user?: string;
+        smtp_pass_enc?: string;
+      }
     | undefined;
+
+  const cleanSmtpHost = (smtpHost ?? existing?.smtp_host ?? '').trim();
+  const cleanSmtpPort = Number(smtpPort ?? existing?.smtp_port ?? 465) || 465;
+  const cleanSmtpUser = (smtpUser ?? existing?.smtp_user ?? '').trim();
+  const rawSmtpPass = (smtpPass || '').trim();
+  const existingSmtpPass = existing?.smtp_pass_enc ? decryptSecret(existing.smtp_pass_enc) : '';
+  const effectiveSmtpPass = rawSmtpPass || existingSmtpPass;
+
+  if (cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass) {
+    try {
+      await verifyCustomSmtpCredentials(cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, effectiveSmtpPass);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to connect to Custom SMTP server.';
+      res.status(400).json({ error: `SMTP check failed: ${msg}` });
+      return;
+    }
+  }
 
   const rawGmail = (gmailUser || '').trim();
   const normalizedGmail = rawGmail ? normalizeEmail(rawGmail) : existing?.gmail_user || '';
   if (rawGmail && !normalizedGmail) {
-    res.status(400).json({ error: 'Enter a valid Gmail address (e.g. gtsudip937@gmail.com).' });
+    res.status(400).json({ error: 'Enter a valid email address.' });
     return;
   }
   const cleanGmail = normalizedGmail || '';
@@ -584,28 +554,28 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
 
   const effectiveGmailPass = cleanPass || existingDecryptedPass;
   const effectiveResend = cleanResend || existingDecryptedResend;
+  const hasCustomSmtp = Boolean(cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass);
 
-  if (!effectiveGmailPass && !effectiveResend) {
+  if (!hasCustomSmtp && !effectiveGmailPass && !effectiveResend) {
     res.status(400).json({
-      error: 'Enter your 16-character Google App Password (or a Resend API key) to enable Gmail OTP.',
+      error: 'Enter Custom Domain SMTP credentials, a Resend API key, or an optional Email App Password.',
     });
     return;
   }
 
-  if (effectiveGmailPass && !cleanGmail) {
-    res.status(400).json({ error: 'Enter the Gmail address matching this 16-character Google App Password.' });
+  if (effectiveGmailPass && !cleanGmail && !hasCustomSmtp) {
+    res.status(400).json({ error: 'Enter the email address matching this App Password.' });
     return;
   }
 
-  // Live-verify Gmail SMTP when a new App Password or changed Gmail address is saved
-  const needsLiveVerify =
+  const needsLiveGmailVerify =
     Boolean(cleanPass) || (Boolean(effectiveGmailPass && cleanGmail) && cleanGmail !== (existing?.gmail_user || ''));
 
-  if (needsLiveVerify && effectiveGmailPass && cleanGmail) {
+  if (needsLiveGmailVerify && effectiveGmailPass && cleanGmail) {
     try {
       await verifyGmailSmtpCredentials(cleanGmail, effectiveGmailPass);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to verify Gmail App Password.';
+      const msg = err instanceof Error ? err.message : 'Unable to verify Email App Password.';
       res.status(400).json({ error: msg });
       return;
     }
@@ -613,22 +583,31 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
 
   const passEnc = effectiveGmailPass ? encryptSecret(effectiveGmailPass) : '';
   const resendEnc = effectiveResend ? encryptSecret(effectiveResend) : '';
+  const smtpPassEnc = effectiveSmtpPass ? encryptSecret(effectiveSmtpPass) : '';
   const updatedAt = Date.now();
 
   db.prepare(
-    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, updated_at)
-     VALUES ('default', ?, ?, ?, ?)
+    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
+     VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        gmail_user = excluded.gmail_user,
        gmail_app_password_enc = excluded.gmail_app_password_enc,
        resend_api_key_enc = excluded.resend_api_key_enc,
+       smtp_host = excluded.smtp_host,
+       smtp_port = excluded.smtp_port,
+       smtp_user = excluded.smtp_user,
+       smtp_pass_enc = excluded.smtp_pass_enc,
        updated_at = excluded.updated_at`
-  ).run(cleanGmail, passEnc, resendEnc, updatedAt);
+  ).run(cleanGmail, passEnc, resendEnc, cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, smtpPassEnc, updatedAt);
 
   writeEmailSettingsBackup({
     gmailUser: cleanGmail,
     gmailAppPasswordEnc: passEnc,
     resendApiKeyEnc: resendEnc,
+    smtpHost: cleanSmtpHost,
+    smtpPort: cleanSmtpPort,
+    smtpUser: cleanSmtpUser,
+    smtpPassEnc,
     updatedAt,
   });
 
@@ -638,11 +617,11 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
     'update_email_settings',
     'email_settings',
     'default',
-    `Verified & saved Gmail OTP sender (${cleanGmail || 'Resend'})`
+    `Verified & saved Email OTP sender (${hasCustomSmtp ? cleanSmtpHost : cleanGmail || 'Resend'})`
   );
   res.json({
     ok: true,
-    smtpVerified: Boolean(effectiveGmailPass && cleanGmail),
+    smtpVerified: hasCustomSmtp || Boolean(effectiveGmailPass && cleanGmail),
     emailSettings: getEmailDeliveryStatus(),
   });
 });
@@ -651,7 +630,7 @@ ownerRouter.post('/email-settings/test', async (req: AuthedRequest, res) => {
   const { testEmail } = req.body as { testEmail?: string };
   const target = normalizeEmail(testEmail || req.user?.email || 'gtsudip937@gmail.com');
   if (!target) {
-    res.status(400).json({ error: 'Enter a valid Gmail address to send a test OTP.' });
+    res.status(400).json({ error: 'Enter a valid email address to send a test OTP.' });
     return;
   }
 
@@ -665,7 +644,7 @@ ownerRouter.post('/email-settings/test', async (req: AuthedRequest, res) => {
     res.status(502).json({
       error:
         msg === 'EMAIL_OTP_NOT_CONFIGURED'
-          ? 'Save your Gmail Address and 16-character Google App Password first before testing.'
+          ? 'Save Custom Domain SMTP, Resend API Key, or an optional App Password first before testing.'
           : msg,
     });
   }

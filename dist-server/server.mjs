@@ -537,6 +537,10 @@ db.exec(`
     gmail_user TEXT NOT NULL DEFAULT '',
     gmail_app_password_enc TEXT NOT NULL DEFAULT '',
     resend_api_key_enc TEXT NOT NULL DEFAULT '',
+    smtp_host TEXT NOT NULL DEFAULT '',
+    smtp_port INTEGER NOT NULL DEFAULT 465,
+    smtp_user TEXT NOT NULL DEFAULT '',
+    smtp_pass_enc TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
   );
 
@@ -555,6 +559,17 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
 `);
+for (const alterSql of [
+  "ALTER TABLE email_settings ADD COLUMN smtp_host TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 465;",
+  "ALTER TABLE email_settings ADD COLUMN smtp_user TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN smtp_pass_enc TEXT NOT NULL DEFAULT '';"
+]) {
+  try {
+    db.exec(alterSql);
+  } catch {
+  }
+}
 function getServerDeploymentConfig() {
   const row = db.prepare("SELECT * FROM server_settings WHERE id = 'default'").get();
   const envUrl = process.env.PUBLIC_URL && process.env.PUBLIC_URL !== "MY_APP_URL" ? process.env.PUBLIC_URL : process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL" ? process.env.APP_URL : "";
@@ -1779,7 +1794,7 @@ function normalizeGoogleAppPassword(raw) {
     return {
       valid: false,
       normalized,
-      error: "Google App Password must be 16 characters (Google Account > Security > 2-Step Verification > App passwords)."
+      error: "Google App Password must be 16 characters (Account > Security > 2-Step Verification > App passwords)."
     };
   }
   return { valid: true, normalized };
@@ -1792,6 +1807,19 @@ function maskGoogleAppPassword(appPassword) {
 }
 function resolveEmailDeliveryConfig(input) {
   const defaultFrom = (input.env?.resendFrom || "").trim() || "VIBE TRIBE <onboarding@resend.dev>";
+  const ownerSmtpHost = (input.ownerPanel?.smtpHost || "").trim();
+  const ownerSmtpUser = (input.ownerPanel?.smtpUser || "").trim();
+  const ownerSmtpPass = (input.ownerPanel?.smtpPass || "").trim();
+  if (ownerSmtpHost && ownerSmtpUser && ownerSmtpPass) {
+    return {
+      provider: "smtp",
+      source: "owner-dashboard",
+      host: ownerSmtpHost,
+      port: Number(input.ownerPanel?.smtpPort || 465),
+      user: ownerSmtpUser,
+      pass: ownerSmtpPass
+    };
+  }
   const ownerGmail = (input.ownerPanel?.gmailUser || "").trim();
   const ownerPass = (input.ownerPanel?.gmailAppPassword || "").replace(/\s+/g, "");
   if (ownerGmail && ownerPass) {
@@ -1847,17 +1875,6 @@ function resolveEmailDeliveryConfig(input) {
 }
 
 // server/routes/auth.ts
-function getFirebaseWebApiKey() {
-  const fromEnv = process.env.FIREBASE_WEB_API_KEY?.trim();
-  if (fromEnv) return fromEnv;
-  try {
-    const raw = fs3.readFileSync(path4.resolve(process.cwd(), "firebase-applet-config.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    return (parsed.apiKey || "").trim();
-  } catch {
-    return "";
-  }
-}
 var authRouter = Router();
 function findAvailableUsername(rawBase) {
   const candidates = generateUsernameCandidates(rawBase);
@@ -1893,7 +1910,7 @@ function clearEmailSettingsBackup() {
 }
 function readEmailSettingsRow() {
   let dbRow = db.prepare(
-    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, updated_at FROM email_settings WHERE id = 'default'"
+    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at FROM email_settings WHERE id = 'default'"
   ).get();
   if (!dbRow) {
     try {
@@ -1901,19 +1918,34 @@ function readEmailSettingsRow() {
         const raw = JSON.parse(fs3.readFileSync(EMAIL_SETTINGS_BACKUP_PATH, "utf8"));
         const passDecrypted = raw.gmailAppPasswordEnc ? decryptSecret(raw.gmailAppPasswordEnc) : "";
         const resendDecrypted = raw.resendApiKeyEnc ? decryptSecret(raw.resendApiKeyEnc) : "";
-        if (passDecrypted || resendDecrypted) {
+        const smtpPassDecrypted = raw.smtpPassEnc ? decryptSecret(raw.smtpPassEnc) : "";
+        if (passDecrypted || resendDecrypted || raw.smtpHost && raw.smtpUser && smtpPassDecrypted) {
           const ts = raw.updatedAt || Date.now();
           const reEncPass = passDecrypted ? encryptSecret(passDecrypted) : "";
           const reEncResend = resendDecrypted ? encryptSecret(resendDecrypted) : "";
+          const reEncSmtpPass = smtpPassDecrypted ? encryptSecret(smtpPassDecrypted) : "";
           db.prepare(
-            `INSERT OR REPLACE INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, updated_at)
-             VALUES ('default', ?, ?, ?, ?)`
-          ).run(raw.gmailUser || "", reEncPass, reEncResend, ts);
+            `INSERT OR REPLACE INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
+             VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            raw.gmailUser || "",
+            reEncPass,
+            reEncResend,
+            raw.smtpHost || "",
+            Number(raw.smtpPort || 465),
+            raw.smtpUser || "",
+            reEncSmtpPass,
+            ts
+          );
           db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
           dbRow = {
             gmail_user: raw.gmailUser || "",
             gmail_app_password_enc: reEncPass,
             resend_api_key_enc: reEncResend,
+            smtp_host: raw.smtpHost || "",
+            smtp_port: Number(raw.smtpPort || 465),
+            smtp_user: raw.smtpUser || "",
+            smtp_pass_enc: reEncSmtpPass,
             updated_at: ts
           };
         }
@@ -1927,11 +1959,16 @@ function getResolvedEmailConfig() {
   const dbRow = readEmailSettingsRow();
   const dbGmailPass = dbRow?.gmail_app_password_enc ? decryptSecret(dbRow.gmail_app_password_enc).replace(/\s+/g, "") : "";
   const dbResendKey = dbRow?.resend_api_key_enc ? decryptSecret(dbRow.resend_api_key_enc).trim() : "";
+  const dbSmtpPass = dbRow?.smtp_pass_enc ? decryptSecret(dbRow.smtp_pass_enc).trim() : "";
   return resolveEmailDeliveryConfig({
     ownerPanel: dbRow ? {
       gmailUser: dbRow.gmail_user,
       gmailAppPassword: dbGmailPass,
-      resendApiKey: dbResendKey
+      resendApiKey: dbResendKey,
+      smtpHost: dbRow.smtp_host,
+      smtpPort: dbRow.smtp_port,
+      smtpUser: dbRow.smtp_user,
+      smtpPass: dbSmtpPass
     } : null,
     env: {
       gmailUser: process.env.GMAIL_USER,
@@ -2004,13 +2041,37 @@ async function verifyGmailSmtpCredentials(gmailUser, gmailAppPassword) {
     }
   }
 }
+async function verifyCustomSmtpCredentials(host, port, user, pass) {
+  const t = nodemailer.createTransport({
+    host: host.trim(),
+    port: Number(port || 465),
+    secure: Number(port || 465) === 465,
+    auth: {
+      user: user.trim(),
+      pass
+    },
+    connectionTimeout: 1e4,
+    greetingTimeout: 1e4,
+    socketTimeout: 15e3
+  });
+  try {
+    await t.verify();
+  } finally {
+    try {
+      t.close();
+    } catch {
+    }
+  }
+}
 function getEmailDeliveryStatus() {
   const dbRow = readEmailSettingsRow();
   const dbGmailPass = dbRow?.gmail_app_password_enc ? decryptSecret(dbRow.gmail_app_password_enc).replace(/\s+/g, "") : "";
   const dbResendKey = dbRow?.resend_api_key_enc ? decryptSecret(dbRow.resend_api_key_enc).trim() : "";
+  const dbSmtpPass = dbRow?.smtp_pass_enc ? decryptSecret(dbRow.smtp_pass_enc).trim() : "";
   const cfg = getResolvedEmailConfig();
+  const savedSmtpInOwnerPanel = Boolean((dbRow?.smtp_host || "").trim() && (dbRow?.smtp_user || "").trim() && dbSmtpPass);
   const savedAppPasswordInOwnerPanel = Boolean((dbRow?.gmail_user || "").trim() && dbGmailPass);
-  const savedInOwnerPanel = Boolean(savedAppPasswordInOwnerPanel || dbResendKey);
+  const savedInOwnerPanel = Boolean(savedSmtpInOwnerPanel || savedAppPasswordInOwnerPanel || dbResendKey);
   const activePass = dbGmailPass || (cfg?.provider === "gmail-smtp" ? cfg.gmailAppPassword : "");
   const maskedAppPassword = maskGoogleAppPassword(dbGmailPass || activePass);
   return {
@@ -2019,6 +2080,11 @@ function getEmailDeliveryStatus() {
     source: cfg?.source || null,
     savedInOwnerPanel,
     savedAppPasswordInOwnerPanel,
+    savedSmtpInOwnerPanel,
+    smtpHost: dbRow?.smtp_host || process.env.SMTP_HOST || "",
+    smtpPort: Number(dbRow?.smtp_port || process.env.SMTP_PORT || 465),
+    smtpUser: dbRow?.smtp_user || process.env.SMTP_USER || "",
+    hasSmtpPass: Boolean(dbSmtpPass || process.env.SMTP_PASS?.trim()),
     gmailUser: (cfg?.provider === "gmail-smtp" ? cfg.gmailUser : "") || dbRow?.gmail_user || process.env.OWNER_EMAIL || "gtsudip937@gmail.com",
     hasGmailAppPassword: Boolean(activePass),
     maskedAppPassword,
@@ -2187,8 +2253,9 @@ authRouter.get("/providers", (_req, res) => {
     emailOtpConfigured: status.configured,
     emailProvider: status.provider,
     razorpayConfigured,
-    hasGoogleSignIn: true,
-    hasAutoFirebaseEmailVerify: Boolean(getFirebaseWebApiKey())
+    directAccountSignupAvailable: true,
+    hasGoogleSignIn: false,
+    hasAutoFirebaseEmailVerify: false
   });
 });
 authRouter.get("/check-username", (req, res) => {
@@ -2366,65 +2433,8 @@ authRouter.post("/verify-email-otp", (req, res) => {
     return;
   }
   const token = createSession(user.id);
-  recordSecurityEvent(user.id, "email_otp_login", req.ip, `Verified Gmail OTP login for ${cleanEmail}`);
+  recordSecurityEvent(user.id, "email_otp_login", req.ip, `Verified Email OTP login for ${cleanEmail}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
-});
-authRouter.post("/google-verify", async (req, res) => {
-  const { accessToken } = req.body;
-  if (!accessToken || typeof accessToken !== "string" || accessToken.length < 16) {
-    res.status(400).json({ error: "Valid Google OAuth access token is required." });
-    return;
-  }
-  const ip = req.ip || "unknown";
-  if (!checkRateLimit(`google_auth_ip:${ip}`, 20, 15 * 60 * 1e3)) {
-    res.status(429).json({ error: "Too many Google sign-in attempts. Please wait a few minutes." });
-    return;
-  }
-  try {
-    const infoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-      headers: { Authorization: `Bearer ${accessToken}` }
-    });
-    if (!infoRes.ok) {
-      res.status(401).json({ error: "Google token verification failed. Please sign in with Google again." });
-      return;
-    }
-    const profile = await infoRes.json();
-    const cleanEmail = normalizeEmail(profile.email || "");
-    if (!cleanEmail || !profile.email_verified) {
-      res.status(401).json({ error: "Verified Gmail address not found on Google account." });
-      return;
-    }
-    let user = db.prepare("SELECT * FROM users WHERE lower(email) = ?").get(cleanEmail);
-    const now = Date.now();
-    if (!user) {
-      const id = `user_${crypto4.randomUUID()}`;
-      const localPart = cleanEmail.split("@")[0].replace(/[^a-z0-9._]/g, "").slice(0, 18) || "viber";
-      const candidateHandle = findAvailableUsername(localPart);
-      const cleanName = (profile.name || "").trim().slice(0, 48) || localPart;
-      const avatarUrl = typeof profile.picture === "string" && profile.picture.startsWith("https://") ? profile.picture : "";
-      db.prepare(
-        `INSERT INTO users (id, username, display_name, email, avatar_url, role, bio, interests_json, last_active_at, created_at)
-         VALUES (?, ?, ?, ?, ?, 'user', '', '[]', ?, ?)`
-      ).run(id, candidateHandle, cleanName, cleanEmail, avatarUrl, now, now);
-      user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
-    } else if (!user.avatar_url && typeof profile.picture === "string" && profile.picture.startsWith("https://")) {
-      db.prepare("UPDATE users SET avatar_url = ?, last_active_at = ? WHERE id = ?").run(profile.picture, now, user.id);
-      user = db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
-    }
-    if (user.status === "banned") {
-      res.status(403).json({ error: "This account has been permanently banned." });
-      return;
-    }
-    if (user.status === "temp_blocked" && user.suspended_until && user.suspended_until > now) {
-      res.status(403).json({ error: "Account temporarily blocked." });
-      return;
-    }
-    const token = createSession(user.id);
-    recordSecurityEvent(user.id, "google_oauth_login", ip, `Automatic Google sign-in for ${cleanEmail}`);
-    res.json({ token, user: sanitizeUserPublic(user, true) });
-  } catch {
-    res.status(502).json({ error: "Unable to verify Google session right now." });
-  }
 });
 authRouter.post("/check-availability", (req, res) => {
   const { username, email, phoneNumber, countryCode } = req.body;
@@ -2451,7 +2461,7 @@ authRouter.post("/check-availability", (req, res) => {
   const existingEmail = db.prepare("SELECT id FROM users WHERE lower(email) = ?").get(cleanEmail);
   if (existingEmail) {
     res.status(409).json({
-      error: "This Gmail address is already registered. Switch to Sign In or use Continue with Google.",
+      error: "This email address is already registered. Please Sign In instead.",
       field: "email"
     });
     return;
@@ -2472,109 +2482,6 @@ authRouter.post("/check-availability", (req, res) => {
     }
   }
   res.json({ ok: true, username: parsedUser.username, email: cleanEmail });
-});
-authRouter.post("/firebase-verify", async (req, res) => {
-  const { idToken, username, displayName, phoneNumber, countryCode } = req.body;
-  if (!idToken || typeof idToken !== "string" || idToken.length < 32) {
-    res.status(400).json({ error: "Valid verification session token is required." });
-    return;
-  }
-  const apiKey = getFirebaseWebApiKey();
-  if (!apiKey) {
-    res.status(503).json({ error: "Automatic Firebase verification is not configured." });
-    return;
-  }
-  const ip = req.ip || "unknown";
-  if (!checkRateLimit(`fb_auth_ip:${ip}`, 25, 15 * 60 * 1e3)) {
-    res.status(429).json({ error: "Too many verification attempts. Please wait a few minutes." });
-    return;
-  }
-  try {
-    const lookupRes = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken })
-      }
-    );
-    if (!lookupRes.ok) {
-      res.status(401).json({ error: "Verification session expired. Please try again." });
-      return;
-    }
-    const payload = await lookupRes.json();
-    const profile = payload.users?.[0];
-    const cleanEmail = normalizeEmail(profile?.email || "");
-    if (!cleanEmail) {
-      res.status(401).json({ error: "Verified Gmail address not found on this session." });
-      return;
-    }
-    if (!profile?.emailVerified) {
-      res.status(403).json({
-        code: "EMAIL_NOT_VERIFIED",
-        error: 'Open the verification link we sent to your Gmail inbox first, then tap "I Verified My Gmail \u2014 Continue".'
-      });
-      return;
-    }
-    let user = db.prepare("SELECT * FROM users WHERE lower(email) = ?").get(cleanEmail);
-    const now = Date.now();
-    if (!user) {
-      let safeHandle;
-      if (username && username.trim()) {
-        const parsedUser = validateUsernameFormat(username);
-        if (!parsedUser.valid) {
-          res.status(400).json({ error: parsedUser.reason || "Invalid username format.", field: "username" });
-          return;
-        }
-        const handleTaken = db.prepare("SELECT 1 FROM users WHERE lower(username) = ?").get(parsedUser.username);
-        if (handleTaken) {
-          safeHandle = findAvailableUsername(parsedUser.username);
-        } else {
-          safeHandle = parsedUser.username;
-        }
-      } else {
-        const localPart = cleanEmail.split("@")[0].replace(/[^a-z0-9._]/g, "").slice(0, 18) || "viber";
-        safeHandle = findAvailableUsername(localPart);
-      }
-      let phoneE164 = null;
-      if (phoneNumber && phoneNumber.trim()) {
-        const normalizedPhone = normalizeE164(countryCode || "+91", phoneNumber);
-        if (normalizedPhone) {
-          const phoneTaken = db.prepare("SELECT 1 FROM users WHERE phone_e164 = ?").get(normalizedPhone);
-          if (!phoneTaken) phoneE164 = normalizedPhone;
-        }
-      }
-      const id = `user_${crypto4.randomUUID()}`;
-      const cleanName = (displayName || profile.displayName || "").trim().slice(0, 48) || safeHandle;
-      const avatarUrl = typeof profile.photoUrl === "string" && profile.photoUrl.startsWith("https://") ? profile.photoUrl : "";
-      db.prepare(
-        `INSERT INTO users (id, username, display_name, phone_e164, email, avatar_url, role, bio, interests_json, last_active_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'user', '', '[]', ?, ?)`
-      ).run(id, safeHandle, cleanName, phoneE164, cleanEmail, avatarUrl, now, now);
-      user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
-    } else if (!user.avatar_url && typeof profile.photoUrl === "string" && profile.photoUrl.startsWith("https://")) {
-      db.prepare("UPDATE users SET avatar_url = ?, last_active_at = ? WHERE id = ?").run(profile.photoUrl, now, user.id);
-      user = db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
-    }
-    if (user.status === "banned") {
-      res.status(403).json({ error: "This account has been permanently banned." });
-      return;
-    }
-    if (user.status === "temp_blocked" && user.suspended_until && user.suspended_until > now) {
-      res.status(403).json({ error: "Account temporarily blocked." });
-      return;
-    }
-    const token = createSession(user.id);
-    recordSecurityEvent(
-      user.id,
-      "firebase_email_login",
-      ip,
-      `Automatic verified Gmail session for ${cleanEmail}`
-    );
-    res.json({ token, user: sanitizeUserPublic(user, true) });
-  } catch {
-    res.status(502).json({ error: "Unable to complete automatic Gmail verification right now." });
-  }
 });
 authRouter.post("/reset-password-email-otp", (req, res) => {
   const { email, otp, newPassword } = req.body;
@@ -2694,42 +2601,45 @@ authRouter.post("/register", (req, res) => {
       return;
     }
   }
-  const cleanOtp = (emailOtp || "").replace(/\D/g, "");
-  if (cleanOtp.length !== 6) {
-    res.status(400).json({
-      code: "EMAIL_OTP_REQUIRED",
-      error: "Enter the 6-digit OTP sent to your Gmail address to complete Sign Up.",
-      field: "otp"
-    });
-    return;
-  }
-  const otpRow = db.prepare(
-    "SELECT * FROM email_otp_codes WHERE email = ? AND purpose IN ('signup', 'login') ORDER BY created_at DESC LIMIT 1"
-  ).get(cleanEmail);
-  if (!otpRow) {
-    res.status(400).json({
-      error: 'No active Gmail verification OTP found. Tap "Send Verification OTP" first.',
-      field: "otp"
-    });
-    return;
-  }
-  if (isOtpExpired(otpRow.expires_at, Date.now())) {
+  const activeEmailCfg = getResolvedEmailConfig();
+  if (activeEmailCfg) {
+    const cleanOtp = (emailOtp || "").replace(/\D/g, "");
+    if (cleanOtp.length !== 6) {
+      res.status(400).json({
+        code: "EMAIL_OTP_REQUIRED",
+        error: "Enter the 6-digit OTP sent to your email address to complete Sign Up.",
+        field: "otp"
+      });
+      return;
+    }
+    const otpRow = db.prepare(
+      "SELECT * FROM email_otp_codes WHERE email = ? AND purpose IN ('signup', 'login') ORDER BY created_at DESC LIMIT 1"
+    ).get(cleanEmail);
+    if (!otpRow) {
+      res.status(400).json({
+        error: 'No active email verification OTP found. Tap "Send Verification OTP" first.',
+        field: "otp"
+      });
+      return;
+    }
+    if (isOtpExpired(otpRow.expires_at, Date.now())) {
+      db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(otpRow.id);
+      res.status(400).json({ error: "This email OTP has expired. Request a new 6-digit code.", field: "otp" });
+      return;
+    }
+    if (otpRow.attempts >= 5) {
+      db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(otpRow.id);
+      res.status(429).json({ error: "Too many invalid OTP attempts. Request a fresh OTP.", field: "otp" });
+      return;
+    }
+    if (!verifyPassword(cleanOtp, otpRow.code_hash)) {
+      db.prepare("UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?").run(otpRow.id);
+      recordSecurityEvent(null, "signup_email_otp_failed", ip, `Failed signup Email OTP for ${cleanEmail}`);
+      res.status(401).json({ error: "Invalid 6-digit email verification OTP.", field: "otp" });
+      return;
+    }
     db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(otpRow.id);
-    res.status(400).json({ error: "This Gmail OTP has expired. Request a new 6-digit code.", field: "otp" });
-    return;
   }
-  if (otpRow.attempts >= 5) {
-    db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(otpRow.id);
-    res.status(429).json({ error: "Too many invalid OTP attempts. Request a fresh Gmail OTP.", field: "otp" });
-    return;
-  }
-  if (!verifyPassword(cleanOtp, otpRow.code_hash)) {
-    db.prepare("UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?").run(otpRow.id);
-    recordSecurityEvent(null, "signup_email_otp_failed", ip, `Failed signup Gmail OTP for ${cleanEmail}`);
-    res.status(401).json({ error: "Invalid 6-digit Gmail verification OTP.", field: "otp" });
-    return;
-  }
-  db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(otpRow.id);
   const id = `user_${crypto4.randomUUID()}`;
   const now = Date.now();
   const passHash = hashPassword(rawPassword);
@@ -4190,7 +4100,60 @@ import multer from "multer";
 import fs4 from "node:fs";
 import path5 from "node:path";
 import crypto7 from "node:crypto";
-import { GoogleGenAI, Type } from "@google/genai";
+
+// src/lib/colorGrade.ts
+var MOOD_PRESETS = [
+  {
+    keywords: ["night", "neon", "cyber", "club", "midnight", "party", "dark"],
+    preset: { presetName: "Midnight Neon", brightness: 96, contrast: 124, saturation: 132, intensity: 88 }
+  },
+  {
+    keywords: ["golden", "sunset", "sun", "warm", "beach", "cafe", "coffee", "summer"],
+    preset: { presetName: "Golden Hour Warmth", brightness: 108, contrast: 110, saturation: 122, intensity: 82 }
+  },
+  {
+    keywords: ["vintage", "retro", "film", "analog", "classic", "35mm", "old"],
+    preset: { presetName: "35mm Vintage Film", brightness: 101, contrast: 114, saturation: 84, intensity: 78 }
+  },
+  {
+    keywords: ["pastel", "korean", "soft", "morning", "bloom", "cute", "flower"],
+    preset: { presetName: "Soft Pastel Bloom", brightness: 112, contrast: 95, saturation: 108, intensity: 74 }
+  },
+  {
+    keywords: ["bw", "mono", "noir", "black", "monochrome", "portrait", "studio"],
+    preset: { presetName: "Editorial Noir", brightness: 102, contrast: 128, saturation: 62, intensity: 92 }
+  },
+  {
+    keywords: ["cinema", "movie", "dramatic", "skyline", "city", "rain", "travel"],
+    preset: { presetName: "Twilight Editorial", brightness: 98, contrast: 118, saturation: 112, intensity: 84 }
+  }
+];
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+function generateSmartColorGrade(rawMood) {
+  const mood = (rawMood || "").trim().slice(0, 80);
+  const lower = mood.toLowerCase();
+  for (const entry of MOOD_PRESETS) {
+    if (entry.keywords.some((k) => lower.includes(k))) {
+      return { ...entry.preset };
+    }
+  }
+  let hash = 0;
+  for (let i = 0; i < lower.length; i += 1) {
+    hash = hash * 31 + lower.charCodeAt(i) >>> 0;
+  }
+  const label = mood ? `${mood.slice(0, 24)} Grade` : "Twilight Editorial";
+  return {
+    presetName: label,
+    brightness: clamp(92 + hash % 24, 75, 125),
+    contrast: clamp(102 + (hash >> 4) % 26, 80, 135),
+    saturation: clamp(90 + (hash >> 8) % 44, 60, 150),
+    intensity: clamp(72 + (hash >> 12) % 24, 60, 100)
+  };
+}
+
+// server/routes/media.ts
 var mediaRouter = Router4();
 var ALLOWED_MIME_PREFIXES = ["image/", "video/", "audio/"];
 var ALLOWED_EXTRA_MIMES = /* @__PURE__ */ new Set([
@@ -4424,47 +4387,14 @@ mediaRouter.delete("/:id", requireAuth, (req, res) => {
   db.prepare("DELETE FROM media_library WHERE id = ?").run(mediaId);
   res.json({ ok: true });
 });
-mediaRouter.post("/ai-effect", requireAuth, async (req, res) => {
+mediaRouter.post("/ai-effect", requireAuth, (req, res) => {
   if (!req.user.is_premium && req.user.role !== "owner") {
-    res.status(403).json({ error: "AI Photo Effects require VIBE TRIBE Premium Membership." });
-    return;
-  }
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
-    res.status(503).json({ error: "GEMINI_API_KEY is not configured in server secrets." });
+    res.status(403).json({ error: "Smart Studio Effects require VIBE TRIBE Premium Membership." });
     return;
   }
   const { mood } = req.body;
-  try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { "User-Agent": "vibe-tribe-standalone/1.0" } }
-    });
-    const response = await ai.models.generateContent({
-      model: "gemini-4-hydrogen",
-      contents: `Create a balanced photo color-grading preset for mood "${(mood || "Twilight Editorial").slice(0, 80)}". Return values within realistic photography ranges.`,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            presetName: { type: Type.STRING },
-            brightness: { type: Type.NUMBER, description: "75 to 125" },
-            contrast: { type: Type.NUMBER, description: "80 to 135" },
-            saturation: { type: Type.NUMBER, description: "60 to 150" },
-            intensity: { type: Type.NUMBER, description: "60 to 100" }
-          },
-          required: ["presetName", "brightness", "contrast", "saturation", "intensity"]
-        }
-      }
-    });
-    const parsed = JSON.parse(response.text || "{}");
-    res.json({ preset: parsed });
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : "AI photo grading failed."
-    });
-  }
+  const preset = generateSmartColorGrade(mood);
+  res.json({ preset });
 });
 
 // server/routes/chat.ts
@@ -5836,7 +5766,7 @@ ownerRouter.put("/payment-settings", (req, res) => {
     return;
   }
   const cleanQr = (qrImageUrl || "").trim();
-  if (cleanQr && cleanQr !== "/owner-upi-qr.png" && !cleanQr.startsWith("/assets/payments/") && !cleanQr.startsWith("/assets/aistudio/") && !cleanQr.startsWith("/api/media/file/") && !cleanQr.startsWith("data:image/")) {
+  if (cleanQr && cleanQr !== "/owner-upi-qr.png" && !cleanQr.startsWith("/assets/payments/") && !cleanQr.startsWith("/api/media/file/") && !cleanQr.startsWith("data:image/")) {
     res.status(400).json({ error: "QR image must be uploaded through the app or a valid local asset." });
     return;
   }
@@ -5896,78 +5826,47 @@ ownerRouter.put("/support-settings", (req, res) => {
 ownerRouter.get("/email-settings", (_req, res) => {
   res.json({ emailSettings: getEmailDeliveryStatus() });
 });
-ownerRouter.post("/email-settings/restore", (req, res) => {
-  const { gmailUser, gmailAppPassword, resendApiKey } = req.body;
-  const cleanGmail = gmailUser ? normalizeEmail(gmailUser) : "";
-  if (gmailUser && !cleanGmail) {
-    res.status(400).json({ error: "Invalid Gmail address in backup." });
-    return;
-  }
-  let cleanPass = "";
-  if (gmailAppPassword && gmailAppPassword.trim()) {
-    const parsedPass = normalizeGoogleAppPassword(gmailAppPassword);
-    if (!parsedPass.valid) {
-      res.status(400).json({ error: parsedPass.error });
-      return;
-    }
-    cleanPass = parsedPass.normalized;
-  }
-  const cleanResend = (resendApiKey || "").trim();
-  if (cleanResend && !cleanResend.startsWith("re_")) {
-    res.status(400).json({ error: "Invalid Resend API key in backup." });
-    return;
-  }
-  if (!cleanPass && !cleanResend) {
-    res.status(400).json({ error: "No valid email credentials found to restore." });
-    return;
-  }
-  const passEnc = cleanPass ? encryptSecret(cleanPass) : "";
-  const resendEnc = cleanResend ? encryptSecret(cleanResend) : "";
-  const updatedAt = Date.now();
-  db.prepare(
-    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, updated_at)
-     VALUES ('default', ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       gmail_user = excluded.gmail_user,
-       gmail_app_password_enc = excluded.gmail_app_password_enc,
-       resend_api_key_enc = excluded.resend_api_key_enc,
-       updated_at = excluded.updated_at`
-  ).run(cleanGmail || "", passEnc, resendEnc, updatedAt);
-  writeEmailSettingsBackup({
-    gmailUser: cleanGmail || "",
-    gmailAppPasswordEnc: passEnc,
-    resendApiKeyEnc: resendEnc,
-    updatedAt
-  });
-  resetEmailTransportCache();
-  logAdminAction(
-    req.user.id,
-    "restore_email_settings",
-    "email_settings",
-    "default",
-    `Auto-restored Gmail OTP sender (${cleanGmail || "Resend"}) from Cloud Vault`
-  );
-  res.json({
-    ok: true,
-    restored: true,
-    emailSettings: getEmailDeliveryStatus()
-  });
-});
 ownerRouter.put("/email-settings", async (req, res) => {
-  const { gmailUser, gmailAppPassword, resendApiKey, clearCredentials } = req.body;
+  const {
+    gmailUser,
+    gmailAppPassword,
+    resendApiKey,
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPass,
+    clearCredentials
+  } = req.body;
   if (clearCredentials) {
     db.prepare("DELETE FROM email_settings WHERE id = 'default'").run();
     clearEmailSettingsBackup();
     resetEmailTransportCache();
-    logAdminAction(req.user.id, "clear_email_settings", "email_settings", "default", "Cleared Owner Gmail OTP settings");
+    logAdminAction(req.user.id, "clear_email_settings", "email_settings", "default", "Cleared Owner Email OTP settings");
     res.json({ emailSettings: getEmailDeliveryStatus() });
     return;
   }
-  const existing = db.prepare("SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc FROM email_settings WHERE id = 'default'").get();
+  const existing = db.prepare(
+    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc FROM email_settings WHERE id = 'default'"
+  ).get();
+  const cleanSmtpHost = (smtpHost ?? existing?.smtp_host ?? "").trim();
+  const cleanSmtpPort = Number(smtpPort ?? existing?.smtp_port ?? 465) || 465;
+  const cleanSmtpUser = (smtpUser ?? existing?.smtp_user ?? "").trim();
+  const rawSmtpPass = (smtpPass || "").trim();
+  const existingSmtpPass = existing?.smtp_pass_enc ? decryptSecret(existing.smtp_pass_enc) : "";
+  const effectiveSmtpPass = rawSmtpPass || existingSmtpPass;
+  if (cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass) {
+    try {
+      await verifyCustomSmtpCredentials(cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, effectiveSmtpPass);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unable to connect to Custom SMTP server.";
+      res.status(400).json({ error: `SMTP check failed: ${msg}` });
+      return;
+    }
+  }
   const rawGmail = (gmailUser || "").trim();
   const normalizedGmail = rawGmail ? normalizeEmail(rawGmail) : existing?.gmail_user || "";
   if (rawGmail && !normalizedGmail) {
-    res.status(400).json({ error: "Enter a valid Gmail address (e.g. gtsudip937@gmail.com)." });
+    res.status(400).json({ error: "Enter a valid email address." });
     return;
   }
   const cleanGmail = normalizedGmail || "";
@@ -5990,42 +5889,52 @@ ownerRouter.put("/email-settings", async (req, res) => {
   const existingDecryptedResend = existing?.resend_api_key_enc ? decryptSecret(existing.resend_api_key_enc) : "";
   const effectiveGmailPass = cleanPass || existingDecryptedPass;
   const effectiveResend = cleanResend || existingDecryptedResend;
-  if (!effectiveGmailPass && !effectiveResend) {
+  const hasCustomSmtp = Boolean(cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass);
+  if (!hasCustomSmtp && !effectiveGmailPass && !effectiveResend) {
     res.status(400).json({
-      error: "Enter your 16-character Google App Password (or a Resend API key) to enable Gmail OTP."
+      error: "Enter Custom Domain SMTP credentials, a Resend API key, or an optional Email App Password."
     });
     return;
   }
-  if (effectiveGmailPass && !cleanGmail) {
-    res.status(400).json({ error: "Enter the Gmail address matching this 16-character Google App Password." });
+  if (effectiveGmailPass && !cleanGmail && !hasCustomSmtp) {
+    res.status(400).json({ error: "Enter the email address matching this App Password." });
     return;
   }
-  const needsLiveVerify = Boolean(cleanPass) || Boolean(effectiveGmailPass && cleanGmail) && cleanGmail !== (existing?.gmail_user || "");
-  if (needsLiveVerify && effectiveGmailPass && cleanGmail) {
+  const needsLiveGmailVerify = Boolean(cleanPass) || Boolean(effectiveGmailPass && cleanGmail) && cleanGmail !== (existing?.gmail_user || "");
+  if (needsLiveGmailVerify && effectiveGmailPass && cleanGmail) {
     try {
       await verifyGmailSmtpCredentials(cleanGmail, effectiveGmailPass);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Unable to verify Gmail App Password.";
+      const msg = err instanceof Error ? err.message : "Unable to verify Email App Password.";
       res.status(400).json({ error: msg });
       return;
     }
   }
   const passEnc = effectiveGmailPass ? encryptSecret(effectiveGmailPass) : "";
   const resendEnc = effectiveResend ? encryptSecret(effectiveResend) : "";
+  const smtpPassEnc = effectiveSmtpPass ? encryptSecret(effectiveSmtpPass) : "";
   const updatedAt = Date.now();
   db.prepare(
-    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, updated_at)
-     VALUES ('default', ?, ?, ?, ?)
+    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
+     VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        gmail_user = excluded.gmail_user,
        gmail_app_password_enc = excluded.gmail_app_password_enc,
        resend_api_key_enc = excluded.resend_api_key_enc,
+       smtp_host = excluded.smtp_host,
+       smtp_port = excluded.smtp_port,
+       smtp_user = excluded.smtp_user,
+       smtp_pass_enc = excluded.smtp_pass_enc,
        updated_at = excluded.updated_at`
-  ).run(cleanGmail, passEnc, resendEnc, updatedAt);
+  ).run(cleanGmail, passEnc, resendEnc, cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, smtpPassEnc, updatedAt);
   writeEmailSettingsBackup({
     gmailUser: cleanGmail,
     gmailAppPasswordEnc: passEnc,
     resendApiKeyEnc: resendEnc,
+    smtpHost: cleanSmtpHost,
+    smtpPort: cleanSmtpPort,
+    smtpUser: cleanSmtpUser,
+    smtpPassEnc,
     updatedAt
   });
   resetEmailTransportCache();
@@ -6034,11 +5943,11 @@ ownerRouter.put("/email-settings", async (req, res) => {
     "update_email_settings",
     "email_settings",
     "default",
-    `Verified & saved Gmail OTP sender (${cleanGmail || "Resend"})`
+    `Verified & saved Email OTP sender (${hasCustomSmtp ? cleanSmtpHost : cleanGmail || "Resend"})`
   );
   res.json({
     ok: true,
-    smtpVerified: Boolean(effectiveGmailPass && cleanGmail),
+    smtpVerified: hasCustomSmtp || Boolean(effectiveGmailPass && cleanGmail),
     emailSettings: getEmailDeliveryStatus()
   });
 });
@@ -6046,7 +5955,7 @@ ownerRouter.post("/email-settings/test", async (req, res) => {
   const { testEmail } = req.body;
   const target = normalizeEmail(testEmail || req.user?.email || "gtsudip937@gmail.com");
   if (!target) {
-    res.status(400).json({ error: "Enter a valid Gmail address to send a test OTP." });
+    res.status(400).json({ error: "Enter a valid email address to send a test OTP." });
     return;
   }
   const testCode = String(crypto10.randomInt(1e5, 1e6));
@@ -6057,7 +5966,7 @@ ownerRouter.post("/email-settings/test", async (req, res) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unable to send test OTP.";
     res.status(502).json({
-      error: msg === "EMAIL_OTP_NOT_CONFIGURED" ? "Save your Gmail Address and 16-character Google App Password first before testing." : msg
+      error: msg === "EMAIL_OTP_NOT_CONFIGURED" ? "Save Custom Domain SMTP, Resend API Key, or an optional App Password first before testing." : msg
     });
   }
 });

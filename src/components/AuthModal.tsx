@@ -10,15 +10,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import {
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-} from 'firebase/auth';
-import { auth } from '../firebase';
 import { apiFetch } from '../utils/api';
-import { googleDriveSignIn } from '../lib/googleDrive';
 import type { UserProfile } from '../types/vibe';
 
 interface AuthModalProps {
@@ -39,13 +31,13 @@ const COUNTRY_CODES = [
   { code: '+81', label: 'Japan (+81)' },
 ];
 
-export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }: AuthModalProps) {
+export function AuthModal({ open, initialTab = 'password', onClose, onAuthenticated }: AuthModalProps) {
   const [tab, setTab] = useState<'otp' | 'password' | 'owner'>(initialTab);
   const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
 
-  // Gmail OTP state
-  const [gmailAddress, setGmailAddress] = useState('');
-  const [gmailDisplayName, setGmailDisplayName] = useState('');
+  // Email OTP state
+  const [emailAddress, setEmailAddress] = useState('');
+  const [emailDisplayName, setEmailDisplayName] = useState('');
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpCode, setEmailOtpCode] = useState('');
 
@@ -55,7 +47,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
   const [expiryTimer, setExpiryTimer] = useState(0);
   const [otpPurpose, setOtpPurpose] = useState<'login' | 'recovery'>('login');
 
-  // Password login/signup/forgot state
+  // Standalone VIBE TRIBE Account state
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('register');
   const [identifier, setIdentifier] = useState('');
   const [regUsername, setRegUsername] = useState('');
@@ -64,7 +56,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
   const [regPhone, setRegPhone] = useState('');
   const [regOtpSent, setRegOtpSent] = useState(false);
   const [regOtpCode, setRegOtpCode] = useState('');
-  const [firebaseVerifyPending, setFirebaseVerifyPending] = useState(false);
   const [usernameStatus, setUsernameStatus] = useState<{
     checking: boolean;
     available?: boolean;
@@ -74,7 +65,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Forgot password via Gmail OTP state
+  // Forgot password via Email OTP state
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtp, setForgotOtp] = useState('');
@@ -163,15 +154,15 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
         '/api/auth/send-email-otp',
         {
           method: 'POST',
-          body: JSON.stringify({ email: gmailAddress, purpose: otpPurpose }),
+          body: JSON.stringify({ email: emailAddress, purpose: otpPurpose }),
         }
       );
       setEmailOtpSent(true);
       setResendTimer(res.resendCooldownSec || 60);
       setExpiryTimer(res.expiresInSec || 300);
-      setNotice('6-digit OTP sent to your Gmail inbox!');
+      setNotice(`6-digit OTP sent to ${emailAddress}!`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send Gmail OTP.');
+      setError(err instanceof Error ? err.message : 'Failed to send Email OTP.');
     } finally {
       setLoading(false);
     }
@@ -186,15 +177,15 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
       const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/verify-email-otp', {
         method: 'POST',
         body: JSON.stringify({
-          email: gmailAddress,
+          email: emailAddress,
           otp: cleanOtp,
-          displayName: gmailDisplayName,
+          displayName: emailDisplayName,
         }),
       });
       onAuthenticated(data.token, data.user);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gmail OTP verification failed.');
+      setError(err instanceof Error ? err.message : 'Email OTP verification failed.');
     } finally {
       setLoading(false);
     }
@@ -203,25 +194,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
   async function handleVerifyEmailOtp(e: React.FormEvent) {
     e.preventDefault();
     await submitEmailOtpVerification();
-  }
-
-  async function handleGoogleInstantSignIn() {
-    setError(null);
-    setNotice(null);
-    setLoading(true);
-    try {
-      const res = await googleDriveSignIn();
-      const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/google-verify', {
-        method: 'POST',
-        body: JSON.stringify({ accessToken: res.accessToken }),
-      });
-      onAuthenticated(data.token, data.user);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
-    } finally {
-      setLoading(false);
-    }
   }
 
   async function handleSendSignupOtp() {
@@ -245,9 +217,33 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
       setRegOtpSent(true);
       setResendTimer(res.resendCooldownSec || 60);
       setExpiryTimer(res.expiresInSec || 300);
-      setNotice(`6-digit verification OTP sent to ${regEmail}! Check your Gmail inbox.`);
+      setNotice(`6-digit verification OTP sent to ${regEmail}!`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send Gmail verification OTP.');
+      setError(err instanceof Error ? err.message : 'Unable to send verification OTP.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function submitDirectStandaloneRegister() {
+    setError(null);
+    setLoading(true);
+    try {
+      const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: regUsername,
+          displayName: regDisplayName,
+          email: regEmail,
+          phoneNumber: regPhone,
+          countryCode,
+          password,
+        }),
+      });
+      onAuthenticated(data.token, data.user);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
       setLoading(false);
     }
@@ -257,7 +253,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
     if (loading) return;
     const cleanOtp = (otpOverride ?? regOtpCode).replace(/\D/g, '');
     if (cleanOtp.length !== 6) {
-      setError('Enter the 6-digit OTP sent to your Gmail inbox to complete Sign Up.');
+      setError('Enter the 6-digit OTP sent to your email inbox to complete Sign Up.');
       return;
     }
     setLoading(true);
@@ -284,136 +280,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
     }
   }
 
-  async function handleStartAutoFirebaseSignup() {
-    setError(null);
-    setNotice(null);
-    const cleanEmail = regEmail.trim().toLowerCase();
-    if (regDisplayName.trim().length < 2) {
-      setError('Display name must be at least 2 characters.');
-      return;
-    }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setError('Enter a valid Gmail / email address.');
-      return;
-    }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      await apiFetch<{ ok: boolean }>('/api/auth/check-availability', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: regUsername,
-          email: cleanEmail,
-          phoneNumber: regPhone,
-          countryCode,
-        }),
-      });
-
-      let fbUser = auth.currentUser;
-      try {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        fbUser = cred.user;
-      } catch (fbErr) {
-        const code = (fbErr as { code?: string })?.code || '';
-        if (code === 'auth/email-already-in-use') {
-          try {
-            const existingCred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-            fbUser = existingCred.user;
-          } catch {
-            setError(
-              'This Gmail is already registered. Tap "Continue with Google" above or switch to Sign In.'
-            );
-            setLoading(false);
-            return;
-          }
-        } else {
-          throw fbErr;
-        }
-      }
-
-      if (fbUser.emailVerified) {
-        const idToken = await fbUser.getIdToken(true);
-        const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/firebase-verify', {
-          method: 'POST',
-          body: JSON.stringify({
-            idToken,
-            username: regUsername,
-            displayName: regDisplayName,
-            phoneNumber: regPhone,
-            countryCode,
-          }),
-        });
-        onAuthenticated(data.token, data.user);
-        onClose();
-        return;
-      }
-
-      await sendEmailVerification(fbUser);
-      setFirebaseVerifyPending(true);
-      setResendTimer(60);
-      setNotice(
-        `Verification link sent automatically to ${cleanEmail}! Check your Gmail inbox (and Spam folder), click the link, then tap "I Verified My Gmail — Continue".`
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start automatic Gmail verification.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleCompleteAutoFirebaseSignup() {
-    setError(null);
-    setLoading(true);
-    try {
-      const fbUser = auth.currentUser;
-      if (!fbUser) {
-        throw new Error('Verification session expired. Submit details again or tap Continue with Google.');
-      }
-      await fbUser.reload();
-      if (!fbUser.emailVerified) {
-        throw new Error(
-          'Your Gmail is not verified yet. Open the verification email in your Gmail inbox and click the link first.'
-        );
-      }
-      const idToken = await fbUser.getIdToken(true);
-      const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/firebase-verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          idToken,
-          username: regUsername,
-          displayName: regDisplayName,
-          phoneNumber: regPhone,
-          countryCode,
-        }),
-      });
-      onAuthenticated(data.token, data.user);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to verify Gmail link right now.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleResendAutoFirebaseEmail() {
-    if (!auth.currentUser || resendTimer > 0 || loading) return;
-    setError(null);
-    setLoading(true);
-    try {
-      await sendEmailVerification(auth.currentUser);
-      setResendTimer(60);
-      setNotice(`Verification link re-sent to ${regEmail}! Check your Gmail inbox.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to resend verification email right now.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function handlePasswordAuth(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -427,52 +293,18 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
         await submitRegisterWithOtp();
         return;
       }
-      if (!firebaseVerifyPending) {
-        await handleStartAutoFirebaseSignup();
-        return;
-      }
-      await handleCompleteAutoFirebaseSignup();
+      await submitDirectStandaloneRegister();
       return;
     }
+
     setLoading(true);
     try {
-      try {
-        const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ identifier, password }),
-        });
-        onAuthenticated(data.token, data.user);
-        onClose();
-        return;
-      } catch (localErr) {
-        const cleanId = identifier.trim().toLowerCase();
-        if (cleanId.includes('@')) {
-          try {
-            const fbCred = await signInWithEmailAndPassword(auth, cleanId, password);
-            if (!fbCred.user.emailVerified) {
-              await sendEmailVerification(fbCred.user);
-              setNotice(
-                `Your Gmail (${cleanId}) still needs verification. A fresh link was sent to your Gmail inbox.`
-              );
-              return;
-            }
-            const idToken = await fbCred.user.getIdToken(true);
-            const data = await apiFetch<{ token: string; user: UserProfile }>(
-              '/api/auth/firebase-verify',
-              {
-                method: 'POST',
-                body: JSON.stringify({ idToken }),
-              }
-            );
-            onAuthenticated(data.token, data.user);
-            onClose();
-            return;
-          } catch {
-            throw localErr;
-          }
-        }
-        throw localErr;
-      }
+      const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ identifier, password }),
+      });
+      onAuthenticated(data.token, data.user);
+      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -486,15 +318,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
     setNotice(null);
     setLoading(true);
     try {
-      if (emailOtpConfigured === false) {
-        const cleanForgot = forgotEmail.trim().toLowerCase();
-        await sendPasswordResetEmail(auth, cleanForgot);
-        setNotice(
-          `Automatic password reset email sent to ${cleanForgot}! Open your Gmail inbox, set your new password, then tap "Back to Sign In".`
-        );
-        setLoading(false);
-        return;
-      }
       const res = await apiFetch<{ expiresInSec: number; resendCooldownSec: number }>(
         '/api/auth/send-email-otp',
         {
@@ -505,9 +328,9 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
       setForgotOtpSent(true);
       setResendTimer(res.resendCooldownSec || 60);
       setExpiryTimer(res.expiresInSec || 300);
-      setNotice('6-digit Password Reset OTP sent to your Gmail inbox!');
+      setNotice('6-digit Password Reset OTP sent to your email inbox!');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send password reset email.');
+      setError(err instanceof Error ? err.message : 'Unable to send password reset OTP.');
     } finally {
       setLoading(false);
     }
@@ -517,7 +340,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
     e.preventDefault();
     const cleanOtp = forgotOtp.replace(/\D/g, '');
     if (cleanOtp.length !== 6) {
-      setError('Enter the 6-digit OTP sent to your registered Gmail inbox.');
+      setError('Enter the 6-digit OTP sent to your registered email.');
       return;
     }
     setError(null);
@@ -598,18 +421,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
         <div className="grid grid-cols-3 gap-1 p-2 mx-6 mt-4 rounded-2xl bg-[#0D0A1B] border border-white/5">
           <button
             type="button"
-            onClick={() => { setTab('otp'); setError(null); setNotice(null); }}
-            className={`min-h-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-              tab === 'otp'
-                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Mail className="w-3.5 h-3.5" />
-            Gmail OTP
-          </button>
-          <button
-            type="button"
             onClick={() => { setTab('password'); setError(null); setNotice(null); }}
             className={`min-h-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
               tab === 'password'
@@ -619,6 +430,18 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
           >
             <KeyRound className="w-3.5 h-3.5" />
             Account
+          </button>
+          <button
+            type="button"
+            onClick={() => { setTab('otp'); setError(null); setNotice(null); }}
+            className={`min-h-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              tab === 'otp'
+                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Email OTP
           </button>
           <button
             type="button"
@@ -641,15 +464,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
-              {tab !== 'owner' && /Gmail rejected|not configured|App Password/i.test(error) && (
-                <button
-                  type="button"
-                  onClick={() => { setTab('owner'); setError(null); setNotice(null); }}
-                  className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-semibold text-[11px]"
-                >
-                  Owner Login → Save Google App Password
-                </button>
-              )}
             </div>
           )}
           {notice && (
@@ -661,44 +475,23 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
 
           {tab === 'otp' && (
             <div className="space-y-4">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogleInstantSignIn}
-                className="gsi-material-button w-full h-11 rounded-xl bg-white text-[#1f1f1f] hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-2.5 shadow transition-colors disabled:opacity-50"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                </svg>
-                <span>Continue with Google (Automatic · Instant Verify)</span>
-              </button>
-
               {emailOtpConfigured === false && (
-                <div className="p-3 rounded-xl bg-violet-500/10 border border-violet-400/25 text-[11px] text-violet-100 leading-relaxed space-y-2">
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-[11px] text-amber-100 leading-relaxed space-y-2">
                   <p>
-                    <strong>Zero App Password Mode:</strong> Tap <strong>Continue with Google</strong> above for instant verified sign-in, or open <strong>Account</strong> to verify via automatic Gmail verification email.
+                    <strong>Email OTP needs Custom SMTP or Resend:</strong> Owner can save any domain SMTP (`mail.yourdomain.com`, Hostinger, Zoho, Brevo) or Resend API key inside Owner Dashboard → Email &amp; SMTP. You can sign up right now with Username &amp; Password in the <strong>Account</strong> tab.
                   </p>
                   <button
                     type="button"
                     onClick={() => { setTab('password'); setAuthMode('register'); setError(null); setNotice(null); }}
-                    className="px-2.5 py-1 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-violet-100 font-semibold"
+                    className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 text-amber-100 font-semibold"
                   >
-                    Create Account (Auto Gmail Verify) →
+                    Open Direct Account Signup →
                   </button>
                 </div>
               )}
 
               {!emailOtpSent ? (
                 <form onSubmit={handleSendEmailOtp} className="space-y-3">
-                  <div className="relative flex items-center py-0.5">
-                    <div className="flex-1 border-t border-white/10" />
-                    <span className="px-2.5 text-[10px] text-slate-400 uppercase tracking-wider">OR 6-DIGIT GMAIL OTP</span>
-                    <div className="flex-1 border-t border-white/10" />
-                  </div>
-
                   <div className="flex items-center justify-between text-xs text-slate-300">
                     <span>Verification Mode</span>
                     <div className="flex gap-2">
@@ -724,29 +517,29 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                   </div>
 
                   <div>
-                    <label htmlFor="otp-gmail" className="block text-xs text-slate-300 mb-1">
-                      Gmail Address (real 6-digit OTP will arrive here)
+                    <label htmlFor="otp-email" className="block text-xs text-slate-300 mb-1">
+                      Email Address (6-digit OTP will arrive here)
                     </label>
                     <input
-                      id="otp-gmail"
+                      id="otp-email"
                       type="email"
                       required
-                      value={gmailAddress}
-                      onChange={(e) => setGmailAddress(e.target.value)}
-                      placeholder="yourname@gmail.com"
+                      value={emailAddress}
+                      onChange={(e) => setEmailAddress(e.target.value)}
+                      placeholder="you@yourdomain.com"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                     />
                   </div>
 
                   <div>
-                    <label htmlFor="otp-gmail-name" className="block text-xs text-slate-300 mb-1">
+                    <label htmlFor="otp-email-name" className="block text-xs text-slate-300 mb-1">
                       Display Name (for new accounts)
                     </label>
                     <input
-                      id="otp-gmail-name"
+                      id="otp-email-name"
                       type="text"
-                      value={gmailDisplayName}
-                      onChange={(e) => setGmailDisplayName(e.target.value)}
+                      value={emailDisplayName}
+                      onChange={(e) => setEmailDisplayName(e.target.value)}
                       placeholder="Your name"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                     />
@@ -757,14 +550,14 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                     disabled={loading}
                     className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
                   >
-                    {loading ? 'Sending to Gmail...' : 'Send 6-Digit Gmail OTP'}
+                    {loading ? 'Sending OTP...' : 'Send 6-Digit Email OTP'}
                   </button>
                 </form>
               ) : (
                 <form onSubmit={handleVerifyEmailOtp} className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-300">
-                    <span className="truncate max-w-[210px]">
-                      Sent to <strong className="text-white">{gmailAddress}</strong>
+                    <span>
+                      Sent to <strong className="text-white">{emailAddress}</strong>
                     </span>
                     <span className="font-mono tabular-nums text-violet-300">
                       {expiryTimer > 0
@@ -774,11 +567,11 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                   </div>
 
                   <div>
-                    <label htmlFor="gmail-otp-code" className="block text-xs text-slate-300 mb-1">
-                      6-Digit Gmail Code (auto-verifies on 6th digit)
+                    <label htmlFor="otp-email-code" className="block text-xs text-slate-300 mb-1">
+                      6-Digit Verification OTP (auto-verifies on 6th digit)
                     </label>
                     <input
-                      id="gmail-otp-code"
+                      id="otp-email-code"
                       type="text"
                       inputMode="numeric"
                       autoComplete="one-time-code"
@@ -793,7 +586,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                         }
                       }}
                       placeholder="••••••"
-                      className="w-full h-12 px-4 rounded-xl bg-[#0D0A1B] border border-white/15 text-center font-mono text-lg tracking-[0.4em] text-white"
+                      className="w-full h-12 px-4 rounded-xl bg-[#0D0A1B] border border-white/15 text-center font-mono text-xl tracking-[0.45em] text-white"
                     />
                   </div>
 
@@ -802,16 +595,19 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                     disabled={loading || expiryTimer === 0}
                     className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white disabled:opacity-50"
                   >
-                    {loading ? 'Verifying...' : 'Verify Gmail OTP & Sign In'}
+                    {loading ? 'Verifying...' : 'Verify & Enter VIBE TRIBE'}
                   </button>
 
                   <div className="flex items-center justify-between pt-1">
                     <button
                       type="button"
-                      onClick={() => { setEmailOtpSent(false); setEmailOtpCode(''); }}
+                      onClick={() => {
+                        setEmailOtpSent(false);
+                        setEmailOtpCode('');
+                      }}
                       className="text-xs text-slate-400 hover:text-white"
                     >
-                      Change Gmail
+                      Change Email
                     </button>
                     <button
                       type="button"
@@ -832,15 +628,9 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-semibold text-white">
-                    {emailOtpConfigured === false
-                      ? 'Reset Password via Automatic Gmail Link'
-                      : 'Reset Password via Gmail OTP'}
-                  </h3>
+                  <h3 className="text-sm font-semibold text-white">Reset Password via Email OTP</h3>
                   <p className="text-[11px] text-slate-400">
-                    {emailOtpConfigured === false
-                      ? 'A real password reset email will arrive automatically in your Gmail inbox.'
-                      : 'A real 6-digit verification OTP will arrive on your registered Gmail.'}
+                    A 6-digit verification OTP will arrive at your registered email address.
                   </p>
                 </div>
                 <button
@@ -860,7 +650,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                 <form onSubmit={handleSendForgotOtp} className="space-y-3">
                   <div>
                     <label htmlFor="forgot-email" className="block text-xs text-slate-300 mb-1">
-                      Registered Gmail Address
+                      Registered Email Address
                     </label>
                     <input
                       id="forgot-email"
@@ -868,7 +658,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                       required
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="you@gmail.com"
+                      placeholder="you@yourdomain.com"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
                     />
                   </div>
@@ -877,11 +667,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                     disabled={loading}
                     className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
                   >
-                    {loading
-                      ? 'Sending to Gmail...'
-                      : emailOtpConfigured === false
-                        ? 'Send Automatic Password Reset Email'
-                        : 'Send Reset OTP to Gmail'}
+                    {loading ? 'Sending OTP...' : 'Send Reset OTP'}
                   </button>
                 </form>
               ) : (
@@ -899,7 +685,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
 
                   <div>
                     <label htmlFor="forgot-otp" className="block text-xs text-slate-300 mb-1">
-                      6-Digit Gmail OTP
+                      6-Digit Email OTP
                     </label>
                     <input
                       id="forgot-otp"
@@ -957,7 +743,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                       }}
                       className="text-xs text-slate-400 hover:text-white"
                     >
-                      Change Gmail
+                      Change Email
                     </button>
                     <button
                       type="button"
@@ -976,27 +762,12 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
 
           {tab === 'password' && authMode !== 'forgot' && (
             <form onSubmit={handlePasswordAuth} className="space-y-3">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogleInstantSignIn}
-                className="gsi-material-button w-full h-10 rounded-xl bg-white text-[#1f1f1f] hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-2 shadow transition-colors disabled:opacity-50"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                </svg>
-                <span>Continue with Google (Instant Verify)</span>
-              </button>
-
               <div className="flex gap-2 mb-1">
                 <button
                   type="button"
                   onClick={() => {
                     setAuthMode('register');
-                    setFirebaseVerifyPending(false);
+                    setRegOtpSent(false);
                     setError(null);
                     setNotice(null);
                   }}
@@ -1012,7 +783,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                   type="button"
                   onClick={() => {
                     setAuthMode('login');
-                    setFirebaseVerifyPending(false);
+                    setRegOtpSent(false);
                     setError(null);
                     setNotice(null);
                   }}
@@ -1028,7 +799,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
 
               {authMode === 'register' ? (
                 <>
-                  {!regOtpSent && !firebaseVerifyPending ? (
+                  {!regOtpSent ? (
                     <>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
@@ -1088,7 +859,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
 
                       <div>
                         <label htmlFor="reg-email" className="block text-xs text-slate-300 mb-1">
-                          Gmail Address (6-digit OTP verification)
+                          Email Address {emailOtpConfigured === true ? '(6-digit OTP verification)' : ''}
                         </label>
                         <input
                           id="reg-email"
@@ -1096,7 +867,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                           required
                           value={regEmail}
                           onChange={(e) => setRegEmail(e.target.value)}
-                          placeholder="you@gmail.com"
+                          placeholder="you@yourdomain.com"
                           className="w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
                         />
                       </div>
@@ -1127,37 +898,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                         </div>
                       </div>
                     </>
-                  ) : firebaseVerifyPending ? (
-                    <div className="space-y-3 p-4 rounded-2xl bg-[#0D0A1B] border border-emerald-400/30 text-xs">
-                      <p className="font-semibold text-emerald-200">
-                        Automatic Gmail Verification Sent to {regEmail}
-                      </p>
-                      <p className="text-slate-300 leading-relaxed">
-                        Open your Gmail inbox, click the verification link from Google/Firebase, and then tap the button below to enter VIBE TRIBE.
-                      </p>
-                      <div className="flex items-center justify-between pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFirebaseVerifyPending(false);
-                            setError(null);
-                            setNotice(null);
-                          }}
-                          className="text-slate-400 hover:text-white"
-                        >
-                          Edit details
-                        </button>
-                        <button
-                          type="button"
-                          disabled={resendTimer > 0 || loading}
-                          onClick={handleResendAutoFirebaseEmail}
-                          className="font-medium text-violet-300 hover:text-white disabled:text-slate-500 flex items-center gap-1"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          {resendTimer > 0 ? `Resend in ${resendTimer}s` : 'Resend Link'}
-                        </button>
-                      </div>
-                    </div>
                   ) : (
                     <div className="space-y-3 p-3.5 rounded-2xl bg-[#0D0A1B] border border-violet-400/25">
                       <div className="flex items-center justify-between text-xs text-slate-300">
@@ -1172,7 +912,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                       </div>
                       <div>
                         <label htmlFor="reg-otp-code" className="block text-xs text-slate-300 mb-1">
-                          6-Digit Gmail Verification OTP (auto-submits on 6th digit)
+                          6-Digit Email Verification OTP (auto-submits on 6th digit)
                         </label>
                         <input
                           id="reg-otp-code"
@@ -1222,7 +962,7 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
               ) : (
                 <div>
                   <label htmlFor="login-id" className="block text-xs text-slate-300 mb-1">
-                    Username, Gmail, or Phone
+                    Username, Email, or Phone
                   </label>
                   <input
                     id="login-id"
@@ -1230,13 +970,13 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                     required
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="@priya.s or you@gmail.com"
+                    placeholder="@priya.s or you@yourdomain.com"
                     className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
                   />
                 </div>
               )}
 
-              {(authMode === 'login' || (!regOtpSent && !firebaseVerifyPending)) && (
+              {(authMode === 'login' || !regOtpSent) && (
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label htmlFor="auth-pass" className="block text-xs text-slate-300">
@@ -1292,12 +1032,10 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
                   ? 'Please wait...'
                   : authMode === 'register'
                     ? regOtpSent
-                      ? 'Verify Gmail OTP & Create Account'
-                      : firebaseVerifyPending
-                        ? 'I Verified My Gmail — Continue'
-                        : emailOtpConfigured === true
-                          ? 'Send Verification OTP to Gmail'
-                          : 'Create Account & Verify Gmail'
+                      ? 'Verify Email OTP & Create Account'
+                      : emailOtpConfigured === true
+                        ? 'Send Verification OTP'
+                        : 'Create VIBE TRIBE Account'
                     : 'Sign In'}
               </button>
             </form>
@@ -1305,27 +1043,6 @@ export function AuthModal({ open, initialTab = 'otp', onClose, onAuthenticated }
 
           {tab === 'owner' && (
             <form onSubmit={handleOwnerAuth} className="space-y-4">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogleInstantSignIn}
-                className="gsi-material-button w-full h-11 rounded-xl bg-white text-[#1f1f1f] hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-2 shadow transition-colors disabled:opacity-50"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                </svg>
-                <span>Owner Google Sign-In ({ownerStatus?.ownerEmail || 'gtsudip937@gmail.com'})</span>
-              </button>
-
-              <div className="relative flex items-center">
-                <div className="flex-1 border-t border-white/10" />
-                <span className="px-2.5 text-[10px] text-slate-400 uppercase tracking-wider">OR OWNER PASSCODE</span>
-                <div className="flex-1 border-t border-white/10" />
-              </div>
-
               <div className="p-3.5 rounded-2xl bg-[#0D0A1B] border border-white/10 text-xs text-slate-300 leading-relaxed">
                 {ownerStatus && !ownerStatus.claimed ? (
                   <>

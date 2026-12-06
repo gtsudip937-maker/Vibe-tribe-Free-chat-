@@ -44,7 +44,6 @@ import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { formatSubscriptionDate, getRemainingDays } from '../lib/subscriptions';
 import { NICKNAME_DESIGNS } from '../lib/nicknames';
 import { NicknameCreatorModal } from './NicknameCreatorModal';
-import { GoogleDrivePanel } from './GoogleDrivePanel';
 
 interface ProfileAndSettingsProps {
   t: TranslationKeys;
@@ -1281,17 +1280,6 @@ export function ProfileAndSettings({
               </div>
             )}
           </section>
-
-          {/* Google Drive Cloud Backup & Sync Panel */}
-          <GoogleDrivePanel
-            cloudMedia={mediaAssets}
-            onCloudImported={() => {
-              apiFetch<{ items: MediaAsset[] }>('/api/media/my')
-                .then((d) => setMediaAssets(d.items))
-                .catch(() => {});
-            }}
-            onNotify={onNotify}
-          />
 
           {/* App Security Center */}
           <section className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-5">

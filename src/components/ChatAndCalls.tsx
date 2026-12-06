@@ -493,7 +493,10 @@ export function ChatAndCalls({
       if (localVideoRef.current) localVideoRef.current.srcObject = stream;
 
       const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+        iceServers: [
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          { urls: 'stun:global.stun.twilio.com:3478' },
+        ],
       });
       pcRef.current = pc;
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
@@ -551,7 +554,10 @@ export function ChatAndCalls({
       if (localVideoRef.current) localVideoRef.current.srcObject = stream;
 
       const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+        iceServers: [
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          { urls: 'stun:global.stun.twilio.com:3478' },
+        ],
       });
       pcRef.current = pc;
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
@@ -883,9 +889,11 @@ export function ChatAndCalls({
     if (mediaType === 'location') {
       const isGeo = mediaUrl.startsWith('geo:');
       const coordsRaw = isGeo ? mediaUrl.slice(4) : '';
-      const mapHref = isGeo
-        ? `https://maps.google.com/?q=${encodeURIComponent(coordsRaw)}`
-        : `https://maps.google.com/?q=${encodeURIComponent(fileName || 'Location')}`;
+      const [latStr, lonStr] = coordsRaw.split(',').map((s) => s.trim());
+      const mapHref =
+        isGeo && latStr && lonStr
+          ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(latStr)}&mlon=${encodeURIComponent(lonStr)}#map=16/${encodeURIComponent(latStr)}/${encodeURIComponent(lonStr)}`
+          : `https://www.openstreetmap.org/search?query=${encodeURIComponent(fileName || 'Location')}`;
       return (
         <div className="rounded-2xl bg-black/30 border border-white/15 p-3 space-y-2 min-w-[210px]">
           <div className="flex items-start gap-2.5">
