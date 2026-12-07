@@ -1,4 +1,3 @@
-
 name: Build VIBE TRIBE Android APK
 
 on:
@@ -12,6 +11,15 @@ on:
         description: 'Android Package ID'
         required: true
         default: 'com.vibetribe.app'
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-apk/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -38,17 +46,39 @@ jobs:
       - name: Build VIBE TRIBE APK
         working-directory: android-apk
         run: |
+          APP_URL="${{ inputs.app_url }}"
+          if [ -z "$APP_URL" ]; then
+            APP_URL="https://vibe-tribe-3or6.onrender.com/?autostart=1"
+          fi
+          PKG_ID="${{ inputs.package_id }}"
+          if [ -z "$PKG_ID" ]; then
+            PKG_ID="com.vibetribe.app"
+          fi
           gradle assembleDebug \
-            -PVIBE_TRIBE_URL="${{ inputs.app_url }}" \
-            -PVIBE_TRIBE_APP_ID="${{ inputs.package_id }}"
+            -PVIBE_TRIBE_URL="$APP_URL" \
+            -PVIBE_TRIBE_APP_ID="$PKG_ID"
 
-      - name: Upload VIBE TRIBE APK
+      - name: Package Public VIBE-TRIBE.apk
+        run: |
+          mkdir -p apk-release
+          APK_PATH=$(find android-apk/app/build/outputs/apk/debug -name '*.apk' | head -n 1)
+          cp "$APK_PATH" apk-release/VIBE-TRIBE.apk
+
+      - name: Upload VIBE TRIBE APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: VIBE-TRIBE-android-apk
-          path: android-apk/app/build/outputs/apk/debug/*.apk
+          path: apk-release/VIBE-TRIBE.apk
           if-no-files-found: error
 
-        
-
-        
+      - name: Publish Public Latest APK Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk apk-release/VIBE-TRIBE.apk --clobber
+          else
+            gh release create latest-apk apk-release/VIBE-TRIBE.apk \
+              --title "VIBE TRIBE Android APK (Latest)" \
+              --notes "Public direct download APK for VIBE TRIBE (https://vibe-tribe-3or6.onrender.com)."
+          fi

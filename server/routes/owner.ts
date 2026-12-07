@@ -44,6 +44,7 @@ import {
   isValidSha256Fingerprint,
   normalizeSha256Fingerprint,
 } from '../../src/lib/standalone.ts';
+import { normalizeApkDownloadUrl } from '../../src/lib/apkDistribution.ts';
 
 export const ownerRouter = Router();
 ownerRouter.use(requireOwner);
@@ -1039,11 +1040,12 @@ ownerRouter.get('/server-config', (_req: AuthedRequest, res) => {
 });
 
 ownerRouter.put('/server-config', (req: AuthedRequest, res) => {
-  const { customDomain, publicUrl, androidPackageName, androidSha256 } = req.body as {
+  const { customDomain, publicUrl, androidPackageName, androidSha256, apkDownloadUrl } = req.body as {
     customDomain?: string;
     publicUrl?: string;
     androidPackageName?: string;
     androidSha256?: string;
+    apkDownloadUrl?: string;
   };
 
   let cleanDomain = (customDomain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -1084,23 +1086,30 @@ ownerRouter.put('/server-config', (req: AuthedRequest, res) => {
   }
   const cleanSha = rawFps.join(',');
 
+  const apkCheck = normalizeApkDownloadUrl(apkDownloadUrl || '');
+  if (!apkCheck.valid) {
+    res.status(400).json({ error: apkCheck.reason || 'Invalid APK download URL.' });
+    return;
+  }
+
   db.prepare(
-    `INSERT INTO server_settings (id, custom_domain, public_url, android_package_name, android_sha256, updated_at)
-     VALUES ('default', ?, ?, ?, ?, ?)
+    `INSERT INTO server_settings (id, custom_domain, public_url, android_package_name, android_sha256, apk_download_url, updated_at)
+     VALUES ('default', ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        custom_domain = excluded.custom_domain,
        public_url = excluded.public_url,
        android_package_name = excluded.android_package_name,
        android_sha256 = excluded.android_sha256,
+       apk_download_url = excluded.apk_download_url,
        updated_at = excluded.updated_at`
-  ).run(cleanDomain, cleanPublicUrl, cleanPkg, cleanSha, Date.now());
+  ).run(cleanDomain, cleanPublicUrl, cleanPkg, cleanSha, apkCheck.url, Date.now());
 
   logAdminAction(
     req.user!.id,
     'update_server_config',
     'server_settings',
     'default',
-    `Updated domain (${cleanDomain || 'auto'}) & APK AssetLinks (${cleanPkg})`
+    `Updated domain (${cleanDomain || 'auto'}), APK link (${apkCheck.url ? 'configured' : 'unset'}) & AssetLinks (${cleanPkg})`
   );
 
   res.json({

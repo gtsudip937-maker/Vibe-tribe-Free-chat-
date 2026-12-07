@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer, { type Transporter } from 'nodemailer';
-import { db } from '../db.ts';
+import { db, getServerDeploymentConfig } from '../db.ts';
 import {
   checkRateLimit,
   createSession,
@@ -730,11 +730,16 @@ export async function sendRealEmailOtp(toEmail: string, code: string, purpose: s
 authRouter.get('/providers', (_req, res) => {
   const status = getEmailDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+  const serverCfg = getServerDeploymentConfig();
+  const hasBundledApk = fs.existsSync(path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk'));
+  const apkDownloadReady = Boolean(serverCfg.apkDownloadUrl || hasBundledApk);
   res.json({
     emailOtpConfigured: status.externalOtpReady,
     resendSandboxOnly: status.sandboxOnly,
     emailProvider: status.provider,
     razorpayConfigured,
+    apkDownloadReady,
+    apkDownloadPath: apkDownloadReady ? '/download-apk' : '',
     directAccountSignupAvailable: true,
     hasGoogleSignIn: false,
     hasAutoFirebaseEmailVerify: false,

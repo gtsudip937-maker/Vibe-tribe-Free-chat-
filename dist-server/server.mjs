@@ -900,6 +900,7 @@ db.exec(`
     public_url TEXT NOT NULL DEFAULT '',
     android_package_name TEXT NOT NULL DEFAULT 'com.vibetribe.app',
     android_sha256 TEXT NOT NULL DEFAULT '',
+    apk_download_url TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
   );
 `);
@@ -912,7 +913,8 @@ for (const alterSql of [
   "ALTER TABLE email_settings ADD COLUMN brevo_api_key_enc TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE email_settings ADD COLUMN brevo_sender_email TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE email_settings ADD COLUMN webhook_url TEXT NOT NULL DEFAULT '';",
-  "ALTER TABLE email_settings ADD COLUMN webhook_secret_enc TEXT NOT NULL DEFAULT '';"
+  "ALTER TABLE email_settings ADD COLUMN webhook_secret_enc TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE server_settings ADD COLUMN apk_download_url TEXT NOT NULL DEFAULT '';"
 ]) {
   try {
     db.exec(alterSql);
@@ -927,6 +929,7 @@ function getServerDeploymentConfig() {
     publicUrl: (row?.public_url || envUrl || "").trim(),
     androidPackageName: (row?.android_package_name || process.env.ANDROID_PACKAGE_NAME || "com.vibetribe.app").trim(),
     androidSha256: (row?.android_sha256 || process.env.ANDROID_SHA256_FINGERPRINTS || "").trim(),
+    apkDownloadUrl: (row?.apk_download_url || process.env.APK_DOWNLOAD_URL || "").trim(),
     updatedAt: Number(row?.updated_at || 0)
   };
 }
@@ -2939,11 +2942,16 @@ async function sendRealEmailOtp(toEmail, code, purpose) {
 authRouter.get("/providers", (_req, res) => {
   const status2 = getEmailDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+  const serverCfg = getServerDeploymentConfig();
+  const hasBundledApk = fs4.existsSync(path5.resolve(process.cwd(), "public", "VIBE-TRIBE.apk"));
+  const apkDownloadReady = Boolean(serverCfg.apkDownloadUrl || hasBundledApk);
   res.json({
     emailOtpConfigured: status2.externalOtpReady,
     resendSandboxOnly: status2.sandboxOnly,
     emailProvider: status2.provider,
     razorpayConfigured,
+    apkDownloadReady,
+    apkDownloadPath: apkDownloadReady ? "/download-apk" : "",
     directAccountSignupAvailable: true,
     hasGoogleSignIn: false,
     hasAutoFirebaseEmailVerify: false
@@ -6425,6 +6433,56 @@ function buildAndroidAssetLinks(params) {
   ];
 }
 
+// src/lib/apkDistribution.ts
+function normalizeApkDownloadUrl(rawUrl) {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) {
+    return { valid: true, url: "" };
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || trimmed.includes("..")) {
+      return { valid: false, url: "", reason: "Relative APK path is invalid." };
+    }
+    return { valid: true, url: trimmed };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      url: "",
+      reason: "Enter a valid https:// download link (Google Drive or GitHub Release)."
+    };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return {
+      valid: false,
+      url: "",
+      reason: "APK download link must start with https:// or http://."
+    };
+  }
+  if (parsed.hostname === "drive.google.com") {
+    const fileMatch = parsed.pathname.match(/^\/file\/d\/([^/]+)/);
+    const idFromQuery = parsed.searchParams.get("id");
+    const fileId = fileMatch?.[1] || idFromQuery || "";
+    if (fileId && /^[A-Za-z0-9_-]{10,}$/.test(fileId)) {
+      return {
+        valid: true,
+        url: `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`
+      };
+    }
+  }
+  if (parsed.hostname === "github.com" && parsed.pathname.includes("/blob/")) {
+    const rawPath = parsed.pathname.replace("/blob/", "/");
+    return {
+      valid: true,
+      url: `https://raw.githubusercontent.com${rawPath}`
+    };
+  }
+  return { valid: true, url: parsed.toString() };
+}
+
 // server/routes/owner.ts
 var ownerRouter = Router7();
 ownerRouter.use(requireOwner);
@@ -7177,7 +7235,7 @@ ownerRouter.get("/server-config", (_req, res) => {
   });
 });
 ownerRouter.put("/server-config", (req, res) => {
-  const { customDomain, publicUrl, androidPackageName, androidSha256 } = req.body;
+  const { customDomain, publicUrl, androidPackageName, androidSha256, apkDownloadUrl } = req.body;
   let cleanDomain = (customDomain || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "");
   let cleanPublicUrl = (publicUrl || "").trim().replace(/\/+$/, "");
   if (cleanPublicUrl && !/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(cleanPublicUrl)) {
@@ -7209,22 +7267,28 @@ ownerRouter.put("/server-config", (req, res) => {
     }
   }
   const cleanSha = rawFps.join(",");
+  const apkCheck = normalizeApkDownloadUrl(apkDownloadUrl || "");
+  if (!apkCheck.valid) {
+    res.status(400).json({ error: apkCheck.reason || "Invalid APK download URL." });
+    return;
+  }
   db.prepare(
-    `INSERT INTO server_settings (id, custom_domain, public_url, android_package_name, android_sha256, updated_at)
-     VALUES ('default', ?, ?, ?, ?, ?)
+    `INSERT INTO server_settings (id, custom_domain, public_url, android_package_name, android_sha256, apk_download_url, updated_at)
+     VALUES ('default', ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        custom_domain = excluded.custom_domain,
        public_url = excluded.public_url,
        android_package_name = excluded.android_package_name,
        android_sha256 = excluded.android_sha256,
+       apk_download_url = excluded.apk_download_url,
        updated_at = excluded.updated_at`
-  ).run(cleanDomain, cleanPublicUrl, cleanPkg, cleanSha, Date.now());
+  ).run(cleanDomain, cleanPublicUrl, cleanPkg, cleanSha, apkCheck.url, Date.now());
   logAdminAction(
     req.user.id,
     "update_server_config",
     "server_settings",
     "default",
-    `Updated domain (${cleanDomain || "auto"}) & APK AssetLinks (${cleanPkg})`
+    `Updated domain (${cleanDomain || "auto"}), APK link (${apkCheck.url ? "configured" : "unset"}) & AssetLinks (${cleanPkg})`
   );
   res.json({
     serverConfig: {
@@ -7834,6 +7898,21 @@ async function startServer() {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.json(links);
   });
+  const handleApkDownload = (_req, res) => {
+    const cfg = getServerDeploymentConfig();
+    if (cfg.apkDownloadUrl) {
+      res.redirect(302, cfg.apkDownloadUrl);
+      return;
+    }
+    const bundledApk = path8.resolve(process.cwd(), "public", "VIBE-TRIBE.apk");
+    if (fs7.existsSync(bundledApk)) {
+      res.download(bundledApk, "VIBE-TRIBE.apk");
+      return;
+    }
+    res.redirect(302, "/?install=1");
+  };
+  app.get("/download-apk", handleApkDownload);
+  app.get("/api/apk/download", handleApkDownload);
   app.get("/api/health", (_req, res) => {
     const cfg = getServerDeploymentConfig();
     const persistence = getPersistenceStatus();
@@ -7843,6 +7922,7 @@ async function startServer() {
       mode: isProd ? "production" : "development",
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
+      apkDownloadReady: Boolean(cfg.apkDownloadUrl),
       persistence: {
         mode: persistence.mode,
         connected: persistence.connected,

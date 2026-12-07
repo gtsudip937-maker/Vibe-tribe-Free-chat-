@@ -16,6 +16,7 @@ import {
   Headphones,
   Share2,
   Compass,
+  Download,
 } from 'lucide-react';
 import { getTranslations, isRtlLanguage } from './lib/i18n';
 import type {
@@ -28,6 +29,10 @@ import type {
 import { apiFetch, setAuthToken } from './utils/api';
 import { shouldClearAuthSessionOnError } from './lib/session';
 import { computeMobileSafeAreaFallbacks } from './lib/safeArea';
+import {
+  buildAppSharePayload,
+  isRunningInsideAndroidApkOrApp,
+} from './lib/apkDistribution';
 import {
   playCallRingtoneBurst,
   playMessageAlertSound,
@@ -52,6 +57,7 @@ import { SupportModal } from './components/SupportModal';
 import { ShareSheetModal } from './components/ShareSheetModal';
 import { VerifiedBlueBadge } from './components/VerifiedBlueBadge';
 import { NotificationsPanel } from './components/NotificationsPanel';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
 
@@ -148,6 +154,22 @@ export default function App() {
   const [userSearchLoading, setUserSearchLoading] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
+  const [apkDownloadReady, setApkDownloadReady] = useState<boolean>(false);
+  const [apkBannerDismissed, setApkBannerDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('vibetribe_apk_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [autoOpenInstallGuide] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('install') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [isInsideApkOrApp, setIsInsideApkOrApp] = useState<boolean>(true);
 
   const t = getTranslations(language);
   const rtl = isRtlLanguage(language);
@@ -174,6 +196,14 @@ export default function App() {
         window.matchMedia('(display-mode: standalone)').matches ||
         window.matchMedia('(display-mode: fullscreen)').matches ||
         Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+
+      setIsInsideApkOrApp(
+        isRunningInsideAndroidApkOrApp({
+          isStandalone,
+          userAgent: navigator.userAgent || '',
+          referrer: document.referrer || '',
+        })
+      );
 
       const safe = computeMobileSafeAreaFallbacks({
         innerWidth: window.innerWidth,
@@ -283,13 +313,16 @@ export default function App() {
   }
 
   async function handleShareApp() {
-    const appUrl = window.location.origin;
+    const payload = buildAppSharePayload({
+      origin: window.location.origin,
+      hasApkDownload: apkDownloadReady,
+    });
     try {
       if (navigator.share) {
         await navigator.share({
-          title: 'VIBE TRIBE — Your World, Your People.',
-          text: 'Join me on VIBE TRIBE by Sudip Dutta!',
-          url: appUrl,
+          title: payload.title,
+          text: payload.text,
+          url: payload.url,
         });
         return;
       }
@@ -297,10 +330,16 @@ export default function App() {
       // Fallback to clipboard copy
     }
     try {
-      await navigator.clipboard.writeText(appUrl);
-      notify('VIBE TRIBE link copied! Share it anywhere.');
+      await navigator.clipboard.writeText(
+        apkDownloadReady ? `${payload.url} | APK: ${payload.apkShareUrl}` : payload.url
+      );
+      notify(
+        apkDownloadReady
+          ? 'Website + APK link copied! Share it anywhere.'
+          : 'VIBE TRIBE link copied! Share it anywhere.'
+      );
     } catch {
-      notify(`Share link: ${appUrl}`);
+      notify(`Share link: ${payload.url}`);
     }
   }
 
@@ -476,8 +515,11 @@ export default function App() {
 
   useEffect(() => {
     refreshAll();
-    apiFetch<{ emailOtpConfigured: boolean }>('/api/auth/providers')
-      .then((d) => setEmailOtpConfigured(d.emailOtpConfigured))
+    apiFetch<{ emailOtpConfigured: boolean; apkDownloadReady?: boolean }>('/api/auth/providers')
+      .then((d) => {
+        setEmailOtpConfigured(d.emailOtpConfigured);
+        setApkDownloadReady(Boolean(d.apkDownloadReady));
+      })
       .catch(() => setEmailOtpConfigured(null));
   }, [authSessionKey]);
 
@@ -1063,6 +1105,47 @@ export default function App() {
         />
       ) : (
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-6">
+        {!isInsideApkOrApp && !apkBannerDismissed && (apkDownloadReady || autoOpenInstallGuide) && (
+          <div className="mb-4 rounded-2xl bg-gradient-to-r from-[#1A1336] via-[#21133A] to-[#2B1233] border border-pink-400/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src="/app-icon.png"
+                alt="VIBE TRIBE App"
+                className="w-9 h-9 rounded-xl object-cover ring-1 ring-white/15 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white truncate">Get the VIBE TRIBE Android App</p>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {apkDownloadReady
+                    ? 'Download the .APK directly or install full-screen on your home screen.'
+                    : 'Tap Install App to add VIBE TRIBE full-screen to your phone.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton
+                compact
+                apkDownloadReady={apkDownloadReady}
+                autoOpenInstall={autoOpenInstallGuide}
+              />
+              <button
+                type="button"
+                aria-label="Dismiss app download banner"
+                onClick={() => {
+                  setApkBannerDismissed(true);
+                  try {
+                    sessionStorage.setItem('vibetribe_apk_banner_dismissed', '1');
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeView === 'home' && (
           <HomeFeed
             t={t}
@@ -1199,6 +1282,7 @@ export default function App() {
             userStories={stories.filter((s) => s.userId === currentUser?.id)}
             userPosts={posts.filter((p) => p.userId === currentUser?.id)}
             language={language}
+            apkDownloadReady={apkDownloadReady}
             onChangeLanguage={handleChangeLanguage}
             onUserUpdated={(u) => setCurrentUser(u)}
             onRefreshPosts={refreshAll}
@@ -1225,6 +1309,7 @@ export default function App() {
             onBack={() => setActiveView('profile')}
             onNotify={notify}
             onEmailConfigChange={(configured) => setEmailOtpConfigured(configured)}
+            onApkConfigChange={(ready) => setApkDownloadReady(ready)}
           />
         )}
       </main>

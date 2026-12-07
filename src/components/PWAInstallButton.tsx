@@ -1,46 +1,75 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
+export function PWAInstallButton({
+  compact = false,
+  apkDownloadReady = false,
+  autoOpenInstall = false,
+}: {
+  compact?: boolean;
+  apkDownloadReady?: boolean;
+  autoOpenInstall?: boolean;
+}) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+
+  useEffect(() => {
+    if (autoOpenInstall && !isInstalled) {
+      setShowGuide(true);
+    }
+  }, [autoOpenInstall, isInstalled]);
 
   if (isInstalled) {
     return null;
   }
 
-  if (isInstallable) {
-    return (
-      <button
-        type="button"
-        onClick={install}
-        className={
-          compact
-            ? 'min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-violet-200 flex items-center gap-1.5 whitespace-nowrap'
-            : 'min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap'
-        }
-      >
-        <Download className="w-3.5 h-3.5" />
-        Install App
-      </button>
-    );
-  }
-
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setShowGuide(true)}
-        className={
-          compact
-            ? 'min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-violet-200 flex items-center gap-1.5 whitespace-nowrap'
-            : 'min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap'
-        }
-      >
-        <Smartphone className="w-3.5 h-3.5 text-pink-300" />
-        {isIOS ? 'Install on iPhone' : 'Install Android App'}
-      </button>
+    <div className="flex flex-wrap items-center gap-2">
+      {apkDownloadReady && !isIOS && (
+        <a
+          href="/download-apk"
+          download="VIBE-TRIBE.apk"
+          className={
+            compact
+              ? 'min-h-[36px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap'
+              : 'min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap'
+          }
+        >
+          <Download className="w-3.5 h-3.5" />
+          Download APK
+        </a>
+      )}
+
+      {isInstallable ? (
+        <button
+          type="button"
+          onClick={install}
+          className={
+            compact
+              ? 'min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-violet-200 flex items-center gap-1.5 whitespace-nowrap'
+              : apkDownloadReady && !isIOS
+                ? 'min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap'
+                : 'min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap'
+          }
+        >
+          <Download className="w-3.5 h-3.5" />
+          Install App
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setShowGuide(true)}
+          className={
+            compact
+              ? 'min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-violet-200 flex items-center gap-1.5 whitespace-nowrap'
+              : 'min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap'
+          }
+        >
+          <Smartphone className="w-3.5 h-3.5 text-pink-300" />
+          {isIOS ? 'Install on iPhone' : 'Install Android App'}
+        </button>
+      )}
 
       {showGuide && (
         <div
@@ -71,6 +100,23 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {apkDownloadReady && !isIOS && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#8B5CF6]/20 to-[#EC4899]/20 border border-pink-400/35 space-y-2.5">
+                <p className="text-xs font-semibold text-white">
+                  Direct Android `.APK` Installer Ready
+                </p>
+                <a
+                  href="/download-apk"
+                  download="VIBE-TRIBE.apk"
+                  className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  Download VIBE-TRIBE.apk
+                </a>
+              </div>
+            )}
+
             {isIOS ? (
               <ol className="text-xs text-slate-300 space-y-2 list-decimal list-inside leading-relaxed">
                 <li>Open VIBE TRIBE directly in Safari at <span className="font-mono text-white break-all">{typeof window !== 'undefined' ? window.location.origin : ''}</span>.</li>
@@ -137,6 +183,6 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

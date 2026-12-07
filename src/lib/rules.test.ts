@@ -99,6 +99,12 @@ import {
   ANDROID_STATUS_BAR_FALLBACK_PX,
   computeMobileSafeAreaFallbacks,
 } from './safeArea';
+import {
+  GITHUB_DEFAULT_APK_RELEASE_URL,
+  buildAppSharePayload,
+  isRunningInsideAndroidApkOrApp,
+  normalizeApkDownloadUrl,
+} from './apkDistribution';
 
 test('filters catalog has 20 categories and 220+ distinct filters (15 free + 205+ premium)', () => {
   assert.equal(INITIAL_FILTERS.length, 20);
@@ -725,4 +731,44 @@ test('mobile safe-area fallback protects header from Android status bar when Web
     }),
     { topPx: 47, bottomPx: 24 }
   );
+});
+
+test('APK distribution helpers normalize Google Drive/GitHub links, detect APK WebView, and build share payloads', () => {
+  assert.deepEqual(normalizeApkDownloadUrl(''), { valid: true, url: '' });
+  assert.equal(normalizeApkDownloadUrl('javascript:alert(1)').valid, false);
+  assert.equal(normalizeApkDownloadUrl('/../etc/passwd').valid, false);
+
+  assert.deepEqual(
+    normalizeApkDownloadUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing'),
+    {
+      valid: true,
+      url: 'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUvWxYz',
+    }
+  );
+  assert.deepEqual(normalizeApkDownloadUrl(GITHUB_DEFAULT_APK_RELEASE_URL), {
+    valid: true,
+    url: GITHUB_DEFAULT_APK_RELEASE_URL,
+  });
+
+  assert.equal(
+    isRunningInsideAndroidApkOrApp({
+      isStandalone: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel; wv) Chrome/126.0',
+    }),
+    true
+  );
+  assert.equal(
+    isRunningInsideAndroidApkOrApp({
+      isStandalone: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel) Chrome/126.0 Mobile Safari/537.36',
+    }),
+    false
+  );
+
+  const shareWithApk = buildAppSharePayload({
+    origin: 'https://vibe-tribe-3or6.onrender.com',
+    hasApkDownload: true,
+  });
+  assert.equal(shareWithApk.apkShareUrl, 'https://vibe-tribe-3or6.onrender.com/download-apk');
+  assert.ok(shareWithApk.text.includes('/download-apk'));
 });

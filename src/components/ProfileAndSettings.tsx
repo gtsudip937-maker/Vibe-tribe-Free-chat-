@@ -43,6 +43,7 @@ import { sanitizeBioLinks } from '../lib/bioLinks';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { formatSubscriptionDate, getRemainingDays } from '../lib/subscriptions';
 import { NICKNAME_DESIGNS } from '../lib/nicknames';
+import { buildAppSharePayload } from '../lib/apkDistribution';
 import { NicknameCreatorModal } from './NicknameCreatorModal';
 
 interface ProfileAndSettingsProps {
@@ -51,6 +52,7 @@ interface ProfileAndSettingsProps {
   userStories?: StoryItem[];
   userPosts?: FeedPost[];
   language: string;
+  apkDownloadReady?: boolean;
   onChangeLanguage: (langCode: string) => void;
   onUserUpdated: (user: UserProfile) => void;
   onRefreshPosts?: () => void;
@@ -85,6 +87,7 @@ export function ProfileAndSettings({
   userStories = [],
   userPosts = [],
   language,
+  apkDownloadReady = false,
   onChangeLanguage,
   onUserUpdated,
   onRefreshPosts,
@@ -1430,13 +1433,16 @@ export function ProfileAndSettings({
             <button
               type="button"
               onClick={async () => {
-                const shareUrl = window.location.origin;
+                const payload = buildAppSharePayload({
+                  origin: window.location.origin,
+                  hasApkDownload: apkDownloadReady,
+                });
                 try {
                   if (navigator.share) {
                     await navigator.share({
-                      title: 'VIBE TRIBE — Your World, Your People.',
-                      text: 'Join me on VIBE TRIBE by Sudip Dutta!',
-                      url: shareUrl,
+                      title: payload.title,
+                      text: payload.text,
+                      url: payload.url,
                     });
                     return;
                   }
@@ -1444,10 +1450,12 @@ export function ProfileAndSettings({
                   // Fallback to clipboard
                 }
                 try {
-                  await navigator.clipboard.writeText(shareUrl);
-                  onNotify('VIBE TRIBE link copied! Share it on WhatsApp or Instagram.');
+                  await navigator.clipboard.writeText(
+                    apkDownloadReady ? `${payload.url} | APK: ${payload.apkShareUrl}` : payload.url
+                  );
+                  onNotify('VIBE TRIBE app & APK link copied! Share it on WhatsApp or Instagram.');
                 } catch {
-                  onNotify(`Share link: ${shareUrl}`);
+                  onNotify(`Share link: ${payload.url}`);
                 }
               }}
               className="min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5"
@@ -1461,7 +1469,7 @@ export function ProfileAndSettings({
                 const shareUrl = window.location.origin;
                 try {
                   await navigator.clipboard.writeText(shareUrl);
-                  onNotify('App link copied to clipboard!');
+                  onNotify('Website link copied to clipboard!');
                 } catch {
                   onNotify(`Share link: ${shareUrl}`);
                 }
@@ -1469,7 +1477,23 @@ export function ProfileAndSettings({
               className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5"
             >
               <Copy className="w-3.5 h-3.5" />
-              Copy Link
+              Copy Web Link
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const apkUrl = `${window.location.origin}/download-apk`;
+                try {
+                  await navigator.clipboard.writeText(apkUrl);
+                  onNotify('Direct APK download link copied! Send it on WhatsApp or Telegram.');
+                } catch {
+                  onNotify(`APK link: ${apkUrl}`);
+                }
+              }}
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-200 flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Copy APK Link
             </button>
           </div>
         </div>
@@ -1481,10 +1505,10 @@ export function ProfileAndSettings({
               Install VIBE TRIBE Mobile App / APK Guide
             </h4>
             <p className="text-xs text-slate-400 mt-1">
-              Install directly on Android or iPhone home screen (full-screen app mode) or generate a signed .APK via PWABuilder / Bubblewrap.
+              Download the Android `.APK` directly or install full-screen right from Chrome / Safari.
             </p>
           </div>
-          <PWAInstallButton />
+          <PWAInstallButton apkDownloadReady={apkDownloadReady} />
         </div>
       </section>
 

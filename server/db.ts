@@ -677,6 +677,7 @@ db.exec(`
     public_url TEXT NOT NULL DEFAULT '',
     android_package_name TEXT NOT NULL DEFAULT 'com.vibetribe.app',
     android_sha256 TEXT NOT NULL DEFAULT '',
+    apk_download_url TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
   );
 `);
@@ -691,6 +692,7 @@ for (const alterSql of [
   "ALTER TABLE email_settings ADD COLUMN brevo_sender_email TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE email_settings ADD COLUMN webhook_url TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE email_settings ADD COLUMN webhook_secret_enc TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE server_settings ADD COLUMN apk_download_url TEXT NOT NULL DEFAULT '';",
 ]) {
   try {
     db.exec(alterSql);
@@ -704,6 +706,7 @@ export interface ServerDeploymentConfig {
   publicUrl: string;
   androidPackageName: string;
   androidSha256: string;
+  apkDownloadUrl: string;
   updatedAt: number;
 }
 
@@ -716,6 +719,7 @@ export function getServerDeploymentConfig(): ServerDeploymentConfig {
         public_url?: string;
         android_package_name?: string;
         android_sha256?: string;
+        apk_download_url?: string;
         updated_at?: number;
       }
     | undefined;
@@ -732,6 +736,7 @@ export function getServerDeploymentConfig(): ServerDeploymentConfig {
     publicUrl: (row?.public_url || envUrl || '').trim(),
     androidPackageName: (row?.android_package_name || process.env.ANDROID_PACKAGE_NAME || 'com.vibetribe.app').trim(),
     androidSha256: (row?.android_sha256 || process.env.ANDROID_SHA256_FINGERPRINTS || '').trim(),
+    apkDownloadUrl: (row?.apk_download_url || process.env.APK_DOWNLOAD_URL || '').trim(),
     updatedAt: Number(row?.updated_at || 0),
   };
 }

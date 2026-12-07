@@ -149,6 +149,23 @@ async function startServer() {
     res.json(links);
   });
 
+  // Permanent Android APK Download endpoint (redirects to Owner-configured APK URL, bundled file, or instant mobile install guide)
+  const handleApkDownload = (_req: express.Request, res: express.Response) => {
+    const cfg = getServerDeploymentConfig();
+    if (cfg.apkDownloadUrl) {
+      res.redirect(302, cfg.apkDownloadUrl);
+      return;
+    }
+    const bundledApk = path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk');
+    if (fs.existsSync(bundledApk)) {
+      res.download(bundledApk, 'VIBE-TRIBE.apk');
+      return;
+    }
+    res.redirect(302, '/?install=1');
+  };
+  app.get('/download-apk', handleApkDownload);
+  app.get('/api/apk/download', handleApkDownload);
+
   app.get('/api/health', (_req, res) => {
     const cfg = getServerDeploymentConfig();
     const persistence = getPersistenceStatus();
@@ -158,6 +175,7 @@ async function startServer() {
       mode: isProd ? 'production' : 'development',
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
+      apkDownloadReady: Boolean(cfg.apkDownloadUrl),
       persistence: {
         mode: persistence.mode,
         connected: persistence.connected,

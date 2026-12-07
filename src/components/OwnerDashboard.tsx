@@ -34,12 +34,14 @@ import type {
 } from '../types/vibe';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { formatSubscriptionDate, getRemainingDays } from '../lib/subscriptions';
+import { GITHUB_DEFAULT_APK_RELEASE_URL } from '../lib/apkDistribution';
 
 interface OwnerDashboardProps {
   currentUser: UserProfile | null;
   onBack: () => void;
   onNotify: (msg: string) => void;
   onEmailConfigChange?: (configured: boolean) => void;
+  onApkConfigChange?: (ready: boolean) => void;
 }
 
 interface OwnerSubscriptionRow {
@@ -157,6 +159,7 @@ interface OwnerOverviewData {
     publicUrl: string;
     androidPackageName: string;
     androidSha256: string;
+    apkDownloadUrl?: string;
     nodeEnv: string;
     distBuilt: boolean;
     dataDir: string;
@@ -172,7 +175,13 @@ interface OwnerOverviewData {
   };
 }
 
-export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigChange }: OwnerDashboardProps) {
+export function OwnerDashboard({
+  currentUser,
+  onBack,
+  onNotify,
+  onEmailConfigChange,
+  onApkConfigChange,
+}: OwnerDashboardProps) {
   const [data, setData] = useState<OwnerOverviewData | null>(null);
   const [section, setSection] = useState<'users' | 'premium' | 'reports' | 'payments' | 'email' | 'support' | 'deploy' | 'content' | 'logs'>('users');
   const [autoPickedSection, setAutoPickedSection] = useState(false);
@@ -245,6 +254,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
   const [publicUrlInput, setPublicUrlInput] = useState('');
   const [androidPackageInput, setAndroidPackageInput] = useState('com.vibetribe.app');
   const [androidSha256Input, setAndroidSha256Input] = useState('');
+  const [apkDownloadUrlInput, setApkDownloadUrlInput] = useState('');
   const [savingServerCfg, setSavingServerCfg] = useState(false);
 
   async function loadOverview() {
@@ -289,6 +299,8 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
         setPublicUrlInput(res.serverConfig.publicUrl || '');
         setAndroidPackageInput(res.serverConfig.androidPackageName || 'com.vibetribe.app');
         setAndroidSha256Input(res.serverConfig.androidSha256 || '');
+        setApkDownloadUrlInput(res.serverConfig.apkDownloadUrl || '');
+        onApkConfigChange?.(Boolean(res.serverConfig.apkDownloadUrl));
       }
       const pendingManualCount = (res.transactions || []).filter(
         (tx) =>
@@ -612,16 +624,18 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
     e.preventDefault();
     setSavingServerCfg(true);
     try {
-      await apiFetch('/api/owner/server-config', {
+      const saved = await apiFetch<{ serverConfig?: { apkDownloadUrl?: string } }>('/api/owner/server-config', {
         method: 'PUT',
         body: JSON.stringify({
           customDomain: customDomainInput,
           publicUrl: publicUrlInput,
           androidPackageName: androidPackageInput,
           androidSha256: androidSha256Input,
+          apkDownloadUrl: apkDownloadUrlInput,
         }),
       });
-      onNotify('Standalone domain & Android APK AssetLinks configuration saved!');
+      onApkConfigChange?.(Boolean(saved.serverConfig?.apkDownloadUrl));
+      onNotify('Domain, APK download link & AssetLinks settings saved!');
       loadOverview();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to save server configuration');
@@ -2476,6 +2490,54 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                       placeholder="AA:BB:CC:... (for TWA assetlinks)"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white font-mono placeholder:text-slate-500"
                     />
+                  </div>
+                </div>
+
+                {/* Public Android APK Download Link (Works for everyone visiting /download-apk or website) */}
+                <div className="p-4 rounded-2xl bg-[#0B0918] border border-emerald-400/25 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="owner-apk-download-url" className="text-xs font-bold text-emerald-200">
+                      Public Android `.APK` Download Link (Google Drive / GitHub Release)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setApkDownloadUrlInput(GITHUB_DEFAULT_APK_RELEASE_URL)}
+                      className="text-[11px] font-semibold text-violet-300 hover:text-white underline underline-offset-2"
+                    >
+                      Use GitHub Release APK Link
+                    </button>
+                  </div>
+                  <input
+                    id="owner-apk-download-url"
+                    type="url"
+                    value={apkDownloadUrlInput}
+                    onChange={(e) => setApkDownloadUrlInput(e.target.value)}
+                    placeholder="Paste Google Drive link or GitHub Releases VIBE-TRIBE.apk link"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                  />
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Google Drive share links are auto-converted into instant 1-tap APK downloads. Once saved, everyone opening your website sees a <strong>Download APK</strong> button, and your permanent APK share link is:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 px-3 py-2 rounded-lg bg-black/40 text-[11px] font-mono text-emerald-300 truncate">
+                      {typeof window !== 'undefined' ? `${window.location.origin}/download-apk` : '/download-apk'}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const apkLink = `${window.location.origin}/download-apk`;
+                        try {
+                          await navigator.clipboard.writeText(apkLink);
+                          onNotify('APK share link copied!');
+                        } catch {
+                          onNotify(apkLink);
+                        }
+                      }}
+                      className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy
+                    </button>
                   </div>
                 </div>
 
