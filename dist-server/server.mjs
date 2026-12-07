@@ -7868,9 +7868,14 @@ async function startServer() {
   const httpServer = http.createServer(app);
   attachWebSocketServer(httpServer);
   if (!isProd) {
+    const disableHmr = process.env.DISABLE_HMR === "true";
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer, path: "/__vite_hmr" },
+        ws: disableHmr ? false : void 0
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);
@@ -7889,6 +7894,12 @@ async function startServer() {
       res.sendFile(path8.join(distDir, "index.html"));
     });
   }
+  httpServer.on("error", (err) => {
+    console.error("HTTP server error:", err.message);
+    if (err.code === "EADDRINUSE") {
+      process.exit(1);
+    }
+  });
   httpServer.listen(port, host, () => {
     console.log(`VIBE TRIBE standalone server [${isProd ? "production" : "development"}] listening on http://${host}:${port}`);
   });
