@@ -79,11 +79,26 @@ import {
 } from './username';
 import { sanitizeBioLinks } from './bioLinks';
 import {
+  isResendSandboxOnly,
   normalizeGoogleAppPassword,
   maskGoogleAppPassword,
   resolveEmailDeliveryConfig,
 } from './emailConfig';
 import { generateSmartColorGrade } from './colorGrade';
+import {
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
+  buildSessionCookieHeader,
+  computeSessionExpiry,
+  parseCookieValue,
+  shouldClearAuthSessionOnError,
+  shouldExtendSession,
+} from './session';
+import {
+  ANDROID_GESTURE_BAR_FALLBACK_PX,
+  ANDROID_STATUS_BAR_FALLBACK_PX,
+  computeMobileSafeAreaFallbacks,
+} from './safeArea';
 
 test('filters catalog has 20 categories and 220+ distinct filters (15 free + 205+ premium)', () => {
   assert.equal(INITIAL_FILTERS.length, 20);
@@ -339,6 +354,54 @@ test('email OTP config prioritizes Owner Panel credentials over env secrets and 
     pass: 'supersecret-smtp-pass',
   });
 
+  const resolvedBrevo = resolveEmailDeliveryConfig({
+    ownerPanel: {
+      brevoApiKey: 'xkeysib-123456',
+      brevoSenderEmail: 'GTSudip937@Gmail.com',
+      resendApiKey: 're_sandbox_123',
+      smtpHost: 'smtp.hostinger.com',
+      smtpUser: 'noreply@vibetribe.in',
+      smtpPass: 'pass',
+    },
+    env: {},
+  });
+  assert.deepEqual(resolvedBrevo, {
+    provider: 'brevo',
+    source: 'owner-dashboard',
+    apiKey: 'xkeysib-123456',
+    senderEmail: 'gtsudip937@gmail.com',
+    senderName: 'VIBE TRIBE',
+  });
+  assert.equal(isResendSandboxOnly(resolvedBrevo), false);
+
+  const resolvedWebhook = resolveEmailDeliveryConfig({
+    ownerPanel: {
+      webhookUrl: 'https://script.google.com/macros/s/abc/exec',
+      webhookSecret: 'sec_99',
+      resendApiKey: 're_sandbox_123',
+    },
+    env: {},
+  });
+  assert.deepEqual(resolvedWebhook, {
+    provider: 'webhook',
+    source: 'owner-dashboard',
+    webhookUrl: 'https://script.google.com/macros/s/abc/exec',
+    webhookSecret: 'sec_99',
+    senderEmail: '',
+  });
+
+  const resendSandbox = resolveEmailDeliveryConfig({
+    ownerPanel: { resendApiKey: 're_test_123' },
+    env: {},
+  });
+  assert.equal(isResendSandboxOnly(resendSandbox), true);
+
+  const resendVerifiedDomain = resolveEmailDeliveryConfig({
+    ownerPanel: { resendApiKey: 're_live_123', resendFrom: 'VIBE TRIBE <otp@vibetribe.in>' },
+    env: {},
+  });
+  assert.equal(isResendSandboxOnly(resendVerifiedDomain), false);
+
   assert.equal(resolveEmailDeliveryConfig({ ownerPanel: null, env: {} }), null);
 });
 
@@ -549,6 +612,117 @@ test('notification helpers classify follow/like/comment/tag symbols, filter cate
   assert.equal(isNotificationNavigable(items[0]), true);
 });
 
+test('persistent session helpers compute 365-day sliding expiry, parse HttpOnly cookies, and keep login alive on transient errors', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(computeSessionExpiry(now), now + SESSION_TTL_MS);
+  assert.equal(shouldExtendSession(now + 340 * 24 * 60 * 60 * 1000, now), false);
+  assert.equal(shouldExtendSession(now + 200 * 24 * 60 * 60 * 1000, now), true);
+  assert.equal(shouldExtendSession(now - 1000, now), false);
 
+  assert.equal(shouldClearAuthSessionOnError({ status: 401 }), true);
+  assert.equal(shouldClearAuthSessionOnError({ status: 403 }), true);
+  assert.equal(shouldClearAuthSessionOnError({ status: 500 }), false);
+  assert.equal(shouldClearAuthSessionOnError({ status: 502 }), false);
+  assert.equal(shouldClearAuthSessionOnError({ status: 503 }), false);
+  assert.equal(shouldClearAuthSessionOnError(new Error('Failed to fetch')), false);
 
+  const cookieHeader = `foo=bar; ${SESSION_COOKIE_NAME}=tok%2B123%3D; other=val`;
+  assert.equal(parseCookieValue(cookieHeader, SESSION_COOKIE_NAME), 'tok+123=');
+  assert.equal(parseCookieValue(cookieHeader, 'missing'), undefined);
 
+  const httpsCookie = buildSessionCookieHeader({
+    value: 'abc123',
+    maxAgeSec: 31536000,
+    isSecureContext: true,
+  });
+  assert.ok(httpsCookie.includes('HttpOnly'));
+  assert.ok(httpsCookie.includes('SameSite=None'));
+  assert.ok(httpsCookie.includes('Secure'));
+  assert.ok(httpsCookie.includes('Partitioned'));
+  assert.ok(httpsCookie.includes('Max-Age=31536000'));
+
+  const httpLocalCookie = buildSessionCookieHeader({
+    value: 'abc123',
+    maxAgeSec: 31536000,
+    isSecureContext: false,
+  });
+  assert.ok(httpLocalCookie.includes('HttpOnly'));
+  assert.ok(httpLocalCookie.includes('SameSite=Lax'));
+  assert.equal(httpLocalCookie.includes('Secure'), false);
+});
+
+test('mobile safe-area fallback protects header from Android status bar when WebView reports 0px top inset', () => {
+  assert.deepEqual(
+    computeMobileSafeAreaFallbacks({
+      innerWidth: 1440,
+      innerHeight: 900,
+      screenHeight: 900,
+      measuredInsetTopPx: 0,
+      measuredInsetBottomPx: 0,
+      isStandalone: true,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0)',
+    }),
+    { topPx: 0, bottomPx: 0 }
+  );
+
+  assert.deepEqual(
+    computeMobileSafeAreaFallbacks({
+      innerWidth: 390,
+      innerHeight: 844,
+      screenHeight: 844,
+      measuredInsetTopPx: 0,
+      measuredInsetBottomPx: 0,
+      isStandalone: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel; wv)',
+    }),
+    {
+      topPx: ANDROID_STATUS_BAR_FALLBACK_PX,
+      bottomPx: ANDROID_GESTURE_BAR_FALLBACK_PX,
+    }
+  );
+
+  // Android edge-to-edge WebView with 56px bottom system nav bar (no URL bar) still gets top status-bar clearance
+  assert.deepEqual(
+    computeMobileSafeAreaFallbacks({
+      innerWidth: 390,
+      innerHeight: 788,
+      screenHeight: 844,
+      measuredInsetTopPx: 0,
+      measuredInsetBottomPx: 0,
+      isStandalone: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Realme) Chrome/126.0',
+    }),
+    {
+      topPx: ANDROID_STATUS_BAR_FALLBACK_PX,
+      bottomPx: 0,
+    }
+  );
+
+  // Regular mobile Chrome with browser URL bar + status bar (> 96px diff) should not get extra top padding
+  assert.deepEqual(
+    computeMobileSafeAreaFallbacks({
+      innerWidth: 390,
+      innerHeight: 700,
+      screenHeight: 844,
+      measuredInsetTopPx: 0,
+      measuredInsetBottomPx: 0,
+      isStandalone: false,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel) Chrome/126.0',
+    }),
+    { topPx: 0, bottomPx: 0 }
+  );
+
+  // OS-provided non-zero inset is preserved verbatim (at least 44px on standalone/WebView)
+  assert.deepEqual(
+    computeMobileSafeAreaFallbacks({
+      innerWidth: 390,
+      innerHeight: 844,
+      screenHeight: 844,
+      measuredInsetTopPx: 47,
+      measuredInsetBottomPx: 24,
+      isStandalone: true,
+      userAgent: 'Mozilla/5.0 (iPhone)',
+    }),
+    { topPx: 47, bottomPx: 24 }
+  );
+});

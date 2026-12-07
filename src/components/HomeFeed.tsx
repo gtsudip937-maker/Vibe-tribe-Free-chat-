@@ -2,9 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Heart,
-  ImagePlus,
   Plus,
-  Sparkles,
   Users,
   Download,
   MessageCircle,
@@ -19,8 +17,6 @@ import {
   VolumeX,
   UserPlus,
   Check,
-  Smile,
-  X,
   AtSign,
   PlusCircle,
 } from 'lucide-react';
@@ -32,18 +28,15 @@ import type {
   FeedPost,
   PostComment,
   StoryItem,
-  UserMentionTag,
   UserProfile,
 } from '../types/vibe';
 import { Avatar } from './Avatar';
-import { SongPicker, type SelectedSongValue } from './SongPicker';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
-import { PeopleTagPicker } from './PeopleTagPicker';
 import { NotificationCategoryBadge } from './NotificationsPanel';
 import { formatNotificationActorHandle } from '../lib/notifications';
 import { vibeSongPlayer } from '../utils/audioPlayer';
-import { apiFetch, formatRelativeTime, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
+import { apiFetch, formatRelativeTime, triggerDeviceDownload } from '../utils/api';
 
 interface HomeFeedProps {
   t: TranslationKeys;
@@ -97,19 +90,7 @@ export function HomeFeed({
   highlightedPostId,
 }: HomeFeedProps) {
   const [selectedInterest, setSelectedInterest] = useState('All Vibes');
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [caption, setCaption] = useState('');
-  const [postFiles, setPostFiles] = useState<File[]>([]);
-  const [postPreview, setPostPreview] = useState<string>('');
-  const [postTaggedUsers, setPostTaggedUsers] = useState<UserMentionTag[]>([]);
-  const [postSong, setPostSong] = useState<SelectedSongValue>({
-    songTitle: '',
-    songArtist: '',
-    songUrl: '',
-  });
-  const [posting, setPosting] = useState(false);
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
-  const postFileInputRef = useRef<HTMLInputElement | null>(null);
   const storyFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Post & Reel Comments + Pinning + GIF/Meme/Emoji Picker state
@@ -118,9 +99,7 @@ export function HomeFeed({
   const [loadingCommentsPost, setLoadingCommentsPost] = useState<string | null>(null);
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [submittingCommentPost, setSubmittingCommentPost] = useState<string | null>(null);
-  const [mediaPickerTarget, setMediaPickerTarget] = useState<
-    { kind: 'composer' } | { kind: 'comment'; postId: string } | null
-  >(null);
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<{ kind: 'comment'; postId: string } | null>(null);
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
   const isPremium = Boolean(currentUser?.isPremium || currentUser?.role === 'owner');
@@ -290,69 +269,6 @@ export function HomeFeed({
     }
   }
 
-  function handleSelectPostMedia(e: React.ChangeEvent<HTMLInputElement>) {
-    const selected = Array.from(e.target.files || []);
-    if (selected.length === 0) return;
-    setPostFiles(selected);
-    setPostPreview(URL.createObjectURL(selected[0]));
-    setComposerOpen(true);
-  }
-
-  function handleOpenDirectGalleryPost() {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    setComposerOpen(true);
-    postFileInputRef.current?.click();
-  }
-
-  async function handleCreatePost(e: React.FormEvent) {
-    e.preventDefault();
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    if (!caption.trim() && postFiles.length === 0) return;
-
-    setPosting(true);
-    try {
-      let mediaUrl = '';
-      let mediaType: 'image' | 'video' = 'image';
-      if (postFiles.length > 0) {
-        const up = await uploadFilesToCloud(postFiles, 'gallery', 'public');
-        mediaUrl = up.items[0].url;
-        mediaType = up.items[0].mediaType === 'video' ? 'video' : 'image';
-      }
-      await apiFetch('/api/social/posts', {
-        method: 'POST',
-        body: JSON.stringify({
-          caption,
-          mediaUrl,
-          mediaType,
-          filterName: 'Natural Glow',
-          taggedUserIds: postTaggedUsers.map((u) => u.id),
-          songTitle: postSong.songTitle,
-          songArtist: postSong.songArtist,
-          songUrl: postSong.songUrl,
-        }),
-      });
-      setCaption('');
-      setPostFiles([]);
-      setPostPreview('');
-      setPostTaggedUsers([]);
-      setPostSong({ songTitle: '', songArtist: '', songUrl: '' });
-      setComposerOpen(false);
-      vibeSongPlayer.stop();
-      onNotify('Post published to VIBE TRIBE!');
-      onRefresh();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to publish post');
-    } finally {
-      setPosting(false);
-    }
-  }
-
   const filteredPosts =
     selectedInterest === 'All Vibes'
       ? posts
@@ -452,144 +368,6 @@ export function HomeFeed({
               );
             })}
           </div>
-        </section>
-
-        {/* Compact Quick Post Bar (opens Phone Gallery / Storage directly or expands composer) */}
-        <section className="rounded-2xl bg-[#131026] border border-white/10 px-3.5 py-2.5">
-          <input
-            ref={postFileInputRef}
-            type="file"
-            accept="image/*,video/*"
-            multiple
-            onChange={handleSelectPostMedia}
-            className="sr-only"
-          />
-
-          {!composerOpen ? (
-            <div className="flex items-center gap-2.5">
-              <Avatar
-                src={currentUser?.avatarUrl}
-                name={currentUser?.displayName || 'Guest'}
-                size="xs"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (!currentUser) {
-                    onRequireAuth();
-                    return;
-                  }
-                  setComposerOpen(true);
-                }}
-                className="flex-1 h-9 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-left text-xs text-slate-400 hover:text-white truncate transition-colors"
-              >
-                Share a photo, reel, or song vibe...
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenDirectGalleryPost}
-                className="h-9 px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
-              >
-                <ImagePlus className="w-3.5 h-3.5" />
-                <span>Gallery</span>
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={handleCreatePost} className="space-y-3 pt-1">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">Create Post</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setComposerOpen(false);
-                    setPostFiles([]);
-                    setPostPreview('');
-                    setPostTaggedUsers([]);
-                  }}
-                  aria-label="Collapse post composer"
-                  className="p-1 text-slate-400 hover:text-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex items-start gap-3">
-                <Avatar
-                  src={currentUser?.avatarUrl}
-                  name={currentUser?.displayName || 'Guest'}
-                  size="sm"
-                />
-                <textarea
-                  rows={2}
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  placeholder="Write a caption for your post... Use @username to tag friends"
-                  className="flex-1 bg-[#0B0918] border border-white/10 rounded-2xl px-3.5 py-2 text-sm text-white placeholder:text-slate-500 resize-none"
-                />
-              </div>
-
-              {postPreview && (
-                <div className="relative rounded-2xl overflow-hidden max-h-64 bg-black">
-                  {postFiles[0]?.type.startsWith('video/') ? (
-                    <video src={postPreview} controls className="max-h-64 mx-auto" />
-                  ) : (
-                    <img src={postPreview} alt="Upload preview" className="max-h-64 w-full object-cover" />
-                  )}
-                </div>
-              )}
-
-              <PeopleTagPicker
-                label="Tag Friends / People (@username)"
-                selected={postTaggedUsers}
-                onChange={setPostTaggedUsers}
-                placeholder="Search @username to tag..."
-              />
-
-              <SongPicker
-                value={postSong}
-                onChange={setPostSong}
-                onNotify={onNotify}
-                compact
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => postFileInputRef.current?.click()}
-                    className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5"
-                  >
-                    <ImagePlus className="w-4 h-4 text-violet-300" />
-                    <span>{postPreview ? 'Change Media' : 'Open Gallery'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMediaPickerTarget({ kind: 'composer' })}
-                    className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5"
-                  >
-                    <Smile className="w-4 h-4 text-amber-300" />
-                    <span>GIF / Meme / Emoji</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('camera')}
-                    className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5"
-                  >
-                    <Sparkles className="w-4 h-4 text-pink-300" />
-                    <span>Studio Filters</span>
-                  </button>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={posting || (!caption.trim() && postFiles.length === 0)}
-                  className="min-h-[38px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-40"
-                >
-                  {posting ? 'Posting...' : 'Post Vibe'}
-                </button>
-              </div>
-            </form>
-          )}
         </section>
 
         {/* Trending Filter Row */}
@@ -1207,12 +985,8 @@ export function HomeFeed({
         onOpenStore={() => onNavigate('store')}
         onSelectToken={(token) => {
           if (!mediaPickerTarget) return;
-          if (mediaPickerTarget.kind === 'composer') {
-            setCaption((prev) => `${prev} ${token}`.trim());
-          } else {
-            const pid = mediaPickerTarget.postId;
-            setCommentInputs((prev) => ({ ...prev, [pid]: `${prev[pid] || ''} ${token}`.trim() }));
-          }
+          const pid = mediaPickerTarget.postId;
+          setCommentInputs((prev) => ({ ...prev, [pid]: `${prev[pid] || ''} ${token}`.trim() }));
           setMediaPickerTarget(null);
         }}
         onNotify={onNotify}

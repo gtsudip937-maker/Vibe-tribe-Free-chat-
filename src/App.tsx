@@ -25,7 +25,9 @@ import type {
   StoryItem,
   UserProfile,
 } from './types/vibe';
-import { apiFetch, formatRelativeTime, setAuthToken } from './utils/api';
+import { apiFetch, setAuthToken } from './utils/api';
+import { shouldClearAuthSessionOnError } from './lib/session';
+import { computeMobileSafeAreaFallbacks } from './lib/safeArea';
 import {
   playCallRingtoneBurst,
   playMessageAlertSound,
@@ -76,6 +78,7 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [authRestoring, setAuthRestoring] = useState<boolean>(true);
   const [appLocked, setAppLocked] = useState<boolean>(() => hasAppPinConfigured());
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<'otp' | 'password' | 'owner'>('password');
@@ -148,6 +151,95 @@ export default function App() {
 
   const t = getTranslations(language);
   const rtl = isRtlLanguage(language);
+  const currentUserIdRef = useRef<string | null>(null);
+  currentUserIdRef.current = currentUser?.id || null;
+
+  // Measure OS safe-area insets and apply Android edge-to-edge fallback so the status bar never overlaps header icons
+  useEffect(() => {
+    const updateSafeArea = () => {
+      const probe = document.createElement('div');
+      probe.style.position = 'fixed';
+      probe.style.top = '0';
+      probe.style.left = '-9999px';
+      probe.style.visibility = 'hidden';
+      probe.style.paddingTop = 'env(safe-area-inset-top, 0px)';
+      probe.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+      document.body.appendChild(probe);
+      const computed = window.getComputedStyle(probe);
+      const measuredTop = parseFloat(computed.paddingTop) || 0;
+      const measuredBottom = parseFloat(computed.paddingBottom) || 0;
+      probe.remove();
+
+      const isStandalone =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches ||
+        Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+
+      const safe = computeMobileSafeAreaFallbacks({
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        screenHeight: window.screen?.height || 0,
+        measuredInsetTopPx: measuredTop,
+        measuredInsetBottomPx: measuredBottom,
+        isStandalone,
+        userAgent: navigator.userAgent || '',
+        referrer: document.referrer || '',
+      });
+
+      document.documentElement.style.setProperty(
+        '--vt-safe-top',
+        safe.topPx > 0 ? `${safe.topPx}px` : 'env(safe-area-inset-top, 0px)'
+      );
+      document.documentElement.style.setProperty(
+        '--vt-safe-bottom',
+        safe.bottomPx > 0 ? `${safe.bottomPx}px` : 'env(safe-area-inset-bottom, 0px)'
+      );
+    };
+
+    updateSafeArea();
+    window.addEventListener('resize', updateSafeArea);
+    window.addEventListener('orientationchange', updateSafeArea);
+    return () => {
+      window.removeEventListener('resize', updateSafeArea);
+      window.removeEventListener('orientationchange', updateSafeArea);
+    };
+  }, []);
+
+  // Automatically restore persistent session via HttpOnly cookie on load/reload (never logs out on transient 5xx/offline)
+  useEffect(() => {
+    let cancelled = false;
+    async function restoreSession(attempt = 0) {
+      try {
+        const res = await apiFetch<{ user: UserProfile }>('/api/auth/me');
+        if (cancelled) return;
+        setCurrentUser(res.user);
+        if (res.user.language) {
+          setLanguage(res.user.language);
+        }
+        setAuthRestoring(false);
+      } catch (err) {
+        if (cancelled) return;
+        if (shouldClearAuthSessionOnError(err)) {
+          setAuthToken(null);
+          setToken(null);
+          setCurrentUser(null);
+          setAuthRestoring(false);
+          return;
+        }
+        if (attempt < 2) {
+          window.setTimeout(() => {
+            if (!cancelled) void restoreSession(attempt + 1);
+          }, (attempt + 1) * 1400);
+          return;
+        }
+        setAuthRestoring(false);
+      }
+    }
+    void restoreSession(0);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const q = userSearchQuery.trim();
@@ -303,7 +395,7 @@ export default function App() {
       // Ignore
     }
 
-    if (token) {
+    if (token || currentUserIdRef.current) {
       try {
         const [nf, convRes] = await Promise.all([
           apiFetch<{ notifications: AppNotification[] }>('/api/chat/notifications'),
@@ -380,16 +472,18 @@ export default function App() {
     }
   }
 
+  const authSessionKey = currentUser?.id || token || '';
+
   useEffect(() => {
     refreshAll();
     apiFetch<{ emailOtpConfigured: boolean }>('/api/auth/providers')
       .then((d) => setEmailOtpConfigured(d.emailOtpConfigured))
       .catch(() => setEmailOtpConfigured(null));
-  }, [token]);
+  }, [authSessionKey]);
 
-  // Real-time WebSocket Lifecycle
+  // Real-time WebSocket Lifecycle (authenticates via in-memory token or HttpOnly session cookie)
   useEffect(() => {
-    if (!token) {
+    if (!authSessionKey) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -399,7 +493,10 @@ export default function App() {
     }
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const socket = new WebSocket(`${proto}://${window.location.host}/ws?token=${encodeURIComponent(token)}`);
+    const wsUrl = token
+      ? `${proto}://${window.location.host}/ws?token=${encodeURIComponent(token)}`
+      : `${proto}://${window.location.host}/ws`;
+    const socket = new WebSocket(wsUrl);
     wsRef.current = socket;
     setWsState(socket);
 
@@ -479,7 +576,7 @@ export default function App() {
       wsRef.current = null;
       setWsState(null);
     };
-  }, [token]);
+  }, [authSessionKey]);
 
   function handleIntroDone() {
     try {
@@ -549,10 +646,13 @@ export default function App() {
       <AppLockOverlay locked={appLocked} onUnlock={() => setAppLocked(false)} />
       <OfflineIndicator />
 
-      {/* Top Navigation Bar (Instagram-inspired ergonomics with VIBE TRIBE · Sudip Dutta branding) */}
+      {/* Top Navigation Bar (with safe-area top padding so mobile status bars never overlap header icons) */}
       {!hideOuterChrome && (
-      <header className="sticky top-0 z-30 h-14 md:h-16 bg-[#0E0C20]/90 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
+      <header
+        style={{ paddingTop: 'var(--vt-safe-top)' }}
+        className="sticky top-0 z-30 bg-[#0E0C20]/95 backdrop-blur-md border-b border-white/10"
+      >
+        <div className="max-w-7xl mx-auto min-h-[60px] md:h-16 pt-1.5 pb-1 md:py-0 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
             <button
               type="button"
@@ -742,6 +842,10 @@ export default function App() {
                   {currentUser.isPremium && <VerifiedBlueBadge size="xs" />}
                 </span>
               </button>
+            ) : authRestoring ? (
+              <span className="h-9 px-3 rounded-xl bg-white/5 border border-white/10 text-xs font-medium text-slate-300 flex items-center whitespace-nowrap shrink-0">
+                ...
+              </span>
             ) : (
               <button
                 type="button"
@@ -798,7 +902,12 @@ export default function App() {
         <div
           role="listbox"
           aria-label="User search results"
-          className="fixed top-28 lg:top-16 right-4 left-4 sm:left-auto sm:w-96 z-40 rounded-2xl bg-[#15112B] border border-white/15 shadow-2xl p-3 space-y-2"
+          style={{
+            top: mobileSearchOpen
+              ? 'calc(7.25rem + var(--vt-safe-top))'
+              : 'calc(4rem + var(--vt-safe-top))',
+          }}
+          className="fixed right-4 left-4 sm:left-auto sm:w-96 z-40 rounded-2xl bg-[#15112B] border border-white/15 shadow-2xl p-3 space-y-2"
         >
           <div className="flex items-center justify-between px-1">
             <span className="text-[11px] font-semibold text-violet-300">
@@ -953,7 +1062,7 @@ export default function App() {
           }}
         />
       ) : (
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-6">
         {activeView === 'home' && (
           <HomeFeed
             t={t}
@@ -1155,8 +1264,10 @@ export default function App() {
       {!hideOuterChrome && (
       <nav
         aria-label="Bottom Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#110D22]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 items-center px-1"
+        style={{ paddingBottom: 'var(--vt-safe-bottom)' }}
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#110D22]/95 backdrop-blur-md border-t border-white/10"
       >
+        <div className="h-16 grid grid-cols-5 items-center px-1">
         {(
           [
             { id: 'home', label: t.navHome, Icon: Home, primary: false },
@@ -1201,6 +1312,7 @@ export default function App() {
             </button>
           );
         })}
+        </div>
       </nav>
       )}
 
@@ -1280,7 +1392,8 @@ export default function App() {
       {alertBanner && activeView !== 'chats' && (
         <div
           role="alert"
-          className="fixed top-4 right-4 left-4 sm:left-auto sm:w-80 z-50 rounded-2xl bg-[#1A1336]/95 backdrop-blur-md border border-pink-400/50 shadow-2xl p-3.5 flex items-center justify-between gap-3"
+          style={{ top: 'calc(1rem + var(--vt-safe-top))' }}
+          className="fixed right-4 left-4 sm:left-auto sm:w-80 z-50 rounded-2xl bg-[#1A1336]/95 backdrop-blur-md border border-pink-400/50 shadow-2xl p-3.5 flex items-center justify-between gap-3"
         >
           <div className="min-w-0">
             <p className="text-xs font-bold text-white truncate">{alertBanner.title}</p>
@@ -1319,7 +1432,8 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-sm px-4 py-2.5 rounded-2xl bg-[#1E163B]/95 backdrop-blur-md border border-violet-400/40 shadow-2xl text-xs font-medium text-white text-center"
+          style={{ top: 'calc(1rem + var(--vt-safe-top))' }}
+          className="fixed left-1/2 -translate-x-1/2 z-50 max-w-sm px-4 py-2.5 rounded-2xl bg-[#1E163B]/95 backdrop-blur-md border border-violet-400/40 shadow-2xl text-xs font-medium text-white text-center"
         >
           {toast}
         </div>

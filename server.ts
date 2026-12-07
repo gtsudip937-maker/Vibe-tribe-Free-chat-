@@ -68,9 +68,10 @@ async function startServer() {
       });
       if (check.allowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Requested-With');
       }
     }
 
@@ -109,6 +110,9 @@ async function startServer() {
       });
       const hasBearerAuth =
         typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+      const hasCookieSession =
+        typeof req.headers.cookie === 'string' && req.headers.cookie.includes('vt_session=');
+      const hasCustomHeader = Boolean(req.headers['x-requested-with']);
       const originDecision = isOriginAllowedForRequest({
         origin,
         host: reqHost,
@@ -116,7 +120,7 @@ async function startServer() {
         allowedOrigins,
       });
 
-      if (!originDecision.allowed) {
+      if (!originDecision.allowed || (hasCookieSession && !origin && !hasCustomHeader && !hasBearerAuth)) {
         res.status(403).json({ error: 'Cross-origin mutation blocked by security policy.' });
         return;
       }

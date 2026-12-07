@@ -16,6 +16,8 @@ import {
   sanitizeUserPublic,
   verifyPassword,
   extractBearerToken,
+  setSessionCookie,
+  clearSessionCookie,
   encryptSecret,
   decryptSecret,
   type AuthedRequest,
@@ -32,6 +34,7 @@ import {
   validateUsernameFormat,
 } from '../../src/lib/username.ts';
 import {
+  isResendSandboxOnly,
   maskGoogleAppPassword,
   resolveEmailDeliveryConfig,
   type EmailConfigResolution,
@@ -57,6 +60,11 @@ interface EmailSettingsDbRow {
   gmail_user: string;
   gmail_app_password_enc: string;
   resend_api_key_enc: string;
+  resend_from?: string;
+  brevo_api_key_enc?: string;
+  brevo_sender_email?: string;
+  webhook_url?: string;
+  webhook_secret_enc?: string;
   smtp_host?: string;
   smtp_port?: number;
   smtp_user?: string;
@@ -68,6 +76,11 @@ export function writeEmailSettingsBackup(payload: {
   gmailUser: string;
   gmailAppPasswordEnc: string;
   resendApiKeyEnc: string;
+  resendFrom?: string;
+  brevoApiKeyEnc?: string;
+  brevoSenderEmail?: string;
+  webhookUrl?: string;
+  webhookSecretEnc?: string;
   smtpHost?: string;
   smtpPort?: number;
   smtpUser?: string;
@@ -104,7 +117,7 @@ export function clearEmailSettingsBackup() {
 function readEmailSettingsRow(): EmailSettingsDbRow | undefined {
   let dbRow = db
     .prepare(
-      "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at FROM email_settings WHERE id = 'default'"
+      "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from, brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at FROM email_settings WHERE id = 'default'"
     )
     .get() as EmailSettingsDbRow | undefined;
 
@@ -115,6 +128,11 @@ function readEmailSettingsRow(): EmailSettingsDbRow | undefined {
           gmailUser?: string;
           gmailAppPasswordEnc?: string;
           resendApiKeyEnc?: string;
+          resendFrom?: string;
+          brevoApiKeyEnc?: string;
+          brevoSenderEmail?: string;
+          webhookUrl?: string;
+          webhookSecretEnc?: string;
           smtpHost?: string;
           smtpPort?: number;
           smtpUser?: string;
@@ -123,19 +141,37 @@ function readEmailSettingsRow(): EmailSettingsDbRow | undefined {
         };
         const passDecrypted = raw.gmailAppPasswordEnc ? decryptSecret(raw.gmailAppPasswordEnc) : '';
         const resendDecrypted = raw.resendApiKeyEnc ? decryptSecret(raw.resendApiKeyEnc) : '';
+        const brevoDecrypted = raw.brevoApiKeyEnc ? decryptSecret(raw.brevoApiKeyEnc) : '';
+        const webhookSecretDecrypted = raw.webhookSecretEnc ? decryptSecret(raw.webhookSecretEnc) : '';
         const smtpPassDecrypted = raw.smtpPassEnc ? decryptSecret(raw.smtpPassEnc) : '';
-        if (passDecrypted || resendDecrypted || (raw.smtpHost && raw.smtpUser && smtpPassDecrypted)) {
+        if (
+          passDecrypted ||
+          resendDecrypted ||
+          (brevoDecrypted && raw.brevoSenderEmail) ||
+          raw.webhookUrl ||
+          (raw.smtpHost && raw.smtpUser && smtpPassDecrypted)
+        ) {
           const ts = raw.updatedAt || Date.now();
           const reEncPass = passDecrypted ? encryptSecret(passDecrypted) : '';
           const reEncResend = resendDecrypted ? encryptSecret(resendDecrypted) : '';
+          const reEncBrevo = brevoDecrypted ? encryptSecret(brevoDecrypted) : '';
+          const reEncWebhookSecret = webhookSecretDecrypted ? encryptSecret(webhookSecretDecrypted) : '';
           const reEncSmtpPass = smtpPassDecrypted ? encryptSecret(smtpPassDecrypted) : '';
           db.prepare(
-            `INSERT OR REPLACE INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
-             VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT OR REPLACE INTO email_settings (
+               id, gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from,
+               brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc,
+               smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at
+             ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             raw.gmailUser || '',
             reEncPass,
             reEncResend,
+            raw.resendFrom || '',
+            reEncBrevo,
+            raw.brevoSenderEmail || '',
+            raw.webhookUrl || '',
+            reEncWebhookSecret,
             raw.smtpHost || '',
             Number(raw.smtpPort || 465),
             raw.smtpUser || '',
@@ -147,6 +183,11 @@ function readEmailSettingsRow(): EmailSettingsDbRow | undefined {
             gmail_user: raw.gmailUser || '',
             gmail_app_password_enc: reEncPass,
             resend_api_key_enc: reEncResend,
+            resend_from: raw.resendFrom || '',
+            brevo_api_key_enc: reEncBrevo,
+            brevo_sender_email: raw.brevoSenderEmail || '',
+            webhook_url: raw.webhookUrl || '',
+            webhook_secret_enc: reEncWebhookSecret,
             smtp_host: raw.smtpHost || '',
             smtp_port: Number(raw.smtpPort || 465),
             smtp_user: raw.smtpUser || '',
@@ -171,6 +212,12 @@ function getResolvedEmailConfig(): ResolvedEmailConfig | null {
   const dbResendKey = dbRow?.resend_api_key_enc
     ? decryptSecret(dbRow.resend_api_key_enc).trim()
     : '';
+  const dbBrevoKey = dbRow?.brevo_api_key_enc
+    ? decryptSecret(dbRow.brevo_api_key_enc).trim()
+    : '';
+  const dbWebhookSecret = dbRow?.webhook_secret_enc
+    ? decryptSecret(dbRow.webhook_secret_enc).trim()
+    : '';
   const dbSmtpPass = dbRow?.smtp_pass_enc
     ? decryptSecret(dbRow.smtp_pass_enc).trim()
     : '';
@@ -178,9 +225,14 @@ function getResolvedEmailConfig(): ResolvedEmailConfig | null {
   return resolveEmailDeliveryConfig({
     ownerPanel: dbRow
       ? {
+          brevoApiKey: dbBrevoKey,
+          brevoSenderEmail: dbRow.brevo_sender_email,
+          webhookUrl: dbRow.webhook_url,
+          webhookSecret: dbWebhookSecret,
           gmailUser: dbRow.gmail_user,
           gmailAppPassword: dbGmailPass,
           resendApiKey: dbResendKey,
+          resendFrom: dbRow.resend_from,
           smtpHost: dbRow.smtp_host,
           smtpPort: dbRow.smtp_port,
           smtpUser: dbRow.smtp_user,
@@ -188,6 +240,11 @@ function getResolvedEmailConfig(): ResolvedEmailConfig | null {
         }
       : null,
     env: {
+      brevoApiKey: process.env.BREVO_API_KEY,
+      brevoSenderEmail: process.env.BREVO_SENDER_EMAIL,
+      brevoSenderName: process.env.BREVO_SENDER_NAME,
+      webhookUrl: process.env.EMAIL_WEBHOOK_URL,
+      webhookSecret: process.env.EMAIL_WEBHOOK_SECRET,
       gmailUser: process.env.GMAIL_USER,
       gmailAppPassword: process.env.GMAIL_APP_PASSWORD,
       smtpHost: process.env.SMTP_HOST,
@@ -261,6 +318,11 @@ export async function verifyGmailSmtpCredentials(gmailUser: string, gmailAppPass
           'Gmail rejected this App Password (535). Make sure 2-Step Verification is ON for that Gmail account and paste the exact 16-character Google App Password (not your regular Gmail password).'
         );
       }
+      if (/timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH/i.test(msg2)) {
+        throw new Error(
+          'Unable to verify Gmail SMTP login: Connection timeout. Render & cloud servers block outbound SMTP ports 465/587. Use Brevo HTTPS API (free 300/day, no domain needed) or Gmail Apps Script HTTPS Relay right above instead — both run on HTTPS port 443 and never time out.'
+        );
+      }
       throw new Error(`Unable to verify Gmail SMTP login: ${msg2}`);
     }
   }
@@ -286,12 +348,67 @@ export async function verifyCustomSmtpCredentials(
   });
   try {
     await t.verify();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to connect to SMTP server.';
+    if (/timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH/i.test(msg)) {
+      throw new Error(
+        `SMTP check failed (${msg}). Note: Render Free Tier & many cloud hosts block outbound SMTP ports 465/587 — use Brevo HTTPS API or Gmail Apps Script HTTPS Relay (port 443) instead.`
+      );
+    }
+    throw err;
   } finally {
     try {
       t.close();
     } catch {
       // Ignore
     }
+  }
+}
+
+export async function verifyBrevoCredentials(apiKey: string): Promise<{ email?: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch('https://api.brevo.com/v3/account', {
+      method: 'GET',
+      headers: {
+        'api-key': apiKey.trim(),
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const body = await res.text();
+      if (res.status === 401) {
+        throw new Error('Brevo rejected this API Key (401). Copy the v3 SMTP/Transactional API key (xkeysib-...) from Brevo > SMTP & API > API Keys.');
+      }
+      throw new Error(`Brevo API check failed (${res.status}): ${body.slice(0, 180)}`);
+    }
+    const data = (await res.json()) as { email?: string };
+    return { email: data.email };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function validateEmailWebhookUrl(rawUrl: string): { valid: boolean; cleanUrl: string; error?: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return { valid: false, cleanUrl: '', error: 'Webhook URL is required.' };
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return {
+        valid: false,
+        cleanUrl: trimmed,
+        error: 'HTTPS Email Relay URL must start with https:// (for example https://script.google.com/macros/s/.../exec).',
+      };
+    }
+    return { valid: true, cleanUrl: parsed.toString() };
+  } catch {
+    return { valid: false, cleanUrl: trimmed, error: 'Enter a valid HTTPS Email Relay URL.' };
   }
 }
 
@@ -303,14 +420,30 @@ export function getEmailDeliveryStatus() {
   const dbResendKey = dbRow?.resend_api_key_enc
     ? decryptSecret(dbRow.resend_api_key_enc).trim()
     : '';
+  const dbBrevoKey = dbRow?.brevo_api_key_enc
+    ? decryptSecret(dbRow.brevo_api_key_enc).trim()
+    : '';
+  const dbWebhookSecret = dbRow?.webhook_secret_enc
+    ? decryptSecret(dbRow.webhook_secret_enc).trim()
+    : '';
   const dbSmtpPass = dbRow?.smtp_pass_enc
     ? decryptSecret(dbRow.smtp_pass_enc).trim()
     : '';
 
   const cfg = getResolvedEmailConfig();
+  const sandboxOnly = Boolean(cfg && isResendSandboxOnly(cfg));
+  const externalOtpReady = Boolean(cfg && !sandboxOnly);
+  const savedBrevoInOwnerPanel = Boolean(dbBrevoKey && (dbRow?.brevo_sender_email || '').trim());
+  const savedWebhookInOwnerPanel = Boolean((dbRow?.webhook_url || '').trim());
   const savedSmtpInOwnerPanel = Boolean((dbRow?.smtp_host || '').trim() && (dbRow?.smtp_user || '').trim() && dbSmtpPass);
   const savedAppPasswordInOwnerPanel = Boolean((dbRow?.gmail_user || '').trim() && dbGmailPass);
-  const savedInOwnerPanel = Boolean(savedSmtpInOwnerPanel || savedAppPasswordInOwnerPanel || dbResendKey);
+  const savedInOwnerPanel = Boolean(
+    savedBrevoInOwnerPanel ||
+      savedWebhookInOwnerPanel ||
+      savedSmtpInOwnerPanel ||
+      savedAppPasswordInOwnerPanel ||
+      dbResendKey
+  );
 
   const activePass =
     dbGmailPass ||
@@ -320,11 +453,20 @@ export function getEmailDeliveryStatus() {
 
   return {
     configured: Boolean(cfg),
+    externalOtpReady,
+    sandboxOnly,
     provider: cfg?.provider || null,
     source: cfg?.source || null,
     savedInOwnerPanel,
+    savedBrevoInOwnerPanel,
+    savedWebhookInOwnerPanel,
     savedAppPasswordInOwnerPanel,
     savedSmtpInOwnerPanel,
+    hasBrevoApiKey: Boolean(dbBrevoKey || process.env.BREVO_API_KEY?.trim()),
+    brevoSenderEmail: dbRow?.brevo_sender_email || process.env.BREVO_SENDER_EMAIL || '',
+    webhookUrl: dbRow?.webhook_url || process.env.EMAIL_WEBHOOK_URL || '',
+    hasWebhookSecret: Boolean(dbWebhookSecret || process.env.EMAIL_WEBHOOK_SECRET?.trim()),
+    resendFrom: dbRow?.resend_from || process.env.RESEND_FROM || '',
     smtpHost: dbRow?.smtp_host || process.env.SMTP_HOST || '',
     smtpPort: Number(dbRow?.smtp_port || process.env.SMTP_PORT || 465),
     smtpUser: dbRow?.smtp_user || process.env.SMTP_USER || '',
@@ -483,6 +625,81 @@ export async function sendRealEmailOtp(toEmail: string, code: string, purpose: s
     return;
   }
 
+  if (cfg.provider === 'brevo') {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': cfg.apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: cfg.senderName || 'VIBE TRIBE', email: cfg.senderEmail },
+          to: [{ email: toEmail }],
+          subject,
+          textContent: text,
+          htmlContent: html,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`Brevo email delivery failed (${res.status}): ${errText}`);
+      }
+      return;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  if (cfg.provider === 'webhook') {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(cfg.webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(cfg.webhookSecret ? { 'X-Webhook-Secret': cfg.webhookSecret } : {}),
+        },
+        body: JSON.stringify({
+          to: toEmail,
+          subject,
+          text,
+          html,
+          code,
+          purpose,
+          secret: cfg.webhookSecret || undefined,
+        }),
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      const bodyText = await res.text();
+      if (!res.ok) {
+        throw new Error(`HTTPS Email Relay failed (${res.status}): ${bodyText.slice(0, 180)}`);
+      }
+      if (bodyText.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(bodyText) as { ok?: boolean; error?: string };
+          if (parsed.ok === false) {
+            throw new Error(parsed.error || 'HTTPS Email Relay rejected the request.');
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && !parseErr.message.includes('JSON')) {
+            throw parseErr;
+          }
+        }
+      }
+      return;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   if (cfg.provider === 'resend') {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -502,7 +719,7 @@ export async function sendRealEmailOtp(toEmail: string, code: string, purpose: s
       const errText = await res.text();
       if (errText.includes('only send testing emails to your own email address')) {
         throw new Error(
-          'Resend onboarding@resend.dev sirf owner email par test bhej sakta hai. New users ke Gmail par OTP bhejne ke liye Owner Admin > Gmail OTP me apna Gmail + 16-character Google App Password save karein.'
+          'Resend onboarding@resend.dev sirf owner email par test bhej sakta hai. New users ko OTP bhejne ke liye Owner Admin > Email & SMTP me Brevo API Key (free 300/day, no domain needed) ya Gmail HTTPS Relay (Google Apps Script) save karein.'
         );
       }
       throw new Error(`Resend email delivery failed: ${errText}`);
@@ -514,7 +731,8 @@ authRouter.get('/providers', (_req, res) => {
   const status = getEmailDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
   res.json({
-    emailOtpConfigured: status.configured,
+    emailOtpConfigured: status.externalOtpReady,
+    resendSandboxOnly: status.sandboxOnly,
     emailProvider: status.provider,
     razorpayConfigured,
     directAccountSignupAvailable: true,
@@ -635,7 +853,17 @@ authRouter.post('/send-email-otp', async (req, res) => {
     res.status(503).json({
       code: 'EMAIL_OTP_NOT_CONFIGURED',
       error:
-        'Gmail OTP delivery is not configured yet. Open Owner Admin > Gmail OTP (or Settings > Secrets) and save your Gmail address + 16-character Google App Password.',
+        'Email OTP delivery is not configured yet. Open Owner Admin > Email & SMTP and configure Brevo HTTPS API or Gmail HTTPS Relay (or sign up directly via Account tab).',
+    });
+    return;
+  }
+
+  const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || 'gtsudip937@gmail.com');
+  if (emailStatus.sandboxOnly && cleanEmail !== ownerEmailNorm) {
+    res.status(503).json({
+      code: 'EMAIL_SANDBOX_ONLY',
+      error:
+        'Resend onboarding@resend.dev sirf owner email par test bhej sakta hai. New users ke email par OTP bhejne ke liye Owner Admin > Email & SMTP me Brevo API Key (free, no domain needed) ya Gmail HTTPS Relay add karein — ya bina OTP ke Create Account use karein.',
     });
     return;
   }
@@ -672,11 +900,14 @@ authRouter.post('/send-email-otp', async (req, res) => {
       'INSERT INTO email_otp_codes (id, email, code_hash, purpose, attempts, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
     ).run(`eotp_${crypto.randomUUID()}`, cleanEmail, codeHash, normalizedPurpose, expiresAt, now);
 
-    recordSecurityEvent(null, 'email_otp_sent', ip, `Sent Gmail OTP (${normalizedPurpose}) to ${cleanEmail}`);
+    recordSecurityEvent(null, 'email_otp_sent', ip, `Sent Email OTP (${normalizedPurpose}) to ${cleanEmail}`);
     res.json({ ok: true, email: cleanEmail, expiresInSec: 300, resendCooldownSec: 60 });
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Failed to send Email OTP.';
+    const isBlocked = /timeout|ETIMEDOUT|ECONNREFUSED|onboarding@resend\.dev|only send testing emails/i.test(errMsg);
     res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to send Gmail OTP.',
+      code: isBlocked ? 'EMAIL_DELIVERY_BLOCKED' : 'EMAIL_SEND_FAILED',
+      error: errMsg,
     });
   }
 });
@@ -760,6 +991,7 @@ authRouter.post('/verify-email-otp', (req, res) => {
   }
 
   const token = createSession(user.id);
+  setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, 'email_otp_login', req.ip, `Verified Email OTP login for ${cleanEmail}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
@@ -902,6 +1134,7 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
 
   const token = createSession(user.id);
+  setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, 'password_reset_email_otp', ip, `Password reset via Gmail OTP for ${cleanEmail}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
@@ -992,10 +1225,10 @@ authRouter.post('/register', (req, res) => {
     }
   }
 
-  // Verify real 6-digit Email OTP only when an independent Email/SMTP transport is active;
-  // otherwise allow standalone direct Username + Email + Password account creation on VIBE TRIBE.
+  // Verify real 6-digit Email OTP only when an external-recipient Email transport is active;
+  // if no email transport or only Resend sandbox (onboarding@resend.dev) is set, allow standalone signup cleanly.
   const activeEmailCfg = getResolvedEmailConfig();
-  if (activeEmailCfg) {
+  if (activeEmailCfg && !isResendSandboxOnly(activeEmailCfg)) {
     const cleanOtp = (emailOtp || '').replace(/\D/g, '');
     if (cleanOtp.length !== 6) {
       res.status(400).json({
@@ -1077,6 +1310,7 @@ authRouter.post('/register', (req, res) => {
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
   const token = createSession(user.id);
+  setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, 'signup_email_otp_verified', ip, `Signed up with verified Gmail ${cleanEmail}`);
   res.status(201).json({ token, user: sanitizeUserPublic(user, true) });
 });
@@ -1115,6 +1349,7 @@ authRouter.post('/login', (req, res) => {
   }
 
   const token = createSession(row.id);
+  setSessionCookie(req, res, token);
   res.json({ token, user: sanitizeUserPublic(row, true) });
 });
 
@@ -1166,6 +1401,7 @@ authRouter.post('/owner/claim', (req, res) => {
 
   const ownerUser = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get() as unknown as AuthUser;
   const token = createSession(ownerUser.id);
+  setSessionCookie(req, res, token);
   res.status(201).json({ token, user: sanitizeUserPublic(ownerUser, true) });
 });
 
@@ -1205,10 +1441,15 @@ authRouter.post('/owner/login', (req, res) => {
 
   const ownerUser = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get() as unknown as AuthUser;
   const token = createSession(ownerUser.id);
+  setSessionCookie(req, res, token);
   res.json({ token, user: sanitizeUserPublic(ownerUser, true) });
 });
 
 authRouter.get('/me', requireAuth, (req: AuthedRequest, res) => {
+  const activeToken = extractBearerToken(req);
+  if (activeToken) {
+    setSessionCookie(req, res, activeToken);
+  }
   res.json({
     user: sanitizeUserPublic(req.user!, true),
     activeSessions: getActiveSessionCount(req.user!.id),
@@ -1229,6 +1470,9 @@ authRouter.post('/logout-all', requireAuth, (req: AuthedRequest, res) => {
   const keepCurrent = Boolean((req.body as { keepCurrent?: boolean })?.keepCurrent ?? true);
   const currentToken = keepCurrent ? extractBearerToken(req) : undefined;
   revokeOtherSessions(req.user!.id, currentToken);
+  if (!keepCurrent) {
+    clearSessionCookie(req, res);
+  }
   recordSecurityEvent(req.user!.id, 'sessions_revoked', req.ip, 'Signed out other active devices');
   res.json({ ok: true, activeSessions: getActiveSessionCount(req.user!.id) });
 });
@@ -1265,6 +1509,7 @@ authRouter.post('/change-password', requireAuth, (req: AuthedRequest, res) => {
 authRouter.post('/logout', (req, res) => {
   const token = extractBearerToken(req);
   if (token) revokeSession(token);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
@@ -1275,5 +1520,6 @@ authRouter.delete('/account', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });

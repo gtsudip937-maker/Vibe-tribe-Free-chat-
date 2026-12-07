@@ -726,7 +726,7 @@ export function SnapStudio({
               )}
 
               {/* Top Floating Fullscreen Camera Bar */}
-              <div className="relative z-20 pt-[max(0.9rem,env(safe-area-inset-top))] px-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent pb-6 flex items-center justify-between gap-2">
+              <div className="relative z-20 pt-[max(0.9rem,var(--vt-safe-top))] px-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent pb-6 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -797,7 +797,7 @@ export function SnapStudio({
               </div>
 
               {/* Bottom Fullscreen Camera Controls + Live Quick Filters */}
-              <div className="relative z-20 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-8 px-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent space-y-4">
+              <div className="relative z-20 pb-[max(1.25rem,var(--vt-safe-bottom))] pt-8 px-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent space-y-4">
                 <p className="text-[11px] text-center text-slate-200/80">
                   Private Capture · Photos &amp; videos open in Studio preview and never auto-post
                 </p>

@@ -656,12 +656,61 @@ for (const alterSql of [
   "ALTER TABLE group_messages ADD COLUMN reply_preview TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE group_messages ADD COLUMN reply_sender_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE group_messages ADD COLUMN reactions_json TEXT NOT NULL DEFAULT '{}'",
-  "ALTER TABLE notifications ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'"
+  "ALTER TABLE notifications ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE stories ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'",
+  "ALTER TABLE stories ADD COLUMN shared_reel_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN shared_reel_author_username TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN shared_reel_author_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN shared_reel_caption TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE posts ADD COLUMN tagged_users_json TEXT NOT NULL DEFAULT '[]'"
 ]) {
   try {
     db.exec(alterSql);
   } catch {
   }
+}
+function resolveMentionTagsFromDb(rawIds, captionText, actorUserId) {
+  const handles = /* @__PURE__ */ new Set();
+  const handleRegex = /(?:^|[\s(])@([a-zA-Z0-9._]{3,24})\b/g;
+  let m;
+  while ((m = handleRegex.exec(captionText || "")) !== null) {
+    const clean = m[1].toLowerCase().replace(/\.+$/, "");
+    if (clean.length >= 3) handles.add(clean);
+    if (handles.size >= 10) break;
+  }
+  const ids = Array.isArray(rawIds) ? Array.from(
+    new Set(
+      rawIds.filter((x) => typeof x === "string" && x.trim().length > 0 && x.trim().length <= 80).map((x) => x.trim())
+    )
+  ).slice(0, 10) : [];
+  if (ids.length === 0 && handles.size === 0) return [];
+  const now = Date.now();
+  const seen = /* @__PURE__ */ new Set();
+  const resolved = [];
+  const addCandidate = (row) => {
+    if (!row || seen.has(row.id)) return;
+    const blocked = db.prepare("SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)").get(actorUserId, row.id, row.id, actorUserId);
+    if (blocked) return;
+    seen.add(row.id);
+    resolved.push({
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      avatarUrl: row.avatar_url || "",
+      isPremium: Boolean(row.is_premium && (!row.premium_expires_at || row.premium_expires_at > now))
+    });
+  };
+  for (const id of ids) {
+    if (resolved.length >= 10) break;
+    const row = db.prepare("SELECT id, username, display_name, avatar_url, is_premium, premium_expires_at FROM users WHERE id = ? AND status = 'active'").get(id);
+    addCandidate(row);
+  }
+  for (const username of handles) {
+    if (resolved.length >= 10) break;
+    const row = db.prepare("SELECT id, username, display_name, avatar_url, is_premium, premium_expires_at FROM users WHERE lower(username) = ? AND status = 'active'").get(username);
+    addCandidate(row);
+  }
+  return resolved;
 }
 db.exec(`
   CREATE TABLE IF NOT EXISTS subscription_plans (
@@ -827,6 +876,11 @@ db.exec(`
     gmail_user TEXT NOT NULL DEFAULT '',
     gmail_app_password_enc TEXT NOT NULL DEFAULT '',
     resend_api_key_enc TEXT NOT NULL DEFAULT '',
+    resend_from TEXT NOT NULL DEFAULT '',
+    brevo_api_key_enc TEXT NOT NULL DEFAULT '',
+    brevo_sender_email TEXT NOT NULL DEFAULT '',
+    webhook_url TEXT NOT NULL DEFAULT '',
+    webhook_secret_enc TEXT NOT NULL DEFAULT '',
     smtp_host TEXT NOT NULL DEFAULT '',
     smtp_port INTEGER NOT NULL DEFAULT 465,
     smtp_user TEXT NOT NULL DEFAULT '',
@@ -853,7 +907,12 @@ for (const alterSql of [
   "ALTER TABLE email_settings ADD COLUMN smtp_host TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE email_settings ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 465;",
   "ALTER TABLE email_settings ADD COLUMN smtp_user TEXT NOT NULL DEFAULT '';",
-  "ALTER TABLE email_settings ADD COLUMN smtp_pass_enc TEXT NOT NULL DEFAULT '';"
+  "ALTER TABLE email_settings ADD COLUMN smtp_pass_enc TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN resend_from TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN brevo_api_key_enc TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN brevo_sender_email TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN webhook_url TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE email_settings ADD COLUMN webhook_secret_enc TEXT NOT NULL DEFAULT '';"
 ]) {
   try {
     db.exec(alterSql);
@@ -1319,6 +1378,49 @@ import crypto3 from "node:crypto";
 import crypto2 from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
+
+// src/lib/session.ts
+var SESSION_COOKIE_NAME = "vt_session";
+var SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1e3;
+var SESSION_RENEW_THRESHOLD_MS = 330 * 24 * 60 * 60 * 1e3;
+function computeSessionExpiry(nowMs = Date.now()) {
+  return nowMs + SESSION_TTL_MS;
+}
+function shouldExtendSession(expiresAtMs, nowMs = Date.now()) {
+  const remaining = expiresAtMs - nowMs;
+  if (remaining <= 0) return false;
+  return remaining < SESSION_RENEW_THRESHOLD_MS;
+}
+function parseCookieValue(cookieHeader, name) {
+  if (!cookieHeader || !name) return void 0;
+  const parts = cookieHeader.split(";");
+  for (const part of parts) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const k = part.slice(0, eqIdx).trim();
+    if (k !== name) continue;
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!rawVal) return void 0;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return void 0;
+}
+function buildSessionCookieHeader(params) {
+  const encoded = encodeURIComponent(params.value);
+  const maxAge = Math.max(0, Math.floor(params.maxAgeSec));
+  const expires = new Date(maxAge === 0 ? 0 : Date.now() + maxAge * 1e3).toUTCString();
+  const base = `${SESSION_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${maxAge}; Expires=${expires}; HttpOnly`;
+  if (params.isSecureContext) {
+    return `${base}; SameSite=None; Secure; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
+}
+
+// server/authUtils.ts
 var RUNTIME_FALLBACK_KEY = crypto2.randomBytes(32);
 function readFileKeyHex() {
   const keyPath = path3.resolve(process.cwd(), "data", ".app-secret.key");
@@ -1365,6 +1467,7 @@ function getPersistentMasterKeyHex() {
     db.prepare(
       "INSERT OR IGNORE INTO app_internal_keys (id, key_hex, created_at) VALUES ('master', ?, ?)"
     ).run(generatedHex, Date.now());
+    triggerRemoteDbSync(150);
   } catch {
   }
   return generatedHex;
@@ -1443,15 +1546,17 @@ function createSession(userId) {
   const rawToken = crypto2.randomBytes(32).toString("hex");
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
-  const expiresAt = now + 30 * 24 * 60 * 60 * 1e3;
+  const expiresAt = computeSessionExpiry(now);
   db.prepare(
     "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)"
   ).run(tokenHash, userId, expiresAt, now);
+  triggerRemoteDbSync(150);
   return rawToken;
 }
 function revokeSession(rawToken) {
   const tokenHash = hashToken(rawToken);
   db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+  triggerRemoteDbSync(150);
 }
 function revokeOtherSessions(userId, keepRawToken) {
   if (keepRawToken) {
@@ -1460,6 +1565,31 @@ function revokeOtherSessions(userId, keepRawToken) {
   } else {
     db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
   }
+  triggerRemoteDbSync(150);
+}
+function isSecureCookieContext(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "").toLowerCase();
+  return Boolean(req.secure || proto.includes("https"));
+}
+function setSessionCookie(req, res, rawToken) {
+  res.append(
+    "Set-Cookie",
+    buildSessionCookieHeader({
+      value: rawToken,
+      maxAgeSec: Math.floor(SESSION_TTL_MS / 1e3),
+      isSecureContext: isSecureCookieContext(req)
+    })
+  );
+}
+function clearSessionCookie(req, res) {
+  res.append(
+    "Set-Cookie",
+    buildSessionCookieHeader({
+      value: "",
+      maxAgeSec: 0,
+      isSecureContext: isSecureCookieContext(req)
+    })
+  );
 }
 function getActiveSessionCount(userId) {
   return db.prepare("SELECT COUNT(*) as c FROM sessions WHERE user_id = ? AND expires_at > ?").get(userId, Date.now()).c;
@@ -1520,11 +1650,12 @@ function getUserByToken(rawToken) {
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
   let row = db.prepare(
-    `SELECT u.* FROM sessions s
+    `SELECT u.*, s.expires_at AS session_expires_at FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ?`
   ).get(tokenHash, now);
   if (!row) return null;
+  const sessionExpiresAt = Number(row.session_expires_at || 0);
   if (row.is_premium && row.premium_expires_at && row.premium_expires_at <= now) {
     syncExpiredSubscriptions(row.id);
     row = db.prepare("SELECT * FROM users WHERE id = ?").get(row.id);
@@ -1534,16 +1665,33 @@ function getUserByToken(rawToken) {
   if (row.status === "temp_blocked" && row.suspended_until && row.suspended_until > now) {
     return null;
   }
+  if (sessionExpiresAt && shouldExtendSession(sessionExpiresAt, now)) {
+    try {
+      db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").run(
+        computeSessionExpiry(now),
+        tokenHash
+      );
+      triggerRemoteDbSync(500);
+    } catch {
+    }
+  }
   return row;
 }
 function extractBearerToken(req) {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith("Bearer ")) {
-    return auth.slice(7).trim();
+    const bearer = auth.slice(7).trim();
+    if (bearer && bearer !== "null" && bearer !== "undefined") {
+      return bearer;
+    }
   }
   const queryToken = req.query.token;
   if (typeof queryToken === "string" && queryToken.length > 10) {
     return queryToken;
+  }
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken && cookieToken.length > 10) {
+    return cookieToken;
   }
   return void 0;
 }
@@ -1692,10 +1840,26 @@ function createNotification(userId, actorId, type, title, body, meta) {
     "INSERT INTO notifications (id, user_id, actor_id, type, title, body, is_read, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)"
   ).run(id, userId, actorId, type, title, body, JSON.stringify(safeMeta), now);
   triggerRemoteDbSync();
+  let actor = null;
+  if (actorId) {
+    const row = db.prepare(
+      "SELECT id, username, display_name, avatar_url, is_premium, premium_expires_at FROM users WHERE id = ?"
+    ).get(actorId);
+    if (row) {
+      actor = {
+        id: row.id,
+        username: row.username,
+        displayName: row.display_name,
+        avatarUrl: row.avatar_url || "",
+        isPremium: Boolean(row.is_premium && (!row.premium_expires_at || row.premium_expires_at > now))
+      };
+    }
+  }
   sendToUser(userId, "notification:new", {
     id,
     userId,
     actorId,
+    actor,
     type,
     title,
     body,
@@ -1708,7 +1872,7 @@ function attachWebSocketServer(httpServer) {
   const wss = new WebSocketServer({ server: httpServer, path: "/ws", maxPayload: 64 * 1024 });
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/ws", "http://localhost");
-    const token = url.searchParams.get("token") || void 0;
+    const token = url.searchParams.get("token") || parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME) || void 0;
     const user = getUserByToken(token);
     if (!user) {
       ws.close(4001, "Unauthorized");
@@ -2103,8 +2267,40 @@ function maskGoogleAppPassword(appPassword) {
   if (clean.length <= 4) return "\u2022\u2022\u2022\u2022";
   return `\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 ${clean.slice(-4)}`;
 }
+function isResendSandboxAddress(fromAddr) {
+  const normalized = (fromAddr || "").trim().toLowerCase();
+  if (!normalized) return true;
+  return normalized.includes("onboarding@resend.dev") || normalized.endsWith("@resend.dev>");
+}
+function isResendSandboxOnly(cfg) {
+  if (!cfg || cfg.provider !== "resend") return false;
+  return isResendSandboxAddress(cfg.fromAddr);
+}
 function resolveEmailDeliveryConfig(input) {
-  const defaultFrom = (input.env?.resendFrom || "").trim() || "VIBE TRIBE <onboarding@resend.dev>";
+  const ownerResendFrom = (input.ownerPanel?.resendFrom || "").trim();
+  const envResendFrom = (input.env?.resendFrom || "").trim();
+  const defaultFrom = ownerResendFrom || envResendFrom || "VIBE TRIBE <onboarding@resend.dev>";
+  const ownerBrevoKey = (input.ownerPanel?.brevoApiKey || "").trim();
+  const ownerBrevoSender = (input.ownerPanel?.brevoSenderEmail || "").trim().toLowerCase();
+  if (ownerBrevoKey && ownerBrevoSender) {
+    return {
+      provider: "brevo",
+      source: "owner-dashboard",
+      apiKey: ownerBrevoKey,
+      senderEmail: ownerBrevoSender,
+      senderName: (input.ownerPanel?.brevoSenderName || "").trim() || "VIBE TRIBE"
+    };
+  }
+  const ownerWebhookUrl = (input.ownerPanel?.webhookUrl || "").trim();
+  if (ownerWebhookUrl) {
+    return {
+      provider: "webhook",
+      source: "owner-dashboard",
+      webhookUrl: ownerWebhookUrl,
+      webhookSecret: (input.ownerPanel?.webhookSecret || "").trim(),
+      senderEmail: (input.ownerPanel?.gmailUser || "").trim()
+    };
+  }
   const ownerSmtpHost = (input.ownerPanel?.smtpHost || "").trim();
   const ownerSmtpUser = (input.ownerPanel?.smtpUser || "").trim();
   const ownerSmtpPass = (input.ownerPanel?.smtpPass || "").trim();
@@ -2135,6 +2331,27 @@ function resolveEmailDeliveryConfig(input) {
       source: "owner-dashboard",
       apiKey: ownerResend,
       fromAddr: defaultFrom
+    };
+  }
+  const envBrevoKey = (input.env?.brevoApiKey || "").trim();
+  const envBrevoSender = (input.env?.brevoSenderEmail || "").trim().toLowerCase();
+  if (envBrevoKey && envBrevoSender) {
+    return {
+      provider: "brevo",
+      source: "secrets",
+      apiKey: envBrevoKey,
+      senderEmail: envBrevoSender,
+      senderName: (input.env?.brevoSenderName || "").trim() || "VIBE TRIBE"
+    };
+  }
+  const envWebhookUrl = (input.env?.webhookUrl || "").trim();
+  if (envWebhookUrl) {
+    return {
+      provider: "webhook",
+      source: "secrets",
+      webhookUrl: envWebhookUrl,
+      webhookSecret: (input.env?.webhookSecret || "").trim(),
+      senderEmail: (input.env?.gmailUser || "").trim()
     };
   }
   const envGmail = (input.env?.gmailUser || "").trim();
@@ -2208,7 +2425,7 @@ function clearEmailSettingsBackup() {
 }
 function readEmailSettingsRow() {
   let dbRow = db.prepare(
-    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at FROM email_settings WHERE id = 'default'"
+    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from, brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at FROM email_settings WHERE id = 'default'"
   ).get();
   if (!dbRow) {
     try {
@@ -2216,19 +2433,31 @@ function readEmailSettingsRow() {
         const raw = JSON.parse(fs4.readFileSync(EMAIL_SETTINGS_BACKUP_PATH, "utf8"));
         const passDecrypted = raw.gmailAppPasswordEnc ? decryptSecret(raw.gmailAppPasswordEnc) : "";
         const resendDecrypted = raw.resendApiKeyEnc ? decryptSecret(raw.resendApiKeyEnc) : "";
+        const brevoDecrypted = raw.brevoApiKeyEnc ? decryptSecret(raw.brevoApiKeyEnc) : "";
+        const webhookSecretDecrypted = raw.webhookSecretEnc ? decryptSecret(raw.webhookSecretEnc) : "";
         const smtpPassDecrypted = raw.smtpPassEnc ? decryptSecret(raw.smtpPassEnc) : "";
-        if (passDecrypted || resendDecrypted || raw.smtpHost && raw.smtpUser && smtpPassDecrypted) {
+        if (passDecrypted || resendDecrypted || brevoDecrypted && raw.brevoSenderEmail || raw.webhookUrl || raw.smtpHost && raw.smtpUser && smtpPassDecrypted) {
           const ts = raw.updatedAt || Date.now();
           const reEncPass = passDecrypted ? encryptSecret(passDecrypted) : "";
           const reEncResend = resendDecrypted ? encryptSecret(resendDecrypted) : "";
+          const reEncBrevo = brevoDecrypted ? encryptSecret(brevoDecrypted) : "";
+          const reEncWebhookSecret = webhookSecretDecrypted ? encryptSecret(webhookSecretDecrypted) : "";
           const reEncSmtpPass = smtpPassDecrypted ? encryptSecret(smtpPassDecrypted) : "";
           db.prepare(
-            `INSERT OR REPLACE INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
-             VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT OR REPLACE INTO email_settings (
+               id, gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from,
+               brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc,
+               smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at
+             ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             raw.gmailUser || "",
             reEncPass,
             reEncResend,
+            raw.resendFrom || "",
+            reEncBrevo,
+            raw.brevoSenderEmail || "",
+            raw.webhookUrl || "",
+            reEncWebhookSecret,
             raw.smtpHost || "",
             Number(raw.smtpPort || 465),
             raw.smtpUser || "",
@@ -2240,6 +2469,11 @@ function readEmailSettingsRow() {
             gmail_user: raw.gmailUser || "",
             gmail_app_password_enc: reEncPass,
             resend_api_key_enc: reEncResend,
+            resend_from: raw.resendFrom || "",
+            brevo_api_key_enc: reEncBrevo,
+            brevo_sender_email: raw.brevoSenderEmail || "",
+            webhook_url: raw.webhookUrl || "",
+            webhook_secret_enc: reEncWebhookSecret,
             smtp_host: raw.smtpHost || "",
             smtp_port: Number(raw.smtpPort || 465),
             smtp_user: raw.smtpUser || "",
@@ -2257,18 +2491,30 @@ function getResolvedEmailConfig() {
   const dbRow = readEmailSettingsRow();
   const dbGmailPass = dbRow?.gmail_app_password_enc ? decryptSecret(dbRow.gmail_app_password_enc).replace(/\s+/g, "") : "";
   const dbResendKey = dbRow?.resend_api_key_enc ? decryptSecret(dbRow.resend_api_key_enc).trim() : "";
+  const dbBrevoKey = dbRow?.brevo_api_key_enc ? decryptSecret(dbRow.brevo_api_key_enc).trim() : "";
+  const dbWebhookSecret = dbRow?.webhook_secret_enc ? decryptSecret(dbRow.webhook_secret_enc).trim() : "";
   const dbSmtpPass = dbRow?.smtp_pass_enc ? decryptSecret(dbRow.smtp_pass_enc).trim() : "";
   return resolveEmailDeliveryConfig({
     ownerPanel: dbRow ? {
+      brevoApiKey: dbBrevoKey,
+      brevoSenderEmail: dbRow.brevo_sender_email,
+      webhookUrl: dbRow.webhook_url,
+      webhookSecret: dbWebhookSecret,
       gmailUser: dbRow.gmail_user,
       gmailAppPassword: dbGmailPass,
       resendApiKey: dbResendKey,
+      resendFrom: dbRow.resend_from,
       smtpHost: dbRow.smtp_host,
       smtpPort: dbRow.smtp_port,
       smtpUser: dbRow.smtp_user,
       smtpPass: dbSmtpPass
     } : null,
     env: {
+      brevoApiKey: process.env.BREVO_API_KEY,
+      brevoSenderEmail: process.env.BREVO_SENDER_EMAIL,
+      brevoSenderName: process.env.BREVO_SENDER_NAME,
+      webhookUrl: process.env.EMAIL_WEBHOOK_URL,
+      webhookSecret: process.env.EMAIL_WEBHOOK_SECRET,
       gmailUser: process.env.GMAIL_USER,
       gmailAppPassword: process.env.GMAIL_APP_PASSWORD,
       smtpHost: process.env.SMTP_HOST,
@@ -2335,6 +2581,11 @@ async function verifyGmailSmtpCredentials(gmailUser, gmailAppPassword) {
           "Gmail rejected this App Password (535). Make sure 2-Step Verification is ON for that Gmail account and paste the exact 16-character Google App Password (not your regular Gmail password)."
         );
       }
+      if (/timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH/i.test(msg2)) {
+        throw new Error(
+          "Unable to verify Gmail SMTP login: Connection timeout. Render & cloud servers block outbound SMTP ports 465/587. Use Brevo HTTPS API (free 300/day, no domain needed) or Gmail Apps Script HTTPS Relay right above instead \u2014 both run on HTTPS port 443 and never time out."
+        );
+      }
       throw new Error(`Unable to verify Gmail SMTP login: ${msg2}`);
     }
   }
@@ -2354,6 +2605,14 @@ async function verifyCustomSmtpCredentials(host, port, user, pass) {
   });
   try {
     await t.verify();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Unable to connect to SMTP server.";
+    if (/timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH/i.test(msg)) {
+      throw new Error(
+        `SMTP check failed (${msg}). Note: Render Free Tier & many cloud hosts block outbound SMTP ports 465/587 \u2014 use Brevo HTTPS API or Gmail Apps Script HTTPS Relay (port 443) instead.`
+      );
+    }
+    throw err;
   } finally {
     try {
       t.close();
@@ -2361,24 +2620,84 @@ async function verifyCustomSmtpCredentials(host, port, user, pass) {
     }
   }
 }
+async function verifyBrevoCredentials(apiKey) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1e4);
+  try {
+    const res = await fetch("https://api.brevo.com/v3/account", {
+      method: "GET",
+      headers: {
+        "api-key": apiKey.trim(),
+        Accept: "application/json"
+      },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      const body = await res.text();
+      if (res.status === 401) {
+        throw new Error("Brevo rejected this API Key (401). Copy the v3 SMTP/Transactional API key (xkeysib-...) from Brevo > SMTP & API > API Keys.");
+      }
+      throw new Error(`Brevo API check failed (${res.status}): ${body.slice(0, 180)}`);
+    }
+    const data = await res.json();
+    return { email: data.email };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function validateEmailWebhookUrl(rawUrl) {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return { valid: false, cleanUrl: "", error: "Webhook URL is required." };
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalHttp = parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+    if (parsed.protocol !== "https:" && !isLocalHttp) {
+      return {
+        valid: false,
+        cleanUrl: trimmed,
+        error: "HTTPS Email Relay URL must start with https:// (for example https://script.google.com/macros/s/.../exec)."
+      };
+    }
+    return { valid: true, cleanUrl: parsed.toString() };
+  } catch {
+    return { valid: false, cleanUrl: trimmed, error: "Enter a valid HTTPS Email Relay URL." };
+  }
+}
 function getEmailDeliveryStatus() {
   const dbRow = readEmailSettingsRow();
   const dbGmailPass = dbRow?.gmail_app_password_enc ? decryptSecret(dbRow.gmail_app_password_enc).replace(/\s+/g, "") : "";
   const dbResendKey = dbRow?.resend_api_key_enc ? decryptSecret(dbRow.resend_api_key_enc).trim() : "";
+  const dbBrevoKey = dbRow?.brevo_api_key_enc ? decryptSecret(dbRow.brevo_api_key_enc).trim() : "";
+  const dbWebhookSecret = dbRow?.webhook_secret_enc ? decryptSecret(dbRow.webhook_secret_enc).trim() : "";
   const dbSmtpPass = dbRow?.smtp_pass_enc ? decryptSecret(dbRow.smtp_pass_enc).trim() : "";
   const cfg = getResolvedEmailConfig();
+  const sandboxOnly = Boolean(cfg && isResendSandboxOnly(cfg));
+  const externalOtpReady = Boolean(cfg && !sandboxOnly);
+  const savedBrevoInOwnerPanel = Boolean(dbBrevoKey && (dbRow?.brevo_sender_email || "").trim());
+  const savedWebhookInOwnerPanel = Boolean((dbRow?.webhook_url || "").trim());
   const savedSmtpInOwnerPanel = Boolean((dbRow?.smtp_host || "").trim() && (dbRow?.smtp_user || "").trim() && dbSmtpPass);
   const savedAppPasswordInOwnerPanel = Boolean((dbRow?.gmail_user || "").trim() && dbGmailPass);
-  const savedInOwnerPanel = Boolean(savedSmtpInOwnerPanel || savedAppPasswordInOwnerPanel || dbResendKey);
+  const savedInOwnerPanel = Boolean(
+    savedBrevoInOwnerPanel || savedWebhookInOwnerPanel || savedSmtpInOwnerPanel || savedAppPasswordInOwnerPanel || dbResendKey
+  );
   const activePass = dbGmailPass || (cfg?.provider === "gmail-smtp" ? cfg.gmailAppPassword : "");
   const maskedAppPassword = maskGoogleAppPassword(dbGmailPass || activePass);
   return {
     configured: Boolean(cfg),
+    externalOtpReady,
+    sandboxOnly,
     provider: cfg?.provider || null,
     source: cfg?.source || null,
     savedInOwnerPanel,
+    savedBrevoInOwnerPanel,
+    savedWebhookInOwnerPanel,
     savedAppPasswordInOwnerPanel,
     savedSmtpInOwnerPanel,
+    hasBrevoApiKey: Boolean(dbBrevoKey || process.env.BREVO_API_KEY?.trim()),
+    brevoSenderEmail: dbRow?.brevo_sender_email || process.env.BREVO_SENDER_EMAIL || "",
+    webhookUrl: dbRow?.webhook_url || process.env.EMAIL_WEBHOOK_URL || "",
+    hasWebhookSecret: Boolean(dbWebhookSecret || process.env.EMAIL_WEBHOOK_SECRET?.trim()),
+    resendFrom: dbRow?.resend_from || process.env.RESEND_FROM || "",
     smtpHost: dbRow?.smtp_host || process.env.SMTP_HOST || "",
     smtpPort: Number(dbRow?.smtp_port || process.env.SMTP_PORT || 465),
     smtpUser: dbRow?.smtp_user || process.env.SMTP_USER || "",
@@ -2518,6 +2837,79 @@ async function sendRealEmailOtp(toEmail, code, purpose) {
     });
     return;
   }
+  if (cfg.provider === "brevo") {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12e3);
+    try {
+      const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": cfg.apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          sender: { name: cfg.senderName || "VIBE TRIBE", email: cfg.senderEmail },
+          to: [{ email: toEmail }],
+          subject,
+          textContent: text,
+          htmlContent: html
+        }),
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`Brevo email delivery failed (${res.status}): ${errText}`);
+      }
+      return;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (cfg.provider === "webhook") {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15e3);
+    try {
+      const res = await fetch(cfg.webhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...cfg.webhookSecret ? { "X-Webhook-Secret": cfg.webhookSecret } : {}
+        },
+        body: JSON.stringify({
+          to: toEmail,
+          subject,
+          text,
+          html,
+          code,
+          purpose,
+          secret: cfg.webhookSecret || void 0
+        }),
+        redirect: "follow",
+        signal: controller.signal
+      });
+      const bodyText = await res.text();
+      if (!res.ok) {
+        throw new Error(`HTTPS Email Relay failed (${res.status}): ${bodyText.slice(0, 180)}`);
+      }
+      if (bodyText.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(bodyText);
+          if (parsed.ok === false) {
+            throw new Error(parsed.error || "HTTPS Email Relay rejected the request.");
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && !parseErr.message.includes("JSON")) {
+            throw parseErr;
+          }
+        }
+      }
+      return;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   if (cfg.provider === "resend") {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -2537,7 +2929,7 @@ async function sendRealEmailOtp(toEmail, code, purpose) {
       const errText = await res.text();
       if (errText.includes("only send testing emails to your own email address")) {
         throw new Error(
-          "Resend onboarding@resend.dev sirf owner email par test bhej sakta hai. New users ke Gmail par OTP bhejne ke liye Owner Admin > Gmail OTP me apna Gmail + 16-character Google App Password save karein."
+          "Resend onboarding@resend.dev sirf owner email par test bhej sakta hai. New users ko OTP bhejne ke liye Owner Admin > Email & SMTP me Brevo API Key (free 300/day, no domain needed) ya Gmail HTTPS Relay (Google Apps Script) save karein."
         );
       }
       throw new Error(`Resend email delivery failed: ${errText}`);
@@ -2548,7 +2940,8 @@ authRouter.get("/providers", (_req, res) => {
   const status2 = getEmailDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
   res.json({
-    emailOtpConfigured: status2.configured,
+    emailOtpConfigured: status2.externalOtpReady,
+    resendSandboxOnly: status2.sandboxOnly,
     emailProvider: status2.provider,
     razorpayConfigured,
     directAccountSignupAvailable: true,
@@ -2642,7 +3035,15 @@ authRouter.post("/send-email-otp", async (req, res) => {
   if (!emailStatus.configured) {
     res.status(503).json({
       code: "EMAIL_OTP_NOT_CONFIGURED",
-      error: "Gmail OTP delivery is not configured yet. Open Owner Admin > Gmail OTP (or Settings > Secrets) and save your Gmail address + 16-character Google App Password."
+      error: "Email OTP delivery is not configured yet. Open Owner Admin > Email & SMTP and configure Brevo HTTPS API or Gmail HTTPS Relay (or sign up directly via Account tab)."
+    });
+    return;
+  }
+  const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || "gtsudip937@gmail.com");
+  if (emailStatus.sandboxOnly && cleanEmail !== ownerEmailNorm) {
+    res.status(503).json({
+      code: "EMAIL_SANDBOX_ONLY",
+      error: "Resend onboarding@resend.dev sirf owner email par test bhej sakta hai. New users ke email par OTP bhejne ke liye Owner Admin > Email & SMTP me Brevo API Key (free, no domain needed) ya Gmail HTTPS Relay add karein \u2014 ya bina OTP ke Create Account use karein."
     });
     return;
   }
@@ -2668,11 +3069,14 @@ authRouter.post("/send-email-otp", async (req, res) => {
     db.prepare(
       "INSERT INTO email_otp_codes (id, email, code_hash, purpose, attempts, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)"
     ).run(`eotp_${crypto4.randomUUID()}`, cleanEmail, codeHash, normalizedPurpose, expiresAt, now);
-    recordSecurityEvent(null, "email_otp_sent", ip, `Sent Gmail OTP (${normalizedPurpose}) to ${cleanEmail}`);
+    recordSecurityEvent(null, "email_otp_sent", ip, `Sent Email OTP (${normalizedPurpose}) to ${cleanEmail}`);
     res.json({ ok: true, email: cleanEmail, expiresInSec: 300, resendCooldownSec: 60 });
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Failed to send Email OTP.";
+    const isBlocked = /timeout|ETIMEDOUT|ECONNREFUSED|onboarding@resend\.dev|only send testing emails/i.test(errMsg);
     res.status(502).json({
-      error: err instanceof Error ? err.message : "Failed to send Gmail OTP."
+      code: isBlocked ? "EMAIL_DELIVERY_BLOCKED" : "EMAIL_SEND_FAILED",
+      error: errMsg
     });
   }
 });
@@ -2731,6 +3135,7 @@ authRouter.post("/verify-email-otp", (req, res) => {
     return;
   }
   const token = createSession(user.id);
+  setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, "email_otp_login", req.ip, `Verified Email OTP login for ${cleanEmail}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
@@ -2832,6 +3237,7 @@ authRouter.post("/reset-password-email-otp", (req, res) => {
   db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(newHash, user.id);
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
   const token = createSession(user.id);
+  setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, "password_reset_email_otp", ip, `Password reset via Gmail OTP for ${cleanEmail}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
@@ -2900,7 +3306,7 @@ authRouter.post("/register", (req, res) => {
     }
   }
   const activeEmailCfg = getResolvedEmailConfig();
-  if (activeEmailCfg) {
+  if (activeEmailCfg && !isResendSandboxOnly(activeEmailCfg)) {
     const cleanOtp = (emailOtp || "").replace(/\D/g, "");
     if (cleanOtp.length !== 6) {
       res.status(400).json({
@@ -2969,6 +3375,7 @@ authRouter.post("/register", (req, res) => {
   }
   const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
   const token = createSession(user.id);
+  setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, "signup_email_otp_verified", ip, `Signed up with verified Gmail ${cleanEmail}`);
   res.status(201).json({ token, user: sanitizeUserPublic(user, true) });
 });
@@ -2999,6 +3406,7 @@ authRouter.post("/login", (req, res) => {
     return;
   }
   const token = createSession(row.id);
+  setSessionCookie(req, res, token);
   res.json({ token, user: sanitizeUserPublic(row, true) });
 });
 authRouter.get("/owner/status", (_req, res) => {
@@ -3040,6 +3448,7 @@ authRouter.post("/owner/claim", (req, res) => {
   }
   const ownerUser = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get();
   const token = createSession(ownerUser.id);
+  setSessionCookie(req, res, token);
   res.status(201).json({ token, user: sanitizeUserPublic(ownerUser, true) });
 });
 authRouter.post("/owner/login", (req, res) => {
@@ -3071,9 +3480,14 @@ authRouter.post("/owner/login", (req, res) => {
   }
   const ownerUser = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get();
   const token = createSession(ownerUser.id);
+  setSessionCookie(req, res, token);
   res.json({ token, user: sanitizeUserPublic(ownerUser, true) });
 });
 authRouter.get("/me", requireAuth, (req, res) => {
+  const activeToken = extractBearerToken(req);
+  if (activeToken) {
+    setSessionCookie(req, res, activeToken);
+  }
   res.json({
     user: sanitizeUserPublic(req.user, true),
     activeSessions: getActiveSessionCount(req.user.id)
@@ -3088,6 +3502,9 @@ authRouter.post("/logout-all", requireAuth, (req, res) => {
   const keepCurrent = Boolean(req.body?.keepCurrent ?? true);
   const currentToken = keepCurrent ? extractBearerToken(req) : void 0;
   revokeOtherSessions(req.user.id, currentToken);
+  if (!keepCurrent) {
+    clearSessionCookie(req, res);
+  }
   recordSecurityEvent(req.user.id, "sessions_revoked", req.ip, "Signed out other active devices");
   res.json({ ok: true, activeSessions: getActiveSessionCount(req.user.id) });
 });
@@ -3114,6 +3531,7 @@ authRouter.post("/change-password", requireAuth, (req, res) => {
 authRouter.post("/logout", (req, res) => {
   const token = extractBearerToken(req);
   if (token) revokeSession(token);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 authRouter.delete("/account", requireAuth, (req, res) => {
@@ -3123,6 +3541,7 @@ authRouter.delete("/account", requireAuth, (req, res) => {
     return;
   }
   db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
@@ -3200,6 +3619,36 @@ function sanitizeSongMetadata(input) {
     songArtist: songTitle ? songArtist || "Original Audio" : "",
     songUrl: songTitle ? safeUrl : ""
   };
+}
+
+// src/lib/mentions.ts
+function parseStoredUserTags(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const username = typeof obj.username === "string" ? obj.username.trim().toLowerCase() : "";
+      const displayName = typeof obj.displayName === "string" ? obj.displayName.trim() : username;
+      if (!id || !username || seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        id,
+        username,
+        displayName: displayName || username,
+        avatarUrl: typeof obj.avatarUrl === "string" ? obj.avatarUrl : "",
+        isPremium: Boolean(obj.isPremium)
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 // src/lib/nicknames.ts
@@ -3419,6 +3868,7 @@ socialRouter.get("/feed", optionalAuth, (req, res) => {
       songTitle: p.song_title || "",
       songArtist: p.song_artist || "",
       songUrl: p.song_url || "",
+      taggedUsers: parseStoredUserTags(p.tagged_users_json),
       likedByMe: likedSet.has(p.id),
       createdAt: p.created_at,
       pinnedComment,
@@ -3463,7 +3913,7 @@ socialRouter.get("/feed", optionalAuth, (req, res) => {
   });
 });
 socialRouter.post("/posts", requireAuth, (req, res) => {
-  const { caption, mediaUrl, mediaType, filterName, isReel, songTitle, songArtist, songUrl } = req.body;
+  const { caption, mediaUrl, mediaType, filterName, isReel, songTitle, songArtist, songUrl, taggedUserIds } = req.body;
   const cleanCaption = (caption || "").trim();
   if (!cleanCaption && !mediaUrl) {
     res.status(400).json({ error: "Write a caption or attach a photo/video." });
@@ -3472,10 +3922,11 @@ socialRouter.post("/posts", requireAuth, (req, res) => {
   const normalizedType = mediaType === "video" ? "video" : "image";
   const reelFlag = Boolean(isReel || normalizedType === "video") ? 1 : 0;
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
+  const taggedUsers = resolveMentionTagsFromDb(taggedUserIds, cleanCaption, req.user.id);
   const id = `post_${crypto5.randomUUID()}`;
   const now = Date.now();
   db.prepare(
-    "INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?)"
+    "INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, tagged_users_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?, ?)"
   ).run(
     id,
     req.user.id,
@@ -3487,9 +3938,22 @@ socialRouter.post("/posts", requireAuth, (req, res) => {
     song.songTitle,
     song.songArtist,
     song.songUrl,
+    JSON.stringify(taggedUsers),
     now
   );
-  res.status(201).json({ id, isReel: Boolean(reelFlag), createdAt: now });
+  for (const tagged of taggedUsers) {
+    if (tagged.id !== req.user.id) {
+      createNotification(
+        tagged.id,
+        req.user.id,
+        reelFlag ? "reel_tag" : "post_tag",
+        reelFlag ? "Tagged in a Reel" : "Tagged in a Post",
+        `@${req.user.username} tagged you in a ${reelFlag ? "Reel" : "Post"}`,
+        { postId: id, isReel: Boolean(reelFlag) }
+      );
+    }
+  }
+  res.status(201).json({ id, isReel: Boolean(reelFlag), taggedUsers, createdAt: now });
 });
 socialRouter.get("/posts/:id", optionalAuth, (req, res) => {
   syncExpiredSubscriptions();
@@ -3523,6 +3987,7 @@ socialRouter.get("/posts/:id", optionalAuth, (req, res) => {
       songTitle: p.song_title || "",
       songArtist: p.song_artist || "",
       songUrl: p.song_url || "",
+      taggedUsers: parseStoredUserTags(p.tagged_users_json),
       likedByMe,
       createdAt: p.created_at,
       pinnedComment: null,
@@ -3559,20 +4024,22 @@ socialRouter.delete("/posts/:id", requireAuth, (req, res) => {
 });
 socialRouter.post("/posts/:id/share", optionalAuth, (req, res) => {
   const postId = String(req.params.id);
-  const post = db.prepare("SELECT id, user_id FROM posts WHERE id = ?").get(postId);
+  const post = db.prepare("SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?").get(postId);
   if (!post) {
     res.status(404).json({ error: "Post or reel not found." });
     return;
   }
   db.prepare("UPDATE posts SET shares_count = shares_count + 1 WHERE id = ?").run(postId);
   const row = db.prepare("SELECT shares_count FROM posts WHERE id = ?").get(postId);
+  const isReel = Boolean(post.is_reel || post.media_type === "video");
   if (req.user && post.user_id !== req.user.id) {
     createNotification(
       post.user_id,
       req.user.id,
       "share",
-      "Your vibe was shared",
-      `@${req.user.username} shared your post`
+      isReel ? "Your Reel was shared" : "Your Post was shared",
+      `@${req.user.username} shared your ${isReel ? "Reel" : "Post"}`,
+      { postId, isReel, userId: req.user.id }
     );
   }
   res.json({ sharesCount: row.shares_count });
@@ -3580,11 +4047,12 @@ socialRouter.post("/posts/:id/share", optionalAuth, (req, res) => {
 socialRouter.post("/posts/:id/like", requireAuth, (req, res) => {
   const postId = String(req.params.id);
   const userId = req.user.id;
-  const post = db.prepare("SELECT id, user_id FROM posts WHERE id = ?").get(postId);
+  const post = db.prepare("SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?").get(postId);
   if (!post) {
     res.status(404).json({ error: "Post not found." });
     return;
   }
+  const isReel = Boolean(post.is_reel || post.media_type === "video");
   const existing = db.prepare("SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?").get(postId, userId);
   if (existing) {
     db.prepare("DELETE FROM post_likes WHERE post_id = ? AND user_id = ?").run(postId, userId);
@@ -3602,8 +4070,9 @@ socialRouter.post("/posts/:id/like", requireAuth, (req, res) => {
         post.user_id,
         userId,
         "like",
-        "New post like",
-        `${req.user.display_name} liked your post`
+        isReel ? "Liked your Reel" : "Liked your Post",
+        `@${req.user.username} liked your ${isReel ? "Reel" : "Post"}`,
+        { postId, isReel, userId }
       );
     }
     res.json({ liked: true });
@@ -3650,7 +4119,7 @@ socialRouter.post("/posts/:id/comments", requireAuth, (req, res) => {
     res.status(400).json({ error: "Write a comment before posting." });
     return;
   }
-  const post = db.prepare("SELECT id, user_id FROM posts WHERE id = ?").get(postId);
+  const post = db.prepare("SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?").get(postId);
   if (!post) {
     res.status(404).json({ error: "Post or reel not found." });
     return;
@@ -3659,6 +4128,7 @@ socialRouter.post("/posts/:id/comments", requireAuth, (req, res) => {
     res.status(403).json({ error: "Cannot comment on this post." });
     return;
   }
+  const isReel = Boolean(post.is_reel || post.media_type === "video");
   const id = `cmt_${crypto5.randomUUID()}`;
   const now = Date.now();
   db.prepare(
@@ -3670,9 +4140,23 @@ socialRouter.post("/posts/:id/comments", requireAuth, (req, res) => {
       post.user_id,
       user.id,
       "comment",
-      "New comment",
-      `@${user.username} commented: ${cleanText.slice(0, 60)}`
+      isReel ? "Commented on your Reel" : "Commented on your Post",
+      `@${user.username} commented: "${cleanText.slice(0, 60)}"`,
+      { postId, isReel, commentId: id, userId: user.id }
     );
+  }
+  const mentionedInComment = resolveMentionTagsFromDb(void 0, cleanText, user.id);
+  for (const mentioned of mentionedInComment) {
+    if (mentioned.id !== user.id && mentioned.id !== post.user_id) {
+      createNotification(
+        mentioned.id,
+        user.id,
+        "comment_mention",
+        "Mentioned in a comment",
+        `@${user.username} mentioned you: "${cleanText.slice(0, 60)}"`,
+        { postId, isReel, commentId: id, userId: user.id }
+      );
+    }
   }
   const updatedCount = db.prepare("SELECT comments_count FROM posts WHERE id = ?").get(postId).comments_count;
   res.status(201).json({
@@ -4087,7 +4571,8 @@ socialRouter.post("/friends/request", requireAuth, (req, res) => {
     requesterId,
     "friend_request",
     "New friend request",
-    `${req.user.display_name} sent you a friend request`
+    `@${req.user.username} sent you a friend request`,
+    { userId: requesterId }
   );
   res.status(201).json({ id, status: "pending" });
 });
@@ -4107,7 +4592,8 @@ socialRouter.post("/friends/respond", requireAuth, (req, res) => {
       userId,
       "friend_accept",
       "Friend request accepted",
-      `${req.user.display_name} accepted your friend request`
+      `@${req.user.username} accepted your friend request`,
+      { userId }
     );
     res.json({ status: "friends" });
   } else {
@@ -4143,7 +4629,8 @@ socialRouter.post("/users/:id/follow", requireAuth, (req, res) => {
       followerId,
       "follow",
       "New follower",
-      `${req.user.display_name} started following you`
+      `@${req.user.username} (${req.user.display_name}) started following you`,
+      { userId: followerId }
     );
     res.json({ following: true });
   }
@@ -4294,6 +4781,11 @@ storiesRouter.get("/", optionalAuth, (req, res) => {
       songTitle: s.song_title || "",
       songArtist: s.song_artist || "",
       songUrl: s.song_url || "",
+      mentions: parseStoredUserTags(s.mentions_json),
+      sharedReelId: s.shared_reel_id || "",
+      sharedReelAuthorUsername: s.shared_reel_author_username || "",
+      sharedReelAuthorName: s.shared_reel_author_name || "",
+      sharedReelCaption: s.shared_reel_caption || "",
       connectionRelation,
       expiresAt: s.expires_at,
       createdAt: s.created_at,
@@ -4314,34 +4806,115 @@ storiesRouter.get("/", optionalAuth, (req, res) => {
   res.json({ stories: enriched });
 });
 storiesRouter.post("/", requireAuth, (req, res) => {
-  const { mediaUrl, mediaType, caption, privacy, allowedIds, allowSave, songTitle, songArtist, songUrl } = req.body;
-  if (!mediaUrl) {
+  const {
+    mediaUrl,
+    mediaType,
+    caption,
+    privacy,
+    allowedIds,
+    allowSave,
+    songTitle,
+    songArtist,
+    songUrl,
+    mentionIds,
+    sharedReelId,
+    sharedReelAuthorUsername,
+    sharedReelAuthorName,
+    sharedReelCaption
+  } = req.body;
+  let cleanMediaUrl = (mediaUrl || "").trim();
+  let cleanMediaType = mediaType === "video" ? "video" : "image";
+  let reelId = typeof sharedReelId === "string" ? sharedReelId.trim().slice(0, 80) : "";
+  let reelAuthorUsername = (sharedReelAuthorUsername || "").trim().slice(0, 40);
+  let reelAuthorName = (sharedReelAuthorName || "").trim().slice(0, 80);
+  let reelCaption = (sharedReelCaption || "").trim().slice(0, 180);
+  let reelOwnerId = null;
+  if (reelId) {
+    const reelRow = db.prepare(
+      `SELECT p.id, p.user_id, p.media_url, p.media_type, p.caption, u.username, u.display_name
+         FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.id = ? AND u.status = 'active'`
+    ).get(reelId);
+    if (reelRow) {
+      reelOwnerId = reelRow.user_id;
+      if (!cleanMediaUrl && reelRow.media_url) {
+        cleanMediaUrl = reelRow.media_url;
+        cleanMediaType = reelRow.media_type === "video" ? "video" : "image";
+      }
+      reelAuthorUsername = reelRow.username;
+      reelAuthorName = reelRow.display_name;
+      if (!reelCaption) reelCaption = reelRow.caption.slice(0, 180);
+    } else {
+      reelId = "";
+    }
+  }
+  if (!cleanMediaUrl) {
     res.status(400).json({ error: "Story media is required." });
     return;
   }
+  const cleanCaption = (caption || "").trim().slice(0, 180);
+  const mentions = resolveMentionTagsFromDb(mentionIds, cleanCaption, req.user.id);
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
   const now = Date.now();
   const id = `story_${crypto6.randomUUID()}`;
   const expiresAt = now + 24 * 60 * 60 * 1e3;
   db.prepare(
-    `INSERT INTO stories (id, user_id, media_url, media_type, caption, privacy, allowed_ids_json, allow_save, song_title, song_artist, song_url, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO stories (
+       id, user_id, media_url, media_type, caption, privacy, allowed_ids_json, allow_save,
+       song_title, song_artist, song_url, mentions_json,
+       shared_reel_id, shared_reel_author_username, shared_reel_author_name, shared_reel_caption,
+       expires_at, created_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     req.user.id,
-    mediaUrl,
-    mediaType === "video" ? "video" : "image",
-    (caption || "").trim().slice(0, 180),
+    cleanMediaUrl,
+    cleanMediaType,
+    cleanCaption,
     privacy === "friends" || privacy === "selected" ? privacy : "everyone",
     JSON.stringify(Array.isArray(allowedIds) ? allowedIds : []),
     allowSave === false ? 0 : 1,
     song.songTitle,
     song.songArtist,
     song.songUrl,
+    JSON.stringify(mentions),
+    reelId,
+    reelAuthorUsername,
+    reelAuthorName,
+    reelCaption,
     expiresAt,
     now
   );
-  res.status(201).json({ id, expiresAt, createdAt: now });
+  for (const mentioned of mentions) {
+    if (mentioned.id !== req.user.id) {
+      createNotification(
+        mentioned.id,
+        req.user.id,
+        "story_mention",
+        "Mentioned in Story",
+        `@${req.user.username} mentioned you in their 24h story`,
+        { storyId: id }
+      );
+    }
+  }
+  if (reelOwnerId && reelOwnerId !== req.user.id && !mentions.some((m) => m.id === reelOwnerId)) {
+    createNotification(
+      reelOwnerId,
+      req.user.id,
+      "story_mention",
+      "Reel shared to Story",
+      `@${req.user.username} shared your Reel to their 24h story`,
+      { storyId: id, postId: reelId }
+    );
+  }
+  res.status(201).json({
+    id,
+    expiresAt,
+    createdAt: now,
+    mentions,
+    sharedReelId: reelId
+  });
 });
 storiesRouter.post("/:id/view", requireAuth, (req, res) => {
   const storyId = String(req.params.id);
@@ -4381,7 +4954,8 @@ storiesRouter.post("/:id/react", requireAuth, (req, res) => {
       req.user.id,
       replyText ? "story_reply" : "story_reaction",
       replyText ? "Story reply" : "Story reaction",
-      replyText ? `${req.user.display_name} replied to your story: "${replyText.trim().slice(0, 60)}"` : `${req.user.display_name} reacted ${emoji} to your story`
+      replyText ? `@${req.user.username} replied to your story: "${replyText.trim().slice(0, 60)}"` : `@${req.user.username} reacted ${emoji} to your story`,
+      { storyId, userId: req.user.id }
     );
   }
   res.status(201).json({ ok: true });
@@ -5017,7 +5591,20 @@ chatRouter.get("/calls", requireAuth, (req, res) => {
   res.json({ calls: rows });
 });
 chatRouter.get("/notifications", requireAuth, (req, res) => {
-  const rows = db.prepare("SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 80").all(req.user.id);
+  const now = Date.now();
+  const rows = db.prepare(
+    `SELECT n.*,
+              a.username AS actor_username,
+              a.display_name AS actor_display_name,
+              a.avatar_url AS actor_avatar_url,
+              a.is_premium AS actor_is_premium,
+              a.premium_expires_at AS actor_premium_expires_at
+       FROM notifications n
+       LEFT JOIN users a ON a.id = n.actor_id
+       WHERE n.user_id = ?
+       ORDER BY n.created_at DESC
+       LIMIT 80`
+  ).all(req.user.id);
   res.json({
     notifications: rows.map((n) => {
       let meta = {};
@@ -5028,12 +5615,23 @@ chatRouter.get("/notifications", requireAuth, (req, res) => {
           meta = {};
         }
       }
+      const actor = n.actor_id && n.actor_username ? {
+        id: n.actor_id,
+        username: n.actor_username,
+        displayName: n.actor_display_name || n.actor_username,
+        avatarUrl: n.actor_avatar_url || "",
+        isPremium: Boolean(
+          n.actor_is_premium && (!n.actor_premium_expires_at || n.actor_premium_expires_at > now)
+        )
+      } : null;
       return {
         id: n.id,
         type: n.type,
         title: n.title,
         body: n.body,
         isRead: Boolean(n.is_read),
+        actorId: n.actor_id,
+        actor,
         meta,
         createdAt: n.created_at
       };
@@ -6140,9 +6738,14 @@ ownerRouter.get("/email-settings", (_req, res) => {
 });
 ownerRouter.put("/email-settings", async (req, res) => {
   const {
+    brevoApiKey,
+    brevoSenderEmail,
+    webhookUrl,
+    webhookSecret,
     gmailUser,
     gmailAppPassword,
     resendApiKey,
+    resendFrom,
     smtpHost,
     smtpPort,
     smtpUser,
@@ -6158,20 +6761,57 @@ ownerRouter.put("/email-settings", async (req, res) => {
     return;
   }
   const existing = db.prepare(
-    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc FROM email_settings WHERE id = 'default'"
+    "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from, brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc FROM email_settings WHERE id = 'default'"
   ).get();
+  const cleanBrevoInput = (brevoApiKey || "").trim();
+  const existingDecryptedBrevo = existing?.brevo_api_key_enc ? decryptSecret(existing.brevo_api_key_enc).trim() : "";
+  const effectiveBrevoKey = cleanBrevoInput || existingDecryptedBrevo;
+  const rawBrevoSender = (brevoSenderEmail ?? existing?.brevo_sender_email ?? "").trim();
+  const normalizedBrevoSender = rawBrevoSender ? normalizeEmail(rawBrevoSender) : "";
+  if (rawBrevoSender && !normalizedBrevoSender) {
+    res.status(400).json({ error: "Enter a valid Brevo Verified Sender Email address (e.g. gtsudip937@gmail.com)." });
+    return;
+  }
+  const effectiveBrevoSender = normalizedBrevoSender || "";
+  if (cleanBrevoInput && !effectiveBrevoSender) {
+    res.status(400).json({ error: "Enter the verified Sender Email configured in your Brevo account." });
+    return;
+  }
+  if (cleanBrevoInput) {
+    try {
+      await verifyBrevoCredentials(cleanBrevoInput);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Unable to verify Brevo API Key."
+      });
+      return;
+    }
+  }
+  const cleanWebhookInput = (webhookUrl ?? existing?.webhook_url ?? "").trim();
+  let effectiveWebhookUrl = "";
+  if (cleanWebhookInput) {
+    const parsedHook = validateEmailWebhookUrl(cleanWebhookInput);
+    if (!parsedHook.valid) {
+      res.status(400).json({ error: parsedHook.error });
+      return;
+    }
+    effectiveWebhookUrl = parsedHook.cleanUrl;
+  }
+  const cleanWebhookSecretInput = (webhookSecret || "").trim();
+  const existingWebhookSecret = existing?.webhook_secret_enc ? decryptSecret(existing.webhook_secret_enc).trim() : "";
+  const effectiveWebhookSecret = cleanWebhookSecretInput || existingWebhookSecret;
   const cleanSmtpHost = (smtpHost ?? existing?.smtp_host ?? "").trim();
   const cleanSmtpPort = Number(smtpPort ?? existing?.smtp_port ?? 465) || 465;
   const cleanSmtpUser = (smtpUser ?? existing?.smtp_user ?? "").trim();
   const rawSmtpPass = (smtpPass || "").trim();
   const existingSmtpPass = existing?.smtp_pass_enc ? decryptSecret(existing.smtp_pass_enc) : "";
   const effectiveSmtpPass = rawSmtpPass || existingSmtpPass;
-  if (cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass) {
+  if (cleanSmtpHost && cleanSmtpUser && (rawSmtpPass || smtpHost && smtpHost !== existing?.smtp_host)) {
     try {
       await verifyCustomSmtpCredentials(cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, effectiveSmtpPass);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unable to connect to Custom SMTP server.";
-      res.status(400).json({ error: `SMTP check failed: ${msg}` });
+      res.status(400).json({ error: msg });
       return;
     }
   }
@@ -6197,18 +6837,21 @@ ownerRouter.put("/email-settings", async (req, res) => {
     res.status(400).json({ error: "Resend API Key should start with re_." });
     return;
   }
+  const effectiveResendFrom = (resendFrom ?? existing?.resend_from ?? "").trim().slice(0, 120);
   const existingDecryptedPass = existing?.gmail_app_password_enc ? decryptSecret(existing.gmail_app_password_enc) : "";
   const existingDecryptedResend = existing?.resend_api_key_enc ? decryptSecret(existing.resend_api_key_enc) : "";
   const effectiveGmailPass = cleanPass || existingDecryptedPass;
   const effectiveResend = cleanResend || existingDecryptedResend;
+  const hasBrevo = Boolean(effectiveBrevoKey && effectiveBrevoSender);
+  const hasWebhook = Boolean(effectiveWebhookUrl);
   const hasCustomSmtp = Boolean(cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass);
-  if (!hasCustomSmtp && !effectiveGmailPass && !effectiveResend) {
+  if (!hasBrevo && !hasWebhook && !hasCustomSmtp && !effectiveGmailPass && !effectiveResend) {
     res.status(400).json({
-      error: "Enter Custom Domain SMTP credentials, a Resend API key, or an optional Email App Password."
+      error: "Enter Brevo API credentials, Gmail HTTPS Relay URL, Custom Domain SMTP, Resend API Key, or an App Password."
     });
     return;
   }
-  if (effectiveGmailPass && !cleanGmail && !hasCustomSmtp) {
+  if (cleanPass && !cleanGmail && !hasCustomSmtp) {
     res.status(400).json({ error: "Enter the email address matching this App Password." });
     return;
   }
@@ -6222,27 +6865,56 @@ ownerRouter.put("/email-settings", async (req, res) => {
       return;
     }
   }
+  const brevoEnc = effectiveBrevoKey ? encryptSecret(effectiveBrevoKey) : "";
+  const webhookSecretEnc = effectiveWebhookSecret ? encryptSecret(effectiveWebhookSecret) : "";
   const passEnc = effectiveGmailPass ? encryptSecret(effectiveGmailPass) : "";
   const resendEnc = effectiveResend ? encryptSecret(effectiveResend) : "";
   const smtpPassEnc = effectiveSmtpPass ? encryptSecret(effectiveSmtpPass) : "";
   const updatedAt = Date.now();
   db.prepare(
-    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
-     VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO email_settings (
+       id, gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from,
+       brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc,
+       smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at
+     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        gmail_user = excluded.gmail_user,
        gmail_app_password_enc = excluded.gmail_app_password_enc,
        resend_api_key_enc = excluded.resend_api_key_enc,
+       resend_from = excluded.resend_from,
+       brevo_api_key_enc = excluded.brevo_api_key_enc,
+       brevo_sender_email = excluded.brevo_sender_email,
+       webhook_url = excluded.webhook_url,
+       webhook_secret_enc = excluded.webhook_secret_enc,
        smtp_host = excluded.smtp_host,
        smtp_port = excluded.smtp_port,
        smtp_user = excluded.smtp_user,
        smtp_pass_enc = excluded.smtp_pass_enc,
        updated_at = excluded.updated_at`
-  ).run(cleanGmail, passEnc, resendEnc, cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, smtpPassEnc, updatedAt);
+  ).run(
+    cleanGmail,
+    passEnc,
+    resendEnc,
+    effectiveResendFrom,
+    brevoEnc,
+    effectiveBrevoSender,
+    effectiveWebhookUrl,
+    webhookSecretEnc,
+    cleanSmtpHost,
+    cleanSmtpPort,
+    cleanSmtpUser,
+    smtpPassEnc,
+    updatedAt
+  );
   writeEmailSettingsBackup({
     gmailUser: cleanGmail,
     gmailAppPasswordEnc: passEnc,
     resendApiKeyEnc: resendEnc,
+    resendFrom: effectiveResendFrom,
+    brevoApiKeyEnc: brevoEnc,
+    brevoSenderEmail: effectiveBrevoSender,
+    webhookUrl: effectiveWebhookUrl,
+    webhookSecretEnc,
     smtpHost: cleanSmtpHost,
     smtpPort: cleanSmtpPort,
     smtpUser: cleanSmtpUser,
@@ -6250,16 +6922,17 @@ ownerRouter.put("/email-settings", async (req, res) => {
     updatedAt
   });
   resetEmailTransportCache();
+  const activeLabel = hasBrevo ? `Brevo HTTPS (${effectiveBrevoSender})` : hasWebhook ? "Gmail HTTPS Relay Webhook" : hasCustomSmtp ? cleanSmtpHost : cleanGmail || "Resend";
   logAdminAction(
     req.user.id,
     "update_email_settings",
     "email_settings",
     "default",
-    `Verified & saved Email OTP sender (${hasCustomSmtp ? cleanSmtpHost : cleanGmail || "Resend"})`
+    `Verified & saved Email OTP sender (${activeLabel})`
   );
   res.json({
     ok: true,
-    smtpVerified: hasCustomSmtp || Boolean(effectiveGmailPass && cleanGmail),
+    smtpVerified: hasBrevo || hasWebhook || hasCustomSmtp || Boolean(effectiveGmailPass && cleanGmail),
     emailSettings: getEmailDeliveryStatus()
   });
 });
@@ -6278,7 +6951,7 @@ ownerRouter.post("/email-settings/test", async (req, res) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unable to send test OTP.";
     res.status(502).json({
-      error: msg === "EMAIL_OTP_NOT_CONFIGURED" ? "Save Custom Domain SMTP, Resend API Key, or an optional App Password first before testing." : msg
+      error: msg === "EMAIL_OTP_NOT_CONFIGURED" ? "Save Brevo HTTPS API, Gmail HTTPS Relay, Custom Domain SMTP, or Resend credentials first before testing." : msg
     });
   }
 });
@@ -7097,9 +7770,10 @@ async function startServer() {
       });
       if (check.allowed) {
         res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Vary", "Origin");
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With");
       }
     }
     if (req.method === "OPTIONS") {
@@ -7130,13 +7804,15 @@ async function startServer() {
         dbPublicUrl: cfg.publicUrl
       });
       const hasBearerAuth = typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ");
+      const hasCookieSession = typeof req.headers.cookie === "string" && req.headers.cookie.includes("vt_session=");
+      const hasCustomHeader = Boolean(req.headers["x-requested-with"]);
       const originDecision = isOriginAllowedForRequest({
         origin,
         host: reqHost,
         hasBearerAuth,
         allowedOrigins
       });
-      if (!originDecision.allowed) {
+      if (!originDecision.allowed || hasCookieSession && !origin && !hasCustomHeader && !hasBearerAuth) {
         res.status(403).json({ error: "Cross-origin mutation blocked by security policy." });
         return;
       }

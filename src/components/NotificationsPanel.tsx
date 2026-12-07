@@ -167,7 +167,8 @@ export function NotificationsPanel({
       role="dialog"
       aria-label="Notifications"
       data-testid="notifications-activity-panel"
-      className="fixed top-16 right-3 sm:right-4 z-40 w-[calc(100vw-1.5rem)] sm:w-96 rounded-2xl bg-[#15112B]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3"
+      style={{ top: 'calc(4rem + var(--vt-safe-top))' }}
+      className="fixed right-3 sm:right-4 z-40 w-[calc(100vw-1.5rem)] sm:w-96 rounded-2xl bg-[#15112B]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">

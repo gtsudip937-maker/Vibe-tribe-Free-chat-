@@ -2,7 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
-import { db } from './db.ts';
+import { db, triggerRemoteDbSync } from './db.ts';
+import {
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
+  buildSessionCookieHeader,
+  computeSessionExpiry,
+  parseCookieValue,
+  shouldExtendSession,
+} from '../src/lib/session.ts';
 
 const RUNTIME_FALLBACK_KEY = crypto.randomBytes(32);
 
@@ -64,6 +72,7 @@ function getPersistentMasterKeyHex(): string {
     db.prepare(
       "INSERT OR IGNORE INTO app_internal_keys (id, key_hex, created_at) VALUES ('master', ?, ?)"
     ).run(generatedHex, Date.now());
+    triggerRemoteDbSync(150);
   } catch {
     // Ignore
   }
@@ -158,16 +167,18 @@ export function createSession(userId: string): string {
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
-  const expiresAt = now + 30 * 24 * 60 * 60 * 1000;
+  const expiresAt = computeSessionExpiry(now);
   db.prepare(
     'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
   ).run(tokenHash, userId, expiresAt, now);
+  triggerRemoteDbSync(150);
   return rawToken;
 }
 
 export function revokeSession(rawToken: string) {
   const tokenHash = hashToken(rawToken);
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  triggerRemoteDbSync(150);
 }
 
 export function revokeOtherSessions(userId: string, keepRawToken?: string) {
@@ -177,6 +188,34 @@ export function revokeOtherSessions(userId: string, keepRawToken?: string) {
   } else {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
   }
+  triggerRemoteDbSync(150);
+}
+
+export function isSecureCookieContext(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || '').toLowerCase();
+  return Boolean(req.secure || proto.includes('https'));
+}
+
+export function setSessionCookie(req: Request, res: Response, rawToken: string) {
+  res.append(
+    'Set-Cookie',
+    buildSessionCookieHeader({
+      value: rawToken,
+      maxAgeSec: Math.floor(SESSION_TTL_MS / 1000),
+      isSecureContext: isSecureCookieContext(req),
+    })
+  );
+}
+
+export function clearSessionCookie(req: Request, res: Response) {
+  res.append(
+    'Set-Cookie',
+    buildSessionCookieHeader({
+      value: '',
+      maxAgeSec: 0,
+      isSecureContext: isSecureCookieContext(req),
+    })
+  );
 }
 
 export function getActiveSessionCount(userId: string): number {
@@ -289,13 +328,14 @@ export function getUserByToken(rawToken: string | undefined): AuthUser | null {
   const now = Date.now();
   let row = db
     .prepare(
-      `SELECT u.* FROM sessions s
+      `SELECT u.*, s.expires_at AS session_expires_at FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ?`
     )
-    .get(tokenHash, now) as AuthUser | undefined;
+    .get(tokenHash, now) as (AuthUser & { session_expires_at?: number }) | undefined;
 
   if (!row) return null;
+  const sessionExpiresAt = Number(row.session_expires_at || 0);
   if (row.is_premium && row.premium_expires_at && row.premium_expires_at <= now) {
     syncExpiredSubscriptions(row.id);
     row = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as AuthUser | undefined;
@@ -305,17 +345,35 @@ export function getUserByToken(rawToken: string | undefined): AuthUser | null {
   if (row.status === 'temp_blocked' && row.suspended_until && row.suspended_until > now) {
     return null;
   }
+  if (sessionExpiresAt && shouldExtendSession(sessionExpiresAt, now)) {
+    try {
+      db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(
+        computeSessionExpiry(now),
+        tokenHash
+      );
+      triggerRemoteDbSync(500);
+    } catch {
+      // Non-fatal sliding renewal
+    }
+  }
   return row;
 }
 
 export function extractBearerToken(req: Request): string | undefined {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
-    return auth.slice(7).trim();
+    const bearer = auth.slice(7).trim();
+    if (bearer && bearer !== 'null' && bearer !== 'undefined') {
+      return bearer;
+    }
   }
   const queryToken = req.query.token;
   if (typeof queryToken === 'string' && queryToken.length > 10) {
     return queryToken;
+  }
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken && cookieToken.length > 10) {
+    return cookieToken;
   }
   return undefined;
 }

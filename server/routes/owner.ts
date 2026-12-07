@@ -24,6 +24,8 @@ import {
   getEmailDeliveryStatus,
   resetEmailTransportCache,
   sendRealEmailOtp,
+  validateEmailWebhookUrl,
+  verifyBrevoCredentials,
   verifyCustomSmtpCredentials,
   verifyGmailSmtpCredentials,
   writeEmailSettingsBackup,
@@ -464,18 +466,28 @@ ownerRouter.get('/email-settings', (_req: AuthedRequest, res) => {
 
 ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
   const {
+    brevoApiKey,
+    brevoSenderEmail,
+    webhookUrl,
+    webhookSecret,
     gmailUser,
     gmailAppPassword,
     resendApiKey,
+    resendFrom,
     smtpHost,
     smtpPort,
     smtpUser,
     smtpPass,
     clearCredentials,
   } = req.body as {
+    brevoApiKey?: string;
+    brevoSenderEmail?: string;
+    webhookUrl?: string;
+    webhookSecret?: string;
     gmailUser?: string;
     gmailAppPassword?: string;
     resendApiKey?: string;
+    resendFrom?: string;
     smtpHost?: string;
     smtpPort?: number | string;
     smtpUser?: string;
@@ -494,13 +506,18 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
 
   const existing = db
     .prepare(
-      "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc FROM email_settings WHERE id = 'default'"
+      "SELECT gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from, brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc FROM email_settings WHERE id = 'default'"
     )
     .get() as
     | {
         gmail_user: string;
         gmail_app_password_enc: string;
         resend_api_key_enc: string;
+        resend_from?: string;
+        brevo_api_key_enc?: string;
+        brevo_sender_email?: string;
+        webhook_url?: string;
+        webhook_secret_enc?: string;
         smtp_host?: string;
         smtp_port?: number;
         smtp_user?: string;
@@ -508,6 +525,48 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
       }
     | undefined;
 
+  // 1. Brevo HTTPS API (free 300/day, works on Render/cloud over port 443, no domain needed)
+  const cleanBrevoInput = (brevoApiKey || '').trim();
+  const existingDecryptedBrevo = existing?.brevo_api_key_enc ? decryptSecret(existing.brevo_api_key_enc).trim() : '';
+  const effectiveBrevoKey = cleanBrevoInput || existingDecryptedBrevo;
+  const rawBrevoSender = (brevoSenderEmail ?? existing?.brevo_sender_email ?? '').trim();
+  const normalizedBrevoSender = rawBrevoSender ? normalizeEmail(rawBrevoSender) : '';
+  if (rawBrevoSender && !normalizedBrevoSender) {
+    res.status(400).json({ error: 'Enter a valid Brevo Verified Sender Email address (e.g. gtsudip937@gmail.com).' });
+    return;
+  }
+  const effectiveBrevoSender = normalizedBrevoSender || '';
+  if (cleanBrevoInput && !effectiveBrevoSender) {
+    res.status(400).json({ error: 'Enter the verified Sender Email configured in your Brevo account.' });
+    return;
+  }
+  if (cleanBrevoInput) {
+    try {
+      await verifyBrevoCredentials(cleanBrevoInput);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Brevo API Key.',
+      });
+      return;
+    }
+  }
+
+  // 2. HTTPS Email Relay Webhook (Google Apps Script / HTTPS endpoint on port 443)
+  const cleanWebhookInput = (webhookUrl ?? existing?.webhook_url ?? '').trim();
+  let effectiveWebhookUrl = '';
+  if (cleanWebhookInput) {
+    const parsedHook = validateEmailWebhookUrl(cleanWebhookInput);
+    if (!parsedHook.valid) {
+      res.status(400).json({ error: parsedHook.error });
+      return;
+    }
+    effectiveWebhookUrl = parsedHook.cleanUrl;
+  }
+  const cleanWebhookSecretInput = (webhookSecret || '').trim();
+  const existingWebhookSecret = existing?.webhook_secret_enc ? decryptSecret(existing.webhook_secret_enc).trim() : '';
+  const effectiveWebhookSecret = cleanWebhookSecretInput || existingWebhookSecret;
+
+  // 3. Custom Domain SMTP
   const cleanSmtpHost = (smtpHost ?? existing?.smtp_host ?? '').trim();
   const cleanSmtpPort = Number(smtpPort ?? existing?.smtp_port ?? 465) || 465;
   const cleanSmtpUser = (smtpUser ?? existing?.smtp_user ?? '').trim();
@@ -515,16 +574,17 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
   const existingSmtpPass = existing?.smtp_pass_enc ? decryptSecret(existing.smtp_pass_enc) : '';
   const effectiveSmtpPass = rawSmtpPass || existingSmtpPass;
 
-  if (cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass) {
+  if (cleanSmtpHost && cleanSmtpUser && (rawSmtpPass || (smtpHost && smtpHost !== existing?.smtp_host))) {
     try {
       await verifyCustomSmtpCredentials(cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, effectiveSmtpPass);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to connect to Custom SMTP server.';
-      res.status(400).json({ error: `SMTP check failed: ${msg}` });
+      res.status(400).json({ error: msg });
       return;
     }
   }
 
+  // 4. Optional Gmail App Password SMTP (only verified when user explicitly submits an App Password)
   const rawGmail = (gmailUser || '').trim();
   const normalizedGmail = rawGmail ? normalizeEmail(rawGmail) : existing?.gmail_user || '';
   if (rawGmail && !normalizedGmail) {
@@ -544,27 +604,31 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
     cleanPass = parsedPass.normalized;
   }
 
+  // 5. Resend API Key + Optional Verified Sender Address
   const cleanResend = (resendApiKey || '').trim();
   if (cleanResend && !cleanResend.startsWith('re_')) {
     res.status(400).json({ error: 'Resend API Key should start with re_.' });
     return;
   }
+  const effectiveResendFrom = (resendFrom ?? existing?.resend_from ?? '').trim().slice(0, 120);
 
   const existingDecryptedPass = existing?.gmail_app_password_enc ? decryptSecret(existing.gmail_app_password_enc) : '';
   const existingDecryptedResend = existing?.resend_api_key_enc ? decryptSecret(existing.resend_api_key_enc) : '';
 
   const effectiveGmailPass = cleanPass || existingDecryptedPass;
   const effectiveResend = cleanResend || existingDecryptedResend;
+  const hasBrevo = Boolean(effectiveBrevoKey && effectiveBrevoSender);
+  const hasWebhook = Boolean(effectiveWebhookUrl);
   const hasCustomSmtp = Boolean(cleanSmtpHost && cleanSmtpUser && effectiveSmtpPass);
 
-  if (!hasCustomSmtp && !effectiveGmailPass && !effectiveResend) {
+  if (!hasBrevo && !hasWebhook && !hasCustomSmtp && !effectiveGmailPass && !effectiveResend) {
     res.status(400).json({
-      error: 'Enter Custom Domain SMTP credentials, a Resend API key, or an optional Email App Password.',
+      error: 'Enter Brevo API credentials, Gmail HTTPS Relay URL, Custom Domain SMTP, Resend API Key, or an App Password.',
     });
     return;
   }
 
-  if (effectiveGmailPass && !cleanGmail && !hasCustomSmtp) {
+  if (cleanPass && !cleanGmail && !hasCustomSmtp) {
     res.status(400).json({ error: 'Enter the email address matching this App Password.' });
     return;
   }
@@ -582,29 +646,58 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
     }
   }
 
+  const brevoEnc = effectiveBrevoKey ? encryptSecret(effectiveBrevoKey) : '';
+  const webhookSecretEnc = effectiveWebhookSecret ? encryptSecret(effectiveWebhookSecret) : '';
   const passEnc = effectiveGmailPass ? encryptSecret(effectiveGmailPass) : '';
   const resendEnc = effectiveResend ? encryptSecret(effectiveResend) : '';
   const smtpPassEnc = effectiveSmtpPass ? encryptSecret(effectiveSmtpPass) : '';
   const updatedAt = Date.now();
 
   db.prepare(
-    `INSERT INTO email_settings (id, gmail_user, gmail_app_password_enc, resend_api_key_enc, smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at)
-     VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO email_settings (
+       id, gmail_user, gmail_app_password_enc, resend_api_key_enc, resend_from,
+       brevo_api_key_enc, brevo_sender_email, webhook_url, webhook_secret_enc,
+       smtp_host, smtp_port, smtp_user, smtp_pass_enc, updated_at
+     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        gmail_user = excluded.gmail_user,
        gmail_app_password_enc = excluded.gmail_app_password_enc,
        resend_api_key_enc = excluded.resend_api_key_enc,
+       resend_from = excluded.resend_from,
+       brevo_api_key_enc = excluded.brevo_api_key_enc,
+       brevo_sender_email = excluded.brevo_sender_email,
+       webhook_url = excluded.webhook_url,
+       webhook_secret_enc = excluded.webhook_secret_enc,
        smtp_host = excluded.smtp_host,
        smtp_port = excluded.smtp_port,
        smtp_user = excluded.smtp_user,
        smtp_pass_enc = excluded.smtp_pass_enc,
        updated_at = excluded.updated_at`
-  ).run(cleanGmail, passEnc, resendEnc, cleanSmtpHost, cleanSmtpPort, cleanSmtpUser, smtpPassEnc, updatedAt);
+  ).run(
+    cleanGmail,
+    passEnc,
+    resendEnc,
+    effectiveResendFrom,
+    brevoEnc,
+    effectiveBrevoSender,
+    effectiveWebhookUrl,
+    webhookSecretEnc,
+    cleanSmtpHost,
+    cleanSmtpPort,
+    cleanSmtpUser,
+    smtpPassEnc,
+    updatedAt
+  );
 
   writeEmailSettingsBackup({
     gmailUser: cleanGmail,
     gmailAppPasswordEnc: passEnc,
     resendApiKeyEnc: resendEnc,
+    resendFrom: effectiveResendFrom,
+    brevoApiKeyEnc: brevoEnc,
+    brevoSenderEmail: effectiveBrevoSender,
+    webhookUrl: effectiveWebhookUrl,
+    webhookSecretEnc,
     smtpHost: cleanSmtpHost,
     smtpPort: cleanSmtpPort,
     smtpUser: cleanSmtpUser,
@@ -613,16 +706,23 @@ ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
   });
 
   resetEmailTransportCache();
+  const activeLabel = hasBrevo
+    ? `Brevo HTTPS (${effectiveBrevoSender})`
+    : hasWebhook
+      ? 'Gmail HTTPS Relay Webhook'
+      : hasCustomSmtp
+        ? cleanSmtpHost
+        : cleanGmail || 'Resend';
   logAdminAction(
     req.user!.id,
     'update_email_settings',
     'email_settings',
     'default',
-    `Verified & saved Email OTP sender (${hasCustomSmtp ? cleanSmtpHost : cleanGmail || 'Resend'})`
+    `Verified & saved Email OTP sender (${activeLabel})`
   );
   res.json({
     ok: true,
-    smtpVerified: hasCustomSmtp || Boolean(effectiveGmailPass && cleanGmail),
+    smtpVerified: hasBrevo || hasWebhook || hasCustomSmtp || Boolean(effectiveGmailPass && cleanGmail),
     emailSettings: getEmailDeliveryStatus(),
   });
 });
@@ -645,7 +745,7 @@ ownerRouter.post('/email-settings/test', async (req: AuthedRequest, res) => {
     res.status(502).json({
       error:
         msg === 'EMAIL_OTP_NOT_CONFIGURED'
-          ? 'Save Custom Domain SMTP, Resend API Key, or an optional App Password first before testing.'
+          ? 'Save Brevo HTTPS API, Gmail HTTPS Relay, Custom Domain SMTP, or Resend credentials first before testing.'
           : msg,
     });
   }

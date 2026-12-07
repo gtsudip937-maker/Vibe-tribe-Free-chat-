@@ -1186,16 +1186,21 @@ export function ChatAndCalls({
   if (!currentUser) {
     return (
       <div className="fixed inset-0 z-30 bg-[#0B0A1A] flex flex-col">
-        <div className="h-16 px-4 sm:px-6 border-b border-white/10 bg-[#0E0C20] flex items-center justify-between">
-          <button
-            type="button"
-            onClick={onBack}
-            className="min-h-[40px] px-3 rounded-xl hover:bg-white/10 text-sm font-medium text-white flex items-center gap-2"
-          >
-            <ArrowLeft className="w-5 h-5" /> Back to Feed
-          </button>
-          <span className="font-display font-bold text-white">VIBE TRIBE Direct</span>
-          <span className="w-20" />
+        <div
+          style={{ paddingTop: 'var(--vt-safe-top)' }}
+          className="border-b border-white/10 bg-[#0E0C20]"
+        >
+          <div className="h-16 px-4 sm:px-6 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={onBack}
+              className="min-h-[40px] px-3 rounded-xl hover:bg-white/10 text-sm font-medium text-white flex items-center gap-2"
+            >
+              <ArrowLeft className="w-5 h-5" /> Back to Feed
+            </button>
+            <span className="font-display font-bold text-white">VIBE TRIBE Direct</span>
+            <span className="w-20" />
+          </div>
         </div>
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="max-w-md w-full rounded-3xl bg-[#131026] border border-white/10 p-8 text-center space-y-5">
@@ -1259,7 +1264,13 @@ export function ChatAndCalls({
 
       {/* Full-Screen Active WebRTC Call Stage */}
       {activeCall && (
-        <div className="fixed inset-0 z-40 bg-[#080614] flex flex-col justify-between p-6">
+        <div
+          style={{
+            paddingTop: 'calc(1.5rem + var(--vt-safe-top))',
+            paddingBottom: 'calc(1.5rem + var(--vt-safe-bottom))',
+          }}
+          className="fixed inset-0 z-40 bg-[#080614] flex flex-col justify-between px-6"
+        >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Avatar src={activeCall.peerAvatar || ''} name={activeCall.peerName} size="md" />
@@ -1364,7 +1375,11 @@ export function ChatAndCalls({
           }`}
         >
           {/* Inbox Header */}
-          <div className="h-16 px-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div
+            style={{ paddingTop: 'var(--vt-safe-top)' }}
+            className="border-b border-white/10 shrink-0"
+          >
+            <div className="h-16 px-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -1408,6 +1423,7 @@ export function ChatAndCalls({
                 <PhoneMissed className="w-3.5 h-3.5" />
                 {showCallHistory ? 'Chats' : 'Calls'}
               </button>
+            </div>
             </div>
           </div>
 
@@ -1715,8 +1731,11 @@ export function ChatAndCalls({
             >
               {/* Group Sticky Header */}
               <header
-                style={{ backgroundColor: activeGroupTheme.headerBg }}
-                className="h-16 px-4 sm:px-6 border-b border-white/10 backdrop-blur-md flex items-center justify-between gap-3 shrink-0"
+                style={{
+                  backgroundColor: activeGroupTheme.headerBg,
+                  paddingTop: 'var(--vt-safe-top)',
+                }}
+                className="min-h-16 px-4 sm:px-6 py-2 border-b border-white/10 backdrop-blur-md flex items-center justify-between gap-3 shrink-0"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <button
@@ -2168,7 +2187,10 @@ export function ChatAndCalls({
           ) : activePeer ? (
             <>
               {/* Sticky Thread Header */}
-              <header className="h-16 px-4 sm:px-6 border-b border-white/10 bg-[#0E0C20]/95 backdrop-blur-md flex items-center justify-between gap-3 shrink-0">
+              <header
+                style={{ paddingTop: 'var(--vt-safe-top)' }}
+                className="min-h-16 px-4 sm:px-6 py-2 border-b border-white/10 bg-[#0E0C20]/95 backdrop-blur-md flex items-center justify-between gap-3 shrink-0"
+              >
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"

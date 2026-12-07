@@ -20,6 +20,9 @@ import {
   Search,
   Server,
   Smartphone,
+  Copy,
+  Check,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
@@ -109,11 +112,20 @@ interface OwnerOverviewData {
   supportSettings?: SupportSettings;
   emailSettings?: {
     configured: boolean;
+    externalOtpReady?: boolean;
+    sandboxOnly?: boolean;
     provider: string | null;
     source: string | null;
     savedInOwnerPanel?: boolean;
+    savedBrevoInOwnerPanel?: boolean;
+    savedWebhookInOwnerPanel?: boolean;
     savedAppPasswordInOwnerPanel?: boolean;
     savedSmtpInOwnerPanel?: boolean;
+    hasBrevoApiKey?: boolean;
+    brevoSenderEmail?: string;
+    webhookUrl?: string;
+    hasWebhookSecret?: boolean;
+    resendFrom?: string;
     smtpHost?: string;
     smtpPort?: number;
     smtpUser?: string;
@@ -194,7 +206,13 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
   const [processingTxnId, setProcessingTxnId] = useState<string | null>(null);
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
 
-  // Owner Standalone Email & Custom Domain SMTP configuration state
+  // Owner Standalone Email & Cloud-Safe HTTPS Email Delivery state
+  const [brevoApiKey, setBrevoApiKey] = useState('');
+  const [brevoSenderEmail, setBrevoSenderEmail] = useState('gtsudip937@gmail.com');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [showWebhookSnippet, setShowWebhookSnippet] = useState(false);
+  const [copiedWebhookSnippet, setCopiedWebhookSnippet] = useState(false);
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState('465');
   const [smtpUser, setSmtpUser] = useState('');
@@ -204,7 +222,9 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
   const [gmailAppPassword, setGmailAppPassword] = useState('');
   const [showGmailAppPass, setShowGmailAppPass] = useState(false);
   const [showLegacyAppPass, setShowLegacyAppPass] = useState(false);
+  const [showOtherEmailMethods, setShowOtherEmailMethods] = useState(false);
   const [resendApiKey, setResendApiKey] = useState('');
+  const [resendFrom, setResendFrom] = useState('');
   const [testOtpEmail, setTestOtpEmail] = useState('gtsudip937@gmail.com');
   const [savingEmailCfg, setSavingEmailCfg] = useState(false);
   const [clearingEmailCfg, setClearingEmailCfg] = useState(false);
@@ -255,11 +275,14 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
         setPlanDrafts(nextDrafts);
       }
       if (res.emailSettings) {
+        setBrevoSenderEmail(res.emailSettings.brevoSenderEmail || res.emailSettings.gmailUser || 'gtsudip937@gmail.com');
+        setWebhookUrl(res.emailSettings.webhookUrl || '');
+        setResendFrom(res.emailSettings.resendFrom || '');
         setSmtpHost(res.emailSettings.smtpHost || '');
         setSmtpPort(String(res.emailSettings.smtpPort || 465));
         setSmtpUser(res.emailSettings.smtpUser || '');
         setGmailUser(res.emailSettings.gmailUser || 'gtsudip937@gmail.com');
-        onEmailConfigChange?.(res.emailSettings.configured);
+        onEmailConfigChange?.(res.emailSettings.externalOtpReady ?? res.emailSettings.configured);
       }
       if (res.serverConfig) {
         setCustomDomainInput(res.serverConfig.customDomain || '');
@@ -458,32 +481,47 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
     setSavingEmailCfg(true);
     setEmailSaveFeedback(null);
     try {
-      const saved = await apiFetch<{ smtpVerified?: boolean; emailSettings?: { configured: boolean } }>(
+      const saved = await apiFetch<{
+        smtpVerified?: boolean;
+        emailSettings?: { configured: boolean; externalOtpReady?: boolean; provider?: string | null };
+      }>(
         '/api/owner/email-settings',
         {
           method: 'PUT',
           body: JSON.stringify({
+            brevoApiKey,
+            brevoSenderEmail,
+            webhookUrl,
+            webhookSecret,
             smtpHost,
             smtpPort: Number(smtpPort || 465),
             smtpUser,
             smtpPass,
             resendApiKey,
+            resendFrom,
             gmailUser,
             gmailAppPassword,
           }),
         }
       );
 
+      setBrevoApiKey('');
+      setWebhookSecret('');
       setSmtpPass('');
       setGmailAppPassword('');
       setResendApiKey('');
       setShowLegacyAppPass(false);
       if (saved.emailSettings) {
-        onEmailConfigChange?.(saved.emailSettings.configured);
+        onEmailConfigChange?.(saved.emailSettings.externalOtpReady ?? saved.emailSettings.configured);
       }
-      const okMsg = saved.smtpVerified
-        ? 'Custom SMTP verified & saved on your VIBE TRIBE server! Real 6-digit OTPs will deliver automatically.'
-        : 'Email OTP delivery settings saved on your VIBE TRIBE server!';
+      const okMsg =
+        saved.emailSettings?.provider === 'brevo'
+          ? 'Brevo HTTPS API verified & saved! All new users will receive 6-digit OTPs in their Gmail/email over port 443.'
+          : saved.emailSettings?.provider === 'webhook'
+            ? 'Gmail HTTPS Relay saved! Test OTP delivery on the right to verify end-to-end.'
+            : saved.smtpVerified
+              ? 'Email OTP settings verified & saved on your VIBE TRIBE server!'
+              : 'Email OTP delivery settings saved on your VIBE TRIBE server!';
       setEmailSaveFeedback({ type: 'success', text: okMsg });
       onNotify(okMsg);
       loadOverview();
@@ -500,22 +538,30 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
     setClearingEmailCfg(true);
     setEmailSaveFeedback(null);
     try {
-      const cleared = await apiFetch<{ emailSettings?: { configured: boolean } }>('/api/owner/email-settings', {
-        method: 'PUT',
-        body: JSON.stringify({ clearCredentials: true }),
-      });
+      const cleared = await apiFetch<{ emailSettings?: { configured: boolean; externalOtpReady?: boolean } }>(
+        '/api/owner/email-settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ clearCredentials: true }),
+        }
+      );
+      setBrevoApiKey('');
+      setBrevoSenderEmail('gtsudip937@gmail.com');
+      setWebhookUrl('');
+      setWebhookSecret('');
       setSmtpHost('');
       setSmtpPort('465');
       setSmtpUser('');
       setSmtpPass('');
       setGmailAppPassword('');
       setResendApiKey('');
+      setResendFrom('');
       setShowLegacyAppPass(false);
       if (cleared.emailSettings) {
-        onEmailConfigChange?.(cleared.emailSettings.configured);
+        onEmailConfigChange?.(cleared.emailSettings.externalOtpReady ?? cleared.emailSettings.configured);
       }
       const msg =
-        'Saved SMTP/Email OTP credentials removed. Direct Username + Password signup still works independently.';
+        'Saved Email/SMTP credentials removed. Direct Username + Password signup still works independently.';
       setEmailSaveFeedback({ type: 'success', text: msg });
       onNotify(msg);
       loadOverview();
@@ -1623,7 +1669,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
             </div>
           )}
 
-          {/* Standalone Email & Custom Domain SMTP Configuration & Live Test */}
+          {/* Standalone Email & Cloud HTTPS OTP Delivery Configuration & Live Test */}
           {section === 'email' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <form
@@ -1634,22 +1680,26 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   <div>
                     <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
                       <Mail className="w-5 h-5 text-pink-400" />
-                      Standalone Email &amp; Custom Domain SMTP
+                      Email OTP Delivery (Render &amp; Cloud Ready)
                     </h3>
                     <p className="text-xs text-slate-400 mt-1">
-                      Direct VIBE TRIBE Username + Email + Password accounts run 100% independently on your own SQLite server with zero Google dependency. Connect your own Domain SMTP (Hostinger, Zoho, Brevo, custom mail server) or Resend API Key below if you also want 6-digit Email OTP verification &amp; recovery emails.
+                      Render Free Tier blocks SMTP ports 465/587 (<code className="text-slate-300">Connection timeout</code>). Use <strong>Brevo HTTPS API</strong> (free 300 emails/day, no domain needed) or <strong>Gmail HTTPS Relay</strong> so every new user receives 6-digit OTPs reliably over HTTPS port 443.
                     </p>
                   </div>
                   <span
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${
-                      data.emailSettings?.savedInOwnerPanel || data.emailSettings?.configured
+                      data.emailSettings?.externalOtpReady
                         ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-violet-500/20 text-violet-200'
+                        : data.emailSettings?.sandboxOnly
+                          ? 'bg-amber-500/20 text-amber-200'
+                          : 'bg-violet-500/20 text-violet-200'
                     }`}
                   >
-                    {data.emailSettings?.savedInOwnerPanel || data.emailSettings?.configured
-                      ? 'Email OTP Active'
-                      : 'Standalone Auth Ready'}
+                    {data.emailSettings?.externalOtpReady
+                      ? 'External OTP Active'
+                      : data.emailSettings?.sandboxOnly
+                        ? 'Resend Sandbox Only'
+                        : 'Direct Signup Active'}
                   </span>
                 </div>
 
@@ -1670,19 +1720,44 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   </div>
                 )}
 
+                {data.emailSettings?.sandboxOnly && (
+                  <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-xs text-amber-100 leading-relaxed flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-semibold text-amber-200">
+                        Why New Users Were Not Getting OTPs (Resend Sandbox Active)
+                      </p>
+                      <p className="text-[11px] text-amber-100/90">
+                        Resend without a verified domain uses <code className="text-white">onboarding@resend.dev</code>, which Resend allows ONLY for your own email (<code className="text-white">gtsudip937@gmail.com</code>). New users can sign up directly right now, and saving <strong>Brevo Free API Key</strong> or <strong>Gmail HTTPS Relay</strong> below enables real 6-digit OTPs for every user on Render!
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {data.emailSettings?.configured || data.emailSettings?.savedInOwnerPanel ? (
                   <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="space-y-0.5">
                       <p className="font-semibold text-emerald-200 flex items-center gap-1.5">
                         <CheckCircle2 className="w-4 h-4" />
-                        {data.emailSettings.savedSmtpInOwnerPanel
-                          ? `Custom SMTP Active (${data.emailSettings.smtpHost})`
-                          : data.emailSettings.hasResendApiKey
-                            ? 'Resend API Email Delivery Active'
-                            : 'Email OTP Active & Ready'}
+                        {data.emailSettings.provider === 'brevo'
+                          ? `Brevo HTTPS API Active (${data.emailSettings.brevoSenderEmail})`
+                          : data.emailSettings.provider === 'webhook'
+                            ? 'Gmail HTTPS Relay Webhook Active'
+                            : data.emailSettings.savedSmtpInOwnerPanel
+                              ? `Custom SMTP Active (${data.emailSettings.smtpHost})`
+                              : data.emailSettings.hasResendApiKey
+                                ? data.emailSettings.sandboxOnly
+                                  ? 'Resend API Active (Owner Email Sandbox Only)'
+                                  : `Resend API Active (${data.emailSettings.resendFrom})`
+                                : 'Email OTP Active & Ready'}
                       </p>
                       <p className="text-[11px] text-emerald-100/80">
-                        Sender: {data.emailSettings.smtpUser || data.emailSettings.gmailUser || 'Configured'}
+                        Sender:{' '}
+                        {data.emailSettings.provider === 'brevo'
+                          ? data.emailSettings.brevoSenderEmail
+                          : data.emailSettings.provider === 'resend' && data.emailSettings.resendFrom
+                            ? data.emailSettings.resendFrom
+                            : data.emailSettings.smtpUser || data.emailSettings.gmailUser || 'Configured'}
                         {data.emailSettings.savedAt ? ` · Updated ${formatRelativeTime(data.emailSettings.savedAt)}` : ''}
                       </p>
                     </div>
@@ -1699,142 +1774,294 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   </div>
                 ) : (
                   <div className="p-3.5 rounded-2xl bg-violet-500/10 border border-violet-400/25 text-xs text-slate-200 leading-relaxed">
-                    <strong>100% Google-Free Mode Active:</strong> Users can create standalone VIBE TRIBE accounts with Username, Email &amp; Password right now with zero Google login. Configure your Custom Domain SMTP or Resend API Key below whenever you want 6-digit OTP emails active too.
+                    <strong>Direct Account Mode Active:</strong> Users can create VIBE TRIBE accounts immediately with Username, Email &amp; Password. Add Brevo HTTPS API or Gmail HTTPS Relay below to enable mandatory 6-digit OTP verification for all signups.
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <label htmlFor="owner-smtp-host" className="block text-xs text-slate-300 mb-1">
-                      Custom Domain SMTP Host
-                    </label>
-                    <input
-                      id="owner-smtp-host"
-                      type="text"
-                      value={smtpHost}
-                      onChange={(e) => setSmtpHost(e.target.value)}
-                      placeholder="smtp.hostinger.com / mail.vibetribe.in"
-                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
-                    />
-                  </div>
+                {/* Simple Step 1: Brevo Free HTTPS API (Works 100% on Render, Sends OTP to Any Gmail) */}
+                <div className="p-4 rounded-2xl bg-[#0B0918] border border-emerald-400/25 space-y-3">
                   <div>
-                    <label htmlFor="owner-smtp-port" className="block text-xs text-slate-300 mb-1">
-                      SMTP Port
-                    </label>
-                    <input
-                      id="owner-smtp-port"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      value={smtpPort}
-                      onChange={(e) => setSmtpPort(e.target.value)}
-                      placeholder="465"
-                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
-                    />
+                    <p className="text-xs font-bold text-emerald-200">
+                      Simple Gmail OTP Setup (Brevo Free — Works on Render)
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Free account at <strong className="text-slate-200">brevo.com</strong> → verify your Gmail (<code className="text-slate-300">gtsudip937@gmail.com</code>) → copy API key (<code className="text-slate-300">xkeysib-...</code>). Har naye user ke Gmail par Sign Up &amp; Forgot Password OTP jayega.
+                    </p>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="owner-smtp-user" className="block text-xs text-slate-300 mb-1">
-                      SMTP Username / Sender Email
-                    </label>
-                    <input
-                      id="owner-smtp-user"
-                      type="text"
-                      value={smtpUser}
-                      onChange={(e) => setSmtpUser(e.target.value)}
-                      placeholder="noreply@vibetribe.in"
-                      className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="owner-smtp-pass" className="block text-xs text-slate-300 mb-1">
-                      SMTP Password
-                    </label>
-                    <div className="relative">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="owner-brevo-sender" className="block text-xs text-slate-300 mb-1">
+                        Your Gmail Address
+                      </label>
                       <input
-                        id="owner-smtp-pass"
-                        type={showSmtpPass ? 'text' : 'password'}
-                        value={smtpPass}
-                        onChange={(e) => setSmtpPass(e.target.value)}
-                        placeholder={data.emailSettings?.hasSmtpPass ? 'Saved (enter new to replace)' : 'SMTP password'}
-                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                        id="owner-brevo-sender"
+                        type="email"
+                        value={brevoSenderEmail}
+                        onChange={(e) => setBrevoSenderEmail(e.target.value)}
+                        placeholder="gtsudip937@gmail.com"
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-sm text-white placeholder:text-slate-500"
                       />
-                      <button
-                        type="button"
-                        onClick={() => setShowSmtpPass((s) => !s)}
-                        aria-label={showSmtpPass ? 'Hide SMTP password' : 'Show SMTP password'}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
-                      >
-                        {showSmtpPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
+                    </div>
+                    <div>
+                      <label htmlFor="owner-brevo-key" className="block text-xs text-slate-300 mb-1">
+                        Brevo API Key (xkeysib-...)
+                      </label>
+                      <input
+                        id="owner-brevo-key"
+                        type="password"
+                        value={brevoApiKey}
+                        onChange={(e) => setBrevoApiKey(e.target.value)}
+                        placeholder={data.emailSettings?.hasBrevoApiKey ? 'Brevo API key saved' : 'xkeysib-...'}
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-xs text-white font-mono"
+                      />
                     </div>
                   </div>
                 </div>
 
                 <div>
-                  <label htmlFor="owner-resend-key" className="block text-xs text-slate-300 mb-1">
-                    Resend API Key (Fast HTTPS email alternative to SMTP)
-                  </label>
-                  <input
-                    id="owner-resend-key"
-                    type="password"
-                    value={resendApiKey}
-                    onChange={(e) => setResendApiKey(e.target.value)}
-                    placeholder={data.emailSettings?.hasResendApiKey ? 'Resend key saved' : 're_... (optional)'}
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white font-mono"
-                  />
-                </div>
-
-                <div className="pt-1">
                   <button
                     type="button"
-                    onClick={() => setShowLegacyAppPass((s) => !s)}
-                    className="text-[11px] text-slate-400 hover:text-violet-300 underline underline-offset-2"
+                    onClick={() => setShowOtherEmailMethods((s) => !s)}
+                    className="text-xs text-violet-300 hover:text-white underline underline-offset-2"
                   >
-                    {showLegacyAppPass ? 'Hide optional 16-character App Password fields' : 'Use 16-character Email App Password instead'}
+                    {showOtherEmailMethods
+                      ? 'Hide Other Methods (Apps Script / Custom SMTP / Resend)'
+                      : 'Other Methods (Google Apps Script / Custom Domain SMTP / Resend)'}
                   </button>
                 </div>
 
-                {showLegacyAppPass && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[#0B0918] border border-white/10">
-                    <div>
-                      <label htmlFor="owner-gmail-user" className="block text-xs text-slate-300 mb-1">
-                        Sender Email Address
-                      </label>
-                      <input
-                        id="owner-gmail-user"
-                        type="email"
-                        value={gmailUser}
-                        onChange={(e) => setGmailUser(e.target.value)}
-                        placeholder="noreply@yourdomain.com"
-                        className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-sm text-white"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="owner-gmail-app-pass" className="block text-xs text-slate-300 mb-1">
-                        16-Character App Password
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="owner-gmail-app-pass"
-                          type={showGmailAppPass ? 'text' : 'password'}
-                          value={gmailAppPassword}
-                          onChange={(e) => setGmailAppPassword(e.target.value)}
-                          placeholder="abcd efgh ijkl mnop"
-                          className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#131026] border border-white/10 text-sm text-white font-mono"
-                        />
+                {showOtherEmailMethods && (
+                  <div className="space-y-4">
+                    {/* Option 2: Gmail HTTPS Relay via Google Apps Script */}
+                    <div className="p-4 rounded-2xl bg-[#0B0918] border border-violet-400/25 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-violet-200">
+                            Google Apps Script HTTPS Relay (100% Free Gmail Direct)
+                          </p>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            Sends directly from your Gmail over HTTPS port 443 (bypasses Render SMTP block completely).
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setShowGmailAppPass((s) => !s)}
-                          aria-label={showGmailAppPass ? 'Hide App Password' : 'Show App Password'}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
+                          onClick={() => setShowWebhookSnippet((s) => !s)}
+                          className="px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-[11px] font-semibold text-violet-200"
                         >
-                          {showGmailAppPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {showWebhookSnippet ? 'Hide Script' : 'Show Setup Script'}
                         </button>
                       </div>
+
+                      {showWebhookSnippet && (
+                        <div className="p-3 rounded-xl bg-[#131026] border border-white/10 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-300">
+                              Paste at script.google.com → Deploy → Web app (Execute as: Me, Access: Anyone)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const code = `function doPost(e) {\n  var data = JSON.parse(e.postData.contents);\n  MailApp.sendEmail({ to: data.to, subject: data.subject, body: data.text, htmlBody: data.html, name: 'VIBE TRIBE' });\n  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);\n}`;
+                                navigator.clipboard?.writeText(code);
+                                setCopiedWebhookSnippet(true);
+                                setTimeout(() => setCopiedWebhookSnippet(false), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white shrink-0"
+                            >
+                              {copiedWebhookSnippet ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                              {copiedWebhookSnippet ? 'Copied' : 'Copy Code'}
+                            </button>
+                          </div>
+                          <pre className="text-[10px] leading-relaxed text-violet-200 font-mono overflow-x-auto whitespace-pre-wrap">{`function doPost(e) {
+  var data = JSON.parse(e.postData.contents);
+  MailApp.sendEmail({ to: data.to, subject: data.subject, body: data.text, htmlBody: data.html, name: 'VIBE TRIBE' });
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}`}</pre>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="sm:col-span-2">
+                          <label htmlFor="owner-webhook-url" className="block text-xs text-slate-300 mb-1">
+                            Google Apps Script Web App URL
+                          </label>
+                          <input
+                            id="owner-webhook-url"
+                            type="url"
+                            value={webhookUrl}
+                            onChange={(e) => setWebhookUrl(e.target.value)}
+                            placeholder="https://script.google.com/macros/s/.../exec"
+                            className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-xs text-white placeholder:text-slate-500 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="owner-webhook-secret" className="block text-xs text-slate-300 mb-1">
+                            Relay Secret (Optional)
+                          </label>
+                          <input
+                            id="owner-webhook-secret"
+                            type="password"
+                            value={webhookSecret}
+                            onChange={(e) => setWebhookSecret(e.target.value)}
+                            placeholder={data.emailSettings?.hasWebhookSecret ? 'Secret saved' : 'Optional token'}
+                            className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-xs text-white font-mono"
+                          />
+                        </div>
+                      </div>
                     </div>
+
+                    {/* Option 3: Resend + Custom Domain Sender */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="owner-resend-key" className="block text-xs text-slate-300 mb-1">
+                          Resend API Key (Needs Custom Domain for Users)
+                        </label>
+                        <input
+                          id="owner-resend-key"
+                          type="password"
+                          value={resendApiKey}
+                          onChange={(e) => setResendApiKey(e.target.value)}
+                          placeholder={data.emailSettings?.hasResendApiKey ? 'Resend key saved' : 're_... (optional)'}
+                          className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="owner-resend-from" className="block text-xs text-slate-300 mb-1">
+                          Verified Resend Sender (Optional Custom Domain)
+                        </label>
+                        <input
+                          id="owner-resend-from"
+                          type="text"
+                          value={resendFrom}
+                          onChange={(e) => setResendFrom(e.target.value)}
+                          placeholder="VIBE TRIBE <otp@yourdomain.com>"
+                          className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label htmlFor="owner-smtp-host" className="block text-xs text-slate-300 mb-1">
+                          Custom Domain SMTP Host (VPS / Paid Hosting Only)
+                        </label>
+                        <input
+                          id="owner-smtp-host"
+                          type="text"
+                          value={smtpHost}
+                          onChange={(e) => setSmtpHost(e.target.value)}
+                          placeholder="smtp.hostinger.com / mail.vibetribe.in"
+                          className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="owner-smtp-port" className="block text-xs text-slate-300 mb-1">
+                          SMTP Port
+                        </label>
+                        <input
+                          id="owner-smtp-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={smtpPort}
+                          onChange={(e) => setSmtpPort(e.target.value)}
+                          placeholder="465"
+                          className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="owner-smtp-user" className="block text-xs text-slate-300 mb-1">
+                          SMTP Username / Sender Email
+                        </label>
+                        <input
+                          id="owner-smtp-user"
+                          type="text"
+                          value={smtpUser}
+                          onChange={(e) => setSmtpUser(e.target.value)}
+                          placeholder="noreply@vibetribe.in"
+                          className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="owner-smtp-pass" className="block text-xs text-slate-300 mb-1">
+                          SMTP Password
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="owner-smtp-pass"
+                            type={showSmtpPass ? 'text' : 'password'}
+                            value={smtpPass}
+                            onChange={(e) => setSmtpPass(e.target.value)}
+                            placeholder={data.emailSettings?.hasSmtpPass ? 'Saved (enter new to replace)' : 'SMTP password'}
+                            className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSmtpPass((s) => !s)}
+                            aria-label={showSmtpPass ? 'Hide SMTP password' : 'Show SMTP password'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
+                          >
+                            {showSmtpPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowLegacyAppPass((s) => !s)}
+                        className="text-[11px] text-slate-400 hover:text-violet-300 underline underline-offset-2"
+                      >
+                        {showLegacyAppPass
+                          ? 'Hide 16-character Gmail App Password fields (blocked on Render Free Tier)'
+                          : 'Optional: 16-character Gmail App Password (VPS / Local Server only)'}
+                      </button>
+                    </div>
+
+                    {showLegacyAppPass && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[#0B0918] border border-white/10">
+                        <div>
+                          <label htmlFor="owner-gmail-user" className="block text-xs text-slate-300 mb-1">
+                            Sender Email Address
+                          </label>
+                          <input
+                            id="owner-gmail-user"
+                            type="email"
+                            value={gmailUser}
+                            onChange={(e) => setGmailUser(e.target.value)}
+                            placeholder="noreply@yourdomain.com"
+                            className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-sm text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="owner-gmail-app-pass" className="block text-xs text-slate-300 mb-1">
+                            16-Character App Password
+                          </label>
+                          <div className="relative">
+                            <input
+                              id="owner-gmail-app-pass"
+                              type={showGmailAppPass ? 'text' : 'password'}
+                              value={gmailAppPassword}
+                              onChange={(e) => setGmailAppPassword(e.target.value)}
+                              placeholder="abcd efgh ijkl mnop"
+                              className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#131026] border border-white/10 text-sm text-white font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowGmailAppPass((s) => !s)}
+                              aria-label={showGmailAppPass ? 'Hide App Password' : 'Show App Password'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
+                            >
+                              {showGmailAppPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1843,7 +2070,7 @@ export function OwnerDashboard({ currentUser, onBack, onNotify, onEmailConfigCha
                   disabled={savingEmailCfg}
                   className="h-11 px-6 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-50"
                 >
-                  {savingEmailCfg ? 'Verifying & Saving...' : 'Verify & Save SMTP Settings'}
+                  {savingEmailCfg ? 'Verifying & Saving...' : 'Save & Enable Email OTP'}
                 </button>
               </form>
 

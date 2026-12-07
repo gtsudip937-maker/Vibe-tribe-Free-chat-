@@ -433,7 +433,10 @@ export function ReelsFeed({
           className="fixed inset-0 z-40 bg-black flex flex-col overflow-hidden"
         >
           {/* Floating Top Controls */}
-          <div className="absolute top-0 inset-x-0 z-30 px-3 sm:px-5 py-3 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2">
+          <div
+            style={{ paddingTop: 'calc(0.75rem + var(--vt-safe-top))' }}
+            className="absolute top-0 inset-x-0 z-30 px-3 sm:px-5 pb-3 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2"
+          >
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"

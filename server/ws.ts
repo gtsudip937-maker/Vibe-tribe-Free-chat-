@@ -3,6 +3,7 @@ import type { Server as HttpServer } from 'node:http';
 import crypto from 'node:crypto';
 import { db, triggerRemoteDbSync } from './db.ts';
 import { getUserByToken } from './authUtils.ts';
+import { SESSION_COOKIE_NAME, parseCookieValue } from '../src/lib/session.ts';
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -129,7 +130,10 @@ export function attachWebSocketServer(httpServer: HttpServer) {
 
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url || '/ws', 'http://localhost');
-    const token = url.searchParams.get('token') || undefined;
+    const token =
+      url.searchParams.get('token') ||
+      parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME) ||
+      undefined;
     const user = getUserByToken(token);
 
     if (!user) {

@@ -34,6 +34,7 @@ const COUNTRY_CODES = [
 export function AuthModal({ open, initialTab = 'password', onClose, onAuthenticated }: AuthModalProps) {
   const [tab, setTab] = useState<'otp' | 'password' | 'owner'>(initialTab);
   const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
+  const [resendSandboxOnly, setResendSandboxOnly] = useState(false);
 
   // Email OTP state
   const [emailAddress, setEmailAddress] = useState('');
@@ -93,12 +94,14 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
     if (!open) return;
     setError(null);
     setNotice(null);
-    apiFetch<{ emailOtpConfigured: boolean }>('/api/auth/providers')
+    apiFetch<{ emailOtpConfigured: boolean; resendSandboxOnly?: boolean }>('/api/auth/providers')
       .then((d) => {
         setEmailOtpConfigured(d.emailOtpConfigured);
+        setResendSandboxOnly(Boolean(d.resendSandboxOnly));
       })
       .catch(() => {
         setEmailOtpConfigured(false);
+        setResendSandboxOnly(false);
       });
     apiFetch<{ configuredViaEnv: boolean; claimed: boolean; ownerEmail: string }>('/api/auth/owner/status')
       .then((d) => setOwnerStatus(d))
@@ -390,6 +393,7 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      style={{ paddingTop: 'calc(1rem + var(--vt-safe-top))' }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto"
     >
       <div className="w-full max-w-md rounded-3xl bg-[#141028] border border-white/10 shadow-2xl overflow-hidden text-white my-auto">
@@ -478,7 +482,14 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
               {emailOtpConfigured === false && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-[11px] text-amber-100 leading-relaxed space-y-2">
                   <p>
-                    <strong>Email OTP needs Custom SMTP or Resend:</strong> Owner can save any domain SMTP (`mail.yourdomain.com`, Hostinger, Zoho, Brevo) or Resend API key inside Owner Dashboard → Email &amp; SMTP. You can sign up right now with Username &amp; Password in the <strong>Account</strong> tab.
+                    <strong>
+                      {resendSandboxOnly
+                        ? 'Resend Sandbox Active (Owner email only):'
+                        : 'Email OTP setup needed for external users:'}
+                    </strong>{' '}
+                    Owner can save a free <strong>Brevo HTTPS API Key</strong> or{' '}
+                    <strong>Gmail HTTPS Relay</strong> inside Owner Dashboard → Email &amp; SMTP (no custom domain needed). Meanwhile, you can sign up directly right now in the{' '}
+                    <strong>Account</strong> tab.
                   </p>
                   <button
                     type="button"

@@ -16,11 +16,18 @@ export async function apiFetch<T>(
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'VibeTribe-SPA');
+  }
   if (memoryAuthToken) {
     headers.set('Authorization', `Bearer ${memoryAuthToken}`);
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, {
+    credentials: 'include',
+    ...options,
+    headers,
+  });
   const text = await res.text();
   let data: unknown = {};
   try {
@@ -89,6 +96,7 @@ export async function triggerDeviceDownload(url: string, suggestedFilename: stri
   }
 
   const res = await fetch(downloadUrl, {
+    credentials: 'include',
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   });
   if (!res.ok) {

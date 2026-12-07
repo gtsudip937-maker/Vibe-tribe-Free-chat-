@@ -1,5 +1,19 @@
 export type EmailConfigResolution =
   | {
+      provider: 'brevo';
+      source: 'owner-dashboard' | 'secrets';
+      apiKey: string;
+      senderEmail: string;
+      senderName: string;
+    }
+  | {
+      provider: 'webhook';
+      source: 'owner-dashboard' | 'secrets';
+      webhookUrl: string;
+      webhookSecret: string;
+      senderEmail: string;
+    }
+  | {
       provider: 'gmail-smtp';
       source: 'owner-dashboard' | 'secrets';
       gmailUser: string;
@@ -47,17 +61,39 @@ export function maskGoogleAppPassword(appPassword: string | undefined | null): s
   return `•••• •••• •••• ${clean.slice(-4)}`;
 }
 
+export function isResendSandboxAddress(fromAddr: string | undefined | null): boolean {
+  const normalized = (fromAddr || '').trim().toLowerCase();
+  if (!normalized) return true;
+  return normalized.includes('onboarding@resend.dev') || normalized.endsWith('@resend.dev>');
+}
+
+export function isResendSandboxOnly(cfg: EmailConfigResolution | null): boolean {
+  if (!cfg || cfg.provider !== 'resend') return false;
+  return isResendSandboxAddress(cfg.fromAddr);
+}
+
 export interface EmailConfigInputs {
   ownerPanel?: {
+    brevoApiKey?: string | null;
+    brevoSenderEmail?: string | null;
+    brevoSenderName?: string | null;
+    webhookUrl?: string | null;
+    webhookSecret?: string | null;
     gmailUser?: string | null;
     gmailAppPassword?: string | null;
     resendApiKey?: string | null;
+    resendFrom?: string | null;
     smtpHost?: string | null;
     smtpPort?: number | string | null;
     smtpUser?: string | null;
     smtpPass?: string | null;
   } | null;
   env?: {
+    brevoApiKey?: string | null;
+    brevoSenderEmail?: string | null;
+    brevoSenderName?: string | null;
+    webhookUrl?: string | null;
+    webhookSecret?: string | null;
     gmailUser?: string | null;
     gmailAppPassword?: string | null;
     smtpHost?: string | null;
@@ -72,10 +108,38 @@ export interface EmailConfigInputs {
 /**
  * Resolves the active email delivery transport.
  * Owner Panel credentials saved in the database ALWAYS take priority over
- * fallback environment variables. Supports Custom Domain SMTP, Resend API, or Gmail SMTP.
+ * fallback environment variables.
+ * HTTPS transports (Brevo API, HTTPS Gmail Relay Webhook, Custom SMTP, verified-domain Resend)
+ * prioritize reliable port-443 delivery over Render/cloud-blocked SMTP ports.
  */
 export function resolveEmailDeliveryConfig(input: EmailConfigInputs): EmailConfigResolution | null {
-  const defaultFrom = (input.env?.resendFrom || '').trim() || 'VIBE TRIBE <onboarding@resend.dev>';
+  const ownerResendFrom = (input.ownerPanel?.resendFrom || '').trim();
+  const envResendFrom = (input.env?.resendFrom || '').trim();
+  const defaultFrom = ownerResendFrom || envResendFrom || 'VIBE TRIBE <onboarding@resend.dev>';
+
+  // 1. Owner Panel: HTTPS transports first (reliable on Render Free Tier / Cloud PaaS)
+  const ownerBrevoKey = (input.ownerPanel?.brevoApiKey || '').trim();
+  const ownerBrevoSender = (input.ownerPanel?.brevoSenderEmail || '').trim().toLowerCase();
+  if (ownerBrevoKey && ownerBrevoSender) {
+    return {
+      provider: 'brevo',
+      source: 'owner-dashboard',
+      apiKey: ownerBrevoKey,
+      senderEmail: ownerBrevoSender,
+      senderName: (input.ownerPanel?.brevoSenderName || '').trim() || 'VIBE TRIBE',
+    };
+  }
+
+  const ownerWebhookUrl = (input.ownerPanel?.webhookUrl || '').trim();
+  if (ownerWebhookUrl) {
+    return {
+      provider: 'webhook',
+      source: 'owner-dashboard',
+      webhookUrl: ownerWebhookUrl,
+      webhookSecret: (input.ownerPanel?.webhookSecret || '').trim(),
+      senderEmail: (input.ownerPanel?.gmailUser || '').trim(),
+    };
+  }
 
   const ownerSmtpHost = (input.ownerPanel?.smtpHost || '').trim();
   const ownerSmtpUser = (input.ownerPanel?.smtpUser || '').trim();
@@ -109,6 +173,30 @@ export function resolveEmailDeliveryConfig(input: EmailConfigInputs): EmailConfi
       source: 'owner-dashboard',
       apiKey: ownerResend,
       fromAddr: defaultFrom,
+    };
+  }
+
+  // 2. Environment Secrets fallbacks
+  const envBrevoKey = (input.env?.brevoApiKey || '').trim();
+  const envBrevoSender = (input.env?.brevoSenderEmail || '').trim().toLowerCase();
+  if (envBrevoKey && envBrevoSender) {
+    return {
+      provider: 'brevo',
+      source: 'secrets',
+      apiKey: envBrevoKey,
+      senderEmail: envBrevoSender,
+      senderName: (input.env?.brevoSenderName || '').trim() || 'VIBE TRIBE',
+    };
+  }
+
+  const envWebhookUrl = (input.env?.webhookUrl || '').trim();
+  if (envWebhookUrl) {
+    return {
+      provider: 'webhook',
+      source: 'secrets',
+      webhookUrl: envWebhookUrl,
+      webhookSecret: (input.env?.webhookSecret || '').trim(),
+      senderEmail: (input.env?.gmailUser || '').trim(),
     };
   }
 

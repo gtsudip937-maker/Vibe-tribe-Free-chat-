@@ -186,7 +186,10 @@ export function StoriesModal({
       {/* Full-Screen Media Canvas */}
       <div className="relative flex-1 w-full h-full flex items-center justify-center bg-black overflow-hidden">
         {/* Progress Bars */}
-        <div className="absolute top-3 inset-x-3 sm:inset-x-6 z-30 flex gap-1.5 max-w-xl mx-auto">
+        <div
+          style={{ top: 'calc(0.75rem + var(--vt-safe-top))' }}
+          className="absolute inset-x-3 sm:inset-x-6 z-30 flex gap-1.5 max-w-xl mx-auto"
+        >
           {stories.map((s, idx) => (
             <button
               key={s.id}
@@ -205,7 +208,10 @@ export function StoriesModal({
         </div>
 
         {/* Floating Full-Screen Top Header */}
-        <div className="absolute top-0 inset-x-0 z-20 pt-7 pb-6 px-4 sm:px-6 bg-gradient-to-b from-black/85 via-black/45 to-transparent">
+        <div
+          style={{ paddingTop: 'calc(1.75rem + var(--vt-safe-top))' }}
+          className="absolute top-0 inset-x-0 z-20 pb-6 px-4 sm:px-6 bg-gradient-to-b from-black/85 via-black/45 to-transparent"
+        >
           <div className="max-w-xl mx-auto flex items-center justify-between gap-2">
             <button
               type="button"
