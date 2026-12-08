@@ -782,22 +782,31 @@ export function ReelsFeed({
                       {/* Bottom Creator Profile, Caption & Song Overlay */}
                       <div className="absolute bottom-0 inset-x-0 z-10 p-4 pr-16 pb-6 bg-gradient-to-t from-black/90 via-black/50 to-transparent space-y-2">
                         <div className="flex items-center gap-2.5 flex-wrap">
-                          <Avatar
-                            src={reel.author.avatarUrl}
-                            name={reel.author.displayName}
-                            size="sm"
-                            frame={reel.author.profileFrame}
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-white flex items-center gap-1">
-                              <span className="truncate">@{reel.author.username}</span>
-                              {reel.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                              {reel.author.vipBadge ? ` · ${reel.author.vipBadge}` : ''}
-                            </p>
-                            <p className="text-[10px] text-slate-300">
-                              {formatRelativeTime(reel.createdAt)} · {reel.filterName}
-                            </p>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsFullScreen(false);
+                              onOpenUserProfile?.(reel.userId);
+                            }}
+                            className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 transition-opacity"
+                          >
+                            <Avatar
+                              src={reel.author.avatarUrl}
+                              name={reel.author.displayName}
+                              size="sm"
+                              frame={reel.author.profileFrame}
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white flex items-center gap-1">
+                                <span className="truncate">@{reel.author.username}</span>
+                                {reel.author.isPremium && <VerifiedBlueBadge size="xs" />}
+                                {reel.author.vipBadge ? ` · ${reel.author.vipBadge}` : ''}
+                              </p>
+                              <p className="text-[10px] text-slate-300">
+                                {formatRelativeTime(reel.createdAt)} · {reel.filterName}
+                              </p>
+                            </div>
+                          </button>
                           {currentUser?.id !== reel.userId && (
                             <button
                               type="button"
@@ -923,10 +932,18 @@ export function ReelsFeed({
                         >
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-white inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenCommentsReelId(null);
+                                  setIsFullScreen(false);
+                                  onOpenUserProfile?.(cmt.userId);
+                                }}
+                                className="font-semibold text-white hover:text-pink-200 inline-flex items-center gap-1 transition-colors"
+                              >
                                 @{cmt.author.username}
                                 {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                              </span>
+                              </button>
                               {cmt.isPinned && (
                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-pink-300">
                                   <Pin className="w-3 h-3" /> Pinned
@@ -1341,7 +1358,11 @@ export function ReelsFeed({
 
                   {/* Top Gradient Author Overlay */}
                   <div className="absolute top-0 inset-x-0 p-3.5 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenUserProfile?.(reel.userId)}
+                      className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 transition-opacity"
+                    >
                       <Avatar
                         src={reel.author.avatarUrl}
                         name={reel.author.displayName}
@@ -1363,7 +1384,7 @@ export function ReelsFeed({
                           {formatRelativeTime(reel.createdAt)} · {reel.filterName}
                         </p>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       {currentUser?.id !== reel.userId && (
@@ -1520,10 +1541,14 @@ export function ReelsFeed({
                   {/* Bottom Caption & Song Scrim */}
                   <div className="absolute bottom-0 inset-x-0 p-3.5 pr-16 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-1.5">
                     <div className="text-xs text-white leading-relaxed line-clamp-3">
-                      <span className="font-bold mr-1.5 inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenUserProfile?.(reel.userId)}
+                        className="font-bold mr-1.5 inline-flex items-center gap-1 hover:text-pink-200 transition-colors"
+                      >
                         @{reel.author.username}
                         {reel.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                      </span>
+                      </button>
                       <RichMediaTextRenderer text={reel.caption} compact />
                     </div>
                     {reel.taggedUsers && reel.taggedUsers.length > 0 && (
@@ -1610,25 +1635,31 @@ export function ReelsFeed({
                   {!commentsOpen && (reel.pinnedComment || (reel.recentComments && reel.recentComments.length > 0)) && (
                     <div className="space-y-1.5">
                       {(reel.recentComments || []).slice(0, 2).map((cmt) => (
-                        <button
+                        <div
                           key={cmt.id}
-                          type="button"
-                          onClick={() => handleOpenComments(reel.id)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] flex items-start gap-1.5 transition-colors ${
+                          className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] flex items-center gap-1.5 transition-colors ${
                             cmt.isPinned
                               ? 'bg-violet-500/15 border border-violet-400/25 text-slate-100'
                               : 'bg-[#0B0918] text-slate-300 hover:text-white'
                           }`}
                         >
-                          {cmt.isPinned && <Pin className="w-3 h-3 text-pink-300 shrink-0 mt-0.5" />}
-                          <span className="truncate">
-                            <strong className="text-white mr-1 inline-flex items-center gap-1">
-                              @{cmt.author.username}
-                              {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                            </strong>
+                          {cmt.isPinned && <Pin className="w-3 h-3 text-pink-300 shrink-0" />}
+                          <button
+                            type="button"
+                            onClick={() => onOpenUserProfile?.(cmt.userId)}
+                            className="font-bold text-white hover:text-pink-200 inline-flex items-center gap-1 shrink-0 transition-colors"
+                          >
+                            @{cmt.author.username}
+                            {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenComments(reel.id)}
+                            className="truncate text-left flex-1 min-w-0"
+                          >
                             {cmt.text}
-                          </span>
-                        </button>
+                          </button>
+                        </div>
                       ))}
                     </div>
                   )}
@@ -1659,10 +1690,14 @@ export function ReelsFeed({
                               >
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-semibold text-white inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenUserProfile?.(cmt.userId)}
+                                      className="font-semibold text-white hover:text-pink-200 inline-flex items-center gap-1 transition-colors"
+                                    >
                                       @{cmt.author.username}
                                       {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                                    </span>
+                                    </button>
                                     {cmt.isPinned && (
                                       <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-pink-300">
                                         <Pin className="w-3 h-3" /> Pinned

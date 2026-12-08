@@ -34,9 +34,19 @@ import {
   isRunningInsideAndroidApkOrApp,
 } from './lib/apkDistribution';
 import {
+  getClientBuildId,
+  shouldPromptAppUpdate,
+  type AppVersionManifest,
+} from './lib/appVersion';
+import {
+  isSocialActivityNotification,
+  summarizeUnreadActivityCounts,
+} from './lib/notifications';
+import {
   playCallRingtoneBurst,
   playMessageAlertSound,
   requestBrowserNotificationPermission,
+  syncWebPushSubscription,
   triggerBrowserNotification,
 } from './utils/soundAlerts';
 import { IntroSplash } from './components/IntroSplash';
@@ -58,6 +68,8 @@ import { ShareSheetModal } from './components/ShareSheetModal';
 import { VerifiedBlueBadge } from './components/VerifiedBlueBadge';
 import { NotificationsPanel } from './components/NotificationsPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { UpdateAvailableModal } from './components/UpdateAvailableModal';
+import { PromoVideoModal } from './components/PromoVideoModal';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
 
@@ -73,7 +85,17 @@ export default function App() {
     return true;
   });
 
-  const [activeView, setActiveView] = useState<ActiveView>('home');
+  const [activeView, setActiveView] = useState<ActiveView>(() => {
+    try {
+      const view = new URLSearchParams(window.location.search).get('view');
+      if (view === 'chats' || view === 'reels' || view === 'explore' || view === 'camera' || view === 'profile' || view === 'store' || view === 'home') {
+        return view;
+      }
+    } catch {
+      // Ignore URL parse error
+    }
+    return 'home';
+  });
   const [language, setLanguage] = useState<string>(() => {
     try {
       return localStorage.getItem('vibetribe_lang') || 'en';
@@ -87,7 +109,8 @@ export default function App() {
   const [authRestoring, setAuthRestoring] = useState<boolean>(true);
   const [appLocked, setAppLocked] = useState<boolean>(() => hasAppPinConfigured());
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalTab, setAuthModalTab] = useState<'otp' | 'password' | 'owner'>('password');
+  const [authModalTab, setAuthModalTab] = useState<'otp' | 'password'>('password');
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('register');
 
   // Feed & Stories state
   const [onlineCount, setOnlineCount] = useState(0);
@@ -100,7 +123,13 @@ export default function App() {
   const [storyPreselectedFiles, setStoryPreselectedFiles] = useState<File[] | undefined>(undefined);
   const [storyPreselectedReel, setStoryPreselectedReel] = useState<FeedPost | null>(null);
   const [focusedReelId, setFocusedReelId] = useState<string | null>(null);
-  const [exploreTargetUserId, setExploreTargetUserId] = useState<string | null>(null);
+  const [exploreTargetUserId, setExploreTargetUserId] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('user');
+    } catch {
+      return null;
+    }
+  });
   const [focusedHomePostId, setFocusedHomePostId] = useState<string | null>(null);
   const [shareSheetPost, setShareSheetPost] = useState<FeedPost | null>(null);
   const [sharedPostId] = useState<string | null>(() => {
@@ -114,9 +143,27 @@ export default function App() {
   // Notifications & Chat/Call Realtime state
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [chatPeerId, setChatPeerId] = useState<string | null>(null);
-  const [chatGroupId, setChatGroupId] = useState<string | null>(null);
-  const [chatInitialTab, setChatInitialTab] = useState<'direct' | 'groups'>('direct');
+  const [chatPeerId, setChatPeerId] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('peer');
+    } catch {
+      return null;
+    }
+  });
+  const [chatGroupId, setChatGroupId] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('group');
+    } catch {
+      return null;
+    }
+  });
+  const [chatInitialTab, setChatInitialTab] = useState<'direct' | 'groups'>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('group') ? 'groups' : 'direct';
+    } catch {
+      return 'direct';
+    }
+  });
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [alertBanner, setAlertBanner] = useState<{
     title: string;
@@ -128,6 +175,13 @@ export default function App() {
   const [notifPermission, setNotifPermission] = useState<string>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('vibetribe_notif_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [openCreateGroupShortcut, setOpenCreateGroupShortcut] = useState(false);
   const [cameraFullscreen, setCameraFullscreen] = useState(false);
   const [reelsFullscreen, setReelsFullscreen] = useState(true);
@@ -170,6 +224,15 @@ export default function App() {
     }
   });
   const [isInsideApkOrApp, setIsInsideApkOrApp] = useState<boolean>(true);
+  const [pendingUpdate, setPendingUpdate] = useState<{ buildId: string; builtAt: number } | null>(null);
+  const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(null);
+  const [promoVideoOpen, setPromoVideoOpen] = useState(false);
+  const [activityBubbleOpen, setActivityBubbleOpen] = useState(false);
+  const [chatBubbleOpen, setChatBubbleOpen] = useState(false);
+  const lastActivityTotalRef = useRef<number>(0);
+  const lastChatCountRef = useRef<number>(0);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifBaselineInitializedRef = useRef<boolean>(false);
 
   const t = getTranslations(language);
   const rtl = isRtlLanguage(language);
@@ -312,6 +375,54 @@ export default function App() {
     setToast(msg);
   }
 
+  async function checkForLiveAppUpdate(manual = false) {
+    try {
+      const resp = await fetch(`/api/app-version?_ts=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!resp.ok) return;
+      const manifest = (await resp.json()) as AppVersionManifest;
+      const clientBuildId = getClientBuildId();
+      if (
+        shouldPromptAppUpdate({
+          clientBuildId,
+          serverBuildId: manifest.buildId,
+          dismissedBuildId: manual ? null : dismissedBuildId,
+        })
+      ) {
+        if (manual) setDismissedBuildId(null);
+        setPendingUpdate({
+          buildId: manifest.buildId,
+          builtAt: manifest.builtAt || Date.now(),
+        });
+      } else if (manual) {
+        notify('You are already on the latest VIBE TRIBE update!');
+      }
+    } catch {
+      if (manual) notify('Unable to check updates right now.');
+    }
+  }
+
+  useEffect(() => {
+    void checkForLiveAppUpdate(false);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkForLiveAppUpdate(false);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const interval = window.setInterval(() => {
+      void checkForLiveAppUpdate(false);
+    }, 90_000);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(interval);
+    };
+  }, [dismissedBuildId]);
+
   async function handleShareApp() {
     const payload = buildAppSharePayload({
       origin: window.location.origin,
@@ -440,16 +551,72 @@ export default function App() {
           apiFetch<{ notifications: AppNotification[] }>('/api/chat/notifications'),
           apiFetch<{ conversations: Array<{ unreadCount: number }> }>('/api/chat/conversations'),
         ]);
-        setNotifications(nf.notifications);
+        const allNotifs = nf.notifications || [];
+        if (!notifBaselineInitializedRef.current) {
+          for (const n of allNotifs) seenNotifIdsRef.current.add(n.id);
+          notifBaselineInitializedRef.current = true;
+        } else {
+          for (const n of allNotifs) {
+            if (!n.isRead && !seenNotifIdsRef.current.has(n.id)) {
+              seenNotifIdsRef.current.add(n.id);
+              const category: 'call' | 'message' | 'social' =
+                n.type === 'call'
+                  ? 'call'
+                  : n.type === 'message' || n.type === 'group'
+                    ? 'message'
+                    : 'social';
+              triggerBrowserNotification(
+                n.title,
+                n.body,
+                () => openNotificationTarget(n),
+                {
+                  tag: n.id,
+                  category,
+                  url: getNotifUrl(n),
+                  requireInteraction: category === 'call',
+                }
+              );
+            } else {
+              seenNotifIdsRef.current.add(n.id);
+            }
+          }
+        }
+
+        const socialOnly = allNotifs.filter(isSocialActivityNotification);
+        setNotifications(socialOnly);
+        const activitySummary = summarizeUnreadActivityCounts(socialOnly);
+        if (activitySummary.total > lastActivityTotalRef.current) {
+          setActivityBubbleOpen(true);
+        }
+        lastActivityTotalRef.current = activitySummary.total;
+
         const totalUnread = (convRes.conversations || []).reduce(
           (sum, c) => sum + Number(c.unreadCount || 0),
           0
         );
         setUnreadChatCount(totalUnread);
+        if (totalUnread > lastChatCountRef.current && activeViewRef.current !== 'chats') {
+          setChatBubbleOpen(true);
+        }
+        lastChatCountRef.current = totalUnread;
       } catch {
         // Ignore
       }
     }
+  }
+
+  function getNotifUrl(n: { type?: string; meta?: Record<string, string | number | boolean> }): string {
+    const meta = n.meta || {};
+    if (meta.groupId) return `/?view=chats&group=${encodeURIComponent(String(meta.groupId))}`;
+    if (meta.peerId || n.type === 'message' || n.type === 'call' || n.type === 'group') {
+      const peer = meta.peerId ? `&peer=${encodeURIComponent(String(meta.peerId))}` : '';
+      return `/?view=chats${peer}`;
+    }
+    if (meta.postId) {
+      return `/?view=${meta.isReel ? 'reels' : 'home'}&post=${encodeURIComponent(String(meta.postId))}`;
+    }
+    if (meta.userId) return `/?view=explore&user=${encodeURIComponent(String(meta.userId))}`;
+    return '/';
   }
 
   function openNotificationTarget(n: {
@@ -523,6 +690,17 @@ export default function App() {
       .catch(() => setEmailOtpConfigured(null));
   }, [authSessionKey]);
 
+  useEffect(() => {
+    if (!authSessionKey) {
+      notifBaselineInitializedRef.current = false;
+      seenNotifIdsRef.current.clear();
+      return;
+    }
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      void syncWebPushSubscription();
+    }
+  }, [authSessionKey]);
+
   // Real-time WebSocket Lifecycle (authenticates via in-memory token or HttpOnly session cookie)
   useEffect(() => {
     if (!authSessionKey) {
@@ -550,12 +728,21 @@ export default function App() {
         };
         if (event === 'notification:new') {
           const item = payload as unknown as AppNotification;
-          setNotifications((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]));
+          seenNotifIdsRef.current.add(item.id);
           if (item.type === 'message') {
             playMessageAlertSound();
-            triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item));
+            triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item), {
+              tag: item.id,
+              category: 'message',
+              url: getNotifUrl(item),
+            });
             if (activeViewRef.current !== 'chats') {
-              setUnreadChatCount((c) => c + 1);
+              setUnreadChatCount((c) => {
+                const next = c + 1;
+                lastChatCountRef.current = next;
+                return next;
+              });
+              setChatBubbleOpen(true);
               setAlertBanner({
                 title: item.title,
                 body: item.body,
@@ -566,10 +753,30 @@ export default function App() {
             }
           } else if (item.type === 'call') {
             playMessageAlertSound();
-            triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item));
+            triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item), {
+              tag: item.id,
+              category: 'call',
+              url: getNotifUrl(item),
+              requireInteraction: true,
+            });
+            if (activeViewRef.current !== 'chats') {
+              setChatBubbleOpen(true);
+            }
             notify(`${item.title}: ${item.body}`);
           } else {
-            notify(`${item.title}: ${item.body}`);
+            playMessageAlertSound();
+            triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item), {
+              tag: item.id,
+              category: 'social',
+              url: getNotifUrl(item),
+            });
+            setNotifications((prev) => {
+              if (prev.some((x) => x.id === item.id)) return prev;
+              const next = [item, ...prev];
+              lastActivityTotalRef.current = summarizeUnreadActivityCounts(next).total;
+              return next;
+            });
+            setActivityBubbleOpen(true);
           }
         } else if (event === 'call:offer') {
           const callerName = String(payload.fromName || 'Caller');
@@ -586,7 +793,13 @@ export default function App() {
           triggerBrowserNotification(
             `Incoming ${callType} call`,
             `${callerName} is calling you on VIBE TRIBE`,
-            () => setActiveView('chats')
+            () => setActiveView('chats'),
+            {
+              tag: `call-${String(payload.callId)}`,
+              category: 'call',
+              url: `/?view=chats&peer=${encodeURIComponent(String(payload.fromUserId || ''))}`,
+              requireInteraction: true,
+            }
           );
           setActiveView('chats');
         } else if (event === 'chat:message' && activeViewRef.current === 'chats') {
@@ -671,7 +884,22 @@ export default function App() {
     }
   }
 
-  const unreadNotifs = notifications.filter((n) => !n.isRead).length;
+  const socialNotifications = notifications.filter(isSocialActivityNotification);
+  const unreadNotifs = socialNotifications.filter((n) => !n.isRead).length;
+  const unreadActivitySummary = summarizeUnreadActivityCounts(socialNotifications);
+
+  useEffect(() => {
+    if (!activityBubbleOpen) return;
+    const timer = window.setTimeout(() => setActivityBubbleOpen(false), 11000);
+    return () => window.clearTimeout(timer);
+  }, [activityBubbleOpen, unreadActivitySummary.total]);
+
+  useEffect(() => {
+    if (!chatBubbleOpen) return;
+    const timer = window.setTimeout(() => setChatBubbleOpen(false), 11000);
+    return () => window.clearTimeout(timer);
+  }, [chatBubbleOpen, unreadChatCount]);
+
   const hideOuterChrome =
     activeView === 'chats' ||
     (activeView === 'camera' && cameraFullscreen) ||
@@ -694,30 +922,30 @@ export default function App() {
         style={{ paddingTop: 'var(--vt-safe-top)' }}
         className="sticky top-0 z-30 bg-[#0E0C20]/95 backdrop-blur-md border-b border-white/10"
       >
-        <div className="max-w-7xl mx-auto min-h-[60px] md:h-16 pt-1.5 pb-1 md:py-0 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6">
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+        <div className="max-w-7xl mx-auto min-h-[56px] md:h-16 pt-1.5 pb-1 md:py-0 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-6">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => setActiveView('camera')}
               aria-label="Create Reel, Story, or Post"
               title="Create Post / Story / Reel"
-              className="md:hidden h-9 w-9 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-white flex items-center justify-center shrink-0"
+              className="md:hidden h-8 w-8 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-white flex items-center justify-center shrink-0"
             >
-              <Plus className="w-5 h-5" />
+              <Plus className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
 
             <button
               type="button"
               onClick={() => setActiveView('home')}
-              className="flex items-center gap-2 text-left whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 sm:gap-2 text-left whitespace-nowrap shrink-0"
             >
               <img
                 src="/app-icon.png"
                 alt="VIBE TRIBE App Icon"
-                className="w-8 h-8 rounded-xl object-cover shadow ring-1 ring-white/15 shrink-0"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl object-cover shadow ring-1 ring-white/15 shrink-0"
               />
               <span className="flex flex-col leading-none">
-                <span className="font-display text-base sm:text-lg font-bold tracking-tight bg-gradient-to-r from-white via-violet-100 to-pink-200 bg-clip-text text-transparent">
+                <span className="font-display text-[15px] sm:text-lg font-bold tracking-tight bg-gradient-to-r from-white via-violet-100 to-pink-200 bg-clip-text text-transparent">
                   VIBE TRIBE
                 </span>
                 <span className="hidden sm:inline text-[9px] font-medium tracking-wider uppercase text-violet-300/80">
@@ -737,26 +965,57 @@ export default function App() {
                 ['store', 'Premium'],
               ] as const
             ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveView(id)}
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1.5 ${
-                  activeView === id
-                    ? 'border-pink-400 text-white'
-                    : id === 'store'
-                      ? 'border-transparent text-amber-200 hover:text-white'
-                      : 'border-transparent text-slate-300 hover:text-white'
-                }`}
-              >
-                {id === 'store' && <Crown className="w-3.5 h-3.5 text-amber-300" />}
-                {label}
-                {id === 'chats' && unreadChatCount > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-pink-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
-                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
-                  </span>
+              <div key={id} className="relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (id === 'chats') setChatBubbleOpen(false);
+                    setActiveView(id);
+                  }}
+                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1.5 ${
+                    activeView === id
+                      ? 'border-pink-400 text-white'
+                      : id === 'store'
+                        ? 'border-transparent text-amber-200 hover:text-white'
+                        : 'border-transparent text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {id === 'store' && <Crown className="w-3.5 h-3.5 text-amber-300" />}
+                  {label}
+                  {id === 'chats' && unreadChatCount > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF143C] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shadow">
+                      {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                    </span>
+                  )}
+                </button>
+                {id === 'chats' && chatBubbleOpen && unreadChatCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="desktop-chat-popup"
+                    onClick={() => {
+                      setChatBubbleOpen(false);
+                      if (alertBanner?.peerId || alertBanner?.groupId) {
+                        openNotificationTarget({
+                          type: 'message',
+                          meta: {
+                            ...(alertBanner.peerId ? { peerId: alertBanner.peerId } : {}),
+                            ...(alertBanner.groupId ? { groupId: alertBanner.groupId } : {}),
+                            chatTab: alertBanner.chatTab || 'direct',
+                          },
+                        });
+                      } else {
+                        setActiveView('chats');
+                      }
+                    }}
+                    aria-label={`${unreadChatCount} new chat messages`}
+                    className="absolute left-1/2 -translate-x-1/2 top-full mt-2.5 z-40 px-3 py-1.5 rounded-xl bg-[#FF143C] text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_10px_28px_rgba(255,20,60,0.45)] whitespace-nowrap hover:brightness-110 transition-transform active:scale-95"
+                  >
+                    <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#FF143C]" />
+                    <MessageCircle className="w-3.5 h-3.5 fill-white relative z-10" />
+                    <span className="tabular-nums relative z-10">{unreadChatCount}</span>
+                  </button>
                 )}
-              </button>
+              </div>
             ))}
           </nav>
 
@@ -783,7 +1042,7 @@ export default function App() {
               type="button"
               onClick={() => setMobileSearchOpen((s) => !s)}
               aria-label="Search users"
-              className="lg:hidden h-9 w-9 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center"
+              className="lg:hidden h-8 w-8 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center"
             >
               <Search className="w-4 h-4" />
             </button>
@@ -803,7 +1062,7 @@ export default function App() {
                 type="button"
                 onClick={() => setAppLocked(true)}
                 aria-label="Lock App"
-                className="h-9 w-9 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-violet-300 flex items-center justify-center"
+                className="h-8 w-8 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-violet-300 flex items-center justify-center"
               >
                 <Lock className="w-4 h-4" />
               </button>
@@ -813,10 +1072,10 @@ export default function App() {
               onClick={() => setActiveView('store')}
               aria-label="VIBE TRIBE Premium"
               title="VIBE TRIBE Premium"
-              className="md:hidden h-9 px-2.5 rounded-xl bg-gradient-to-r from-amber-500/20 to-pink-500/20 border border-amber-400/30 text-amber-200 flex items-center gap-1 text-[11px] font-semibold"
+              className="md:hidden h-8 w-8 sm:w-auto sm:px-2.5 rounded-xl bg-gradient-to-r from-amber-500/20 to-pink-500/20 border border-amber-400/30 text-amber-200 flex items-center justify-center gap-1 text-[11px] font-semibold"
             >
               <Crown className="w-3.5 h-3.5 text-amber-300" />
-              <span className="hidden xs:inline">Pro</span>
+              <span className="hidden sm:inline">Pro</span>
             </button>
 
             <button
@@ -829,37 +1088,84 @@ export default function App() {
               <Headphones className="w-4 h-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setNotifOpen((o) => !o);
-                if (currentUser && unreadNotifs > 0) {
-                  apiFetch('/api/chat/notifications/read', { method: 'POST' }).then(() =>
-                    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })))
-                  );
-                }
-              }}
-              aria-label={t.notifications}
-              title="Notifications (Follows, Likes, Comments & @Tags)"
-              className={`relative h-9 w-9 sm:min-h-[40px] sm:min-w-[40px] rounded-xl flex items-center justify-center transition-colors ${
-                notifOpen
-                  ? 'bg-pink-500/20 text-pink-200 border border-pink-400/35'
-                  : 'bg-white/5 hover:bg-white/10 text-slate-200'
-              }`}
-            >
-              <Heart className={`w-4 h-4 ${unreadNotifs > 0 || notifOpen ? 'fill-pink-400 text-pink-300' : ''}`} />
-              {unreadNotifs > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-pink-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
-                  {unreadNotifs}
-                </span>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOpen = !notifOpen;
+                  setNotifOpen(nextOpen);
+                  setActivityBubbleOpen(false);
+                  if (nextOpen && currentUser && unreadNotifs > 0) {
+                    apiFetch('/api/chat/notifications/read', { method: 'POST' }).then(() => {
+                      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+                      lastActivityTotalRef.current = 0;
+                    });
+                  }
+                }}
+                aria-label={t.notifications}
+                title="Notifications (Follows, Likes, Comments & @Tags)"
+                className={`relative h-8 w-8 sm:min-h-[40px] sm:min-w-[40px] rounded-xl flex items-center justify-center transition-colors ${
+                  notifOpen
+                    ? 'bg-pink-500/20 text-pink-200 border border-pink-400/35'
+                    : 'bg-white/5 hover:bg-white/10 text-slate-200'
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${unreadNotifs > 0 || notifOpen ? 'fill-[#FF143C] text-[#FF143C]' : ''}`} />
+                {unreadNotifs > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF143C] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shadow">
+                    {unreadNotifs > 99 ? '99+' : unreadNotifs}
+                  </span>
+                )}
+              </button>
+
+              {/* Instagram-style Red Social Activity Bubble Popup (Follows · Likes · Comments) */}
+              {activityBubbleOpen && !notifOpen && unreadActivitySummary.total > 0 && (
+                <button
+                  type="button"
+                  data-testid="heart-activity-popup"
+                  onClick={() => {
+                    setActivityBubbleOpen(false);
+                    setNotifOpen(true);
+                    if (currentUser && unreadNotifs > 0) {
+                      apiFetch('/api/chat/notifications/read', { method: 'POST' }).then(() => {
+                        setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+                        lastActivityTotalRef.current = 0;
+                      });
+                    }
+                  }}
+                  aria-label="Open follow, like, and comment activity"
+                  className="absolute right-0 top-full mt-2.5 z-40 px-3.5 py-2 rounded-2xl bg-[#FF143C] text-white text-xs font-bold flex items-center gap-3 shadow-[0_10px_28px_rgba(255,20,60,0.45)] whitespace-nowrap hover:brightness-110 transition-transform active:scale-95"
+                >
+                  <span className="absolute -top-1 right-3.5 w-3 h-3 rotate-45 bg-[#FF143C]" />
+                  {unreadActivitySummary.follows > 0 && (
+                    <span className="inline-flex items-center gap-1 relative z-10 tabular-nums">
+                      <User className="w-3.5 h-3.5 fill-white" />
+                      <span>{unreadActivitySummary.follows}</span>
+                    </span>
+                  )}
+                  {unreadActivitySummary.likes > 0 && (
+                    <span className="inline-flex items-center gap-1 relative z-10 tabular-nums">
+                      <Heart className="w-3.5 h-3.5 fill-white" />
+                      <span>{unreadActivitySummary.likes}</span>
+                    </span>
+                  )}
+                  {unreadActivitySummary.comments > 0 && (
+                    <span className="inline-flex items-center gap-1 relative z-10 tabular-nums">
+                      <MessageCircle className="w-3.5 h-3.5 fill-white" />
+                      <span>{unreadActivitySummary.comments}</span>
+                    </span>
+                  )}
+                </button>
               )}
-            </button>
+            </div>
 
             {currentUser?.role === 'owner' && (
               <button
                 type="button"
                 onClick={() => setActiveView('owner')}
-                className="relative h-9 px-2.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                aria-label="Owner Admin"
+                title="Owner Admin Dashboard"
+                className="relative h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-200 text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Shield className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Owner Admin</span>
@@ -871,7 +1177,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveView('profile')}
                 aria-label="Open profile"
-                className="flex items-center gap-2 pl-1 pr-1.5 sm:pr-2 py-1 rounded-xl hover:bg-white/5 transition-colors"
+                className="flex items-center gap-2 p-0.5 sm:pl-1 sm:pr-2 sm:py-1 rounded-xl hover:bg-white/5 transition-colors"
               >
                 <Avatar
                   src={currentUser.avatarUrl}
@@ -973,7 +1279,16 @@ export default function App() {
                   key={u.id}
                   className="p-2.5 rounded-xl bg-[#0B0918] border border-white/5 flex items-center justify-between gap-2"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserSearchOpen(false);
+                      setMobileSearchOpen(false);
+                      setExploreTargetUserId(u.id);
+                      setActiveView('explore');
+                    }}
+                    className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 transition-opacity"
+                  >
                     <Avatar
                       src={u.avatarUrl}
                       name={u.displayName}
@@ -988,7 +1303,7 @@ export default function App() {
                       </p>
                       <p className="text-[11px] text-slate-400 truncate">@{u.username}</p>
                     </div>
-                  </div>
+                  </button>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {u.id !== currentUser?.id && (
                       <>
@@ -1060,7 +1375,7 @@ export default function App() {
       <NotificationsPanel
         open={notifOpen}
         title={t.notifications}
-        notifications={notifications}
+        notifications={socialNotifications}
         notifPermission={notifPermission}
         onEnableAlerts={async () => {
           const perm = await requestBrowserNotificationPermission();
@@ -1098,6 +1413,10 @@ export default function App() {
             setAuthModalTab('password');
             setAuthModalOpen(true);
           }}
+          onOpenUserProfile={(uid) => {
+            setExploreTargetUserId(uid);
+            setActiveView('explore');
+          }}
           onBack={() => {
             setActiveView('home');
             refreshAll();
@@ -1105,6 +1424,49 @@ export default function App() {
         />
       ) : (
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-6">
+        {currentUser && notifPermission === 'default' && !notifBannerDismissed && !isInsideApkOrApp && (
+          <div className="mb-4 rounded-2xl bg-[#171230] border border-violet-400/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white">Turn on Call, Message &amp; Activity Alerts</p>
+              <p className="text-[11px] text-slate-300">
+                Receive instant notifications outside VIBE TRIBE for incoming calls, messages, likes, follows &amp; comments.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  const perm = await requestBrowserNotificationPermission();
+                  setNotifPermission(perm);
+                  if (perm === 'granted') {
+                    await syncWebPushSubscription();
+                    playMessageAlertSound();
+                    notify('Outside-app alerts enabled for Calls, Messages & Social!');
+                  }
+                }}
+                className="min-h-[36px] px-3.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
+              >
+                Enable Alerts
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss alert opt-in"
+                onClick={() => {
+                  setNotifBannerDismissed(true);
+                  try {
+                    sessionStorage.setItem('vibetribe_notif_prompt_dismissed', '1');
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {!isInsideApkOrApp && !apkBannerDismissed && (apkDownloadReady || autoOpenInstallGuide) && (
           <div className="mb-4 rounded-2xl bg-gradient-to-r from-[#1A1336] via-[#21133A] to-[#2B1233] border border-pink-400/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -1225,6 +1587,8 @@ export default function App() {
               setChatPeerId(userId);
               setActiveView('chats');
             }}
+            onOpenUserProfile={(uid) => setExploreTargetUserId(uid)}
+            onRefreshFeed={refreshAll}
             onNotify={notify}
             onRequireAuth={() => {
               setAuthModalTab('password');
@@ -1288,7 +1652,8 @@ export default function App() {
             onRefreshPosts={refreshAll}
             onLogout={handleLogout}
             onOpenAuth={(tab = 'otp') => {
-              setAuthModalTab(tab);
+              setAuthModalTab(tab === 'owner' ? 'password' : tab);
+              setAuthModalMode(tab === 'owner' ? 'login' : 'register');
               setAuthModalOpen(true);
             }}
             onOpenOwnerDashboard={() => setActiveView('owner')}
@@ -1299,6 +1664,8 @@ export default function App() {
               setCreateStoryOpen(true);
             }}
             onOpenSupport={() => setSupportOpen(true)}
+            onOpenPromoVideo={() => setPromoVideoOpen(true)}
+            onCheckForUpdates={() => checkForLiveAppUpdate(true)}
             onNotify={notify}
           />
         )}
@@ -1310,6 +1677,7 @@ export default function App() {
             onNotify={notify}
             onEmailConfigChange={(configured) => setEmailOtpConfigured(configured)}
             onApkConfigChange={(ready) => setApkDownloadReady(ready)}
+            onOpenPromoVideo={() => setPromoVideoOpen(true)}
           />
         )}
       </main>
@@ -1332,7 +1700,8 @@ export default function App() {
             onClick={() => {
               if (currentUser?.role === 'owner') setActiveView('owner');
               else {
-                setAuthModalTab('owner');
+                setAuthModalTab('password');
+                setAuthModalMode('login');
                 setAuthModalOpen(true);
               }
             }}
@@ -1364,37 +1733,68 @@ export default function App() {
         ).map(({ id, label, Icon, primary }) => {
           const active = activeView === id;
           return (
-            <button
-              key={id}
-              type="button"
-              aria-label={label}
-              onClick={() => setActiveView(id)}
-              className="min-h-[48px] flex flex-col items-center justify-center gap-0.5"
-            >
-              {primary ? (
-                <span className="w-10 h-10 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shadow-lg">
-                  <Icon className="w-5 h-5" />
-                </span>
-              ) : (
-                <>
-                  <span className="relative">
-                    <Icon className={`w-5 h-5 ${active ? 'text-pink-400' : 'text-slate-400'}`} />
-                    {id === 'chats' && unreadChatCount > 0 && (
-                      <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-pink-500 text-[9px] font-bold text-white flex items-center justify-center tabular-nums">
-                        {unreadChatCount > 9 ? '9+' : unreadChatCount}
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    className={`text-[10px] font-medium whitespace-nowrap ${
-                      active ? 'text-white' : 'text-slate-400'
-                    }`}
-                  >
-                    {label}
-                  </span>
-                </>
+            <div key={id} className="relative flex items-center justify-center">
+              {id === 'chats' && chatBubbleOpen && unreadChatCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="mobile-chat-popup"
+                  onClick={() => {
+                    setChatBubbleOpen(false);
+                    if (alertBanner?.peerId || alertBanner?.groupId) {
+                      openNotificationTarget({
+                        type: 'message',
+                        meta: {
+                          ...(alertBanner.peerId ? { peerId: alertBanner.peerId } : {}),
+                          ...(alertBanner.groupId ? { groupId: alertBanner.groupId } : {}),
+                          chatTab: alertBanner.chatTab || 'direct',
+                        },
+                      });
+                    } else {
+                      setActiveView('chats');
+                    }
+                  }}
+                  aria-label={`${unreadChatCount} new chat messages`}
+                  className="absolute bottom-full mb-2.5 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-xl bg-[#FF143C] text-white text-xs font-bold flex items-center gap-1 shadow-[0_8px_22px_rgba(255,20,60,0.5)] whitespace-nowrap"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 fill-white relative z-10" />
+                  <span className="tabular-nums relative z-10">{unreadChatCount}</span>
+                  <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#FF143C]" />
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                aria-label={label}
+                onClick={() => {
+                  if (id === 'chats') setChatBubbleOpen(false);
+                  setActiveView(id);
+                }}
+                className="w-full min-h-[48px] flex flex-col items-center justify-center gap-0.5"
+              >
+                {primary ? (
+                  <span className="w-10 h-10 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shadow-lg">
+                    <Icon className="w-5 h-5" />
+                  </span>
+                ) : (
+                  <>
+                    <span className="relative">
+                      <Icon className={`w-5 h-5 ${active ? 'text-pink-400' : 'text-slate-400'}`} />
+                      {id === 'chats' && unreadChatCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FF143C] text-[9px] font-bold text-white flex items-center justify-center tabular-nums">
+                          {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium whitespace-nowrap ${
+                        active ? 'text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      {label}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
           );
         })}
         </div>
@@ -1405,6 +1805,7 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         initialTab={authModalTab}
+        initialMode={authModalMode}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
       />
@@ -1474,44 +1875,24 @@ export default function App() {
         onNotify={notify}
       />
 
-      {alertBanner && activeView !== 'chats' && (
-        <div
-          role="alert"
-          style={{ top: 'calc(1rem + var(--vt-safe-top))' }}
-          className="fixed right-4 left-4 sm:left-auto sm:w-80 z-50 rounded-2xl bg-[#1A1336]/95 backdrop-blur-md border border-pink-400/50 shadow-2xl p-3.5 flex items-center justify-between gap-3"
-        >
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-white truncate">{alertBanner.title}</p>
-            <p className="text-[11px] text-slate-300 truncate">{alertBanner.body}</p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                openNotificationTarget({
-                  type: 'message',
-                  meta: {
-                    ...(alertBanner.peerId ? { peerId: alertBanner.peerId } : {}),
-                    ...(alertBanner.groupId ? { groupId: alertBanner.groupId } : {}),
-                    chatTab: alertBanner.chatTab || 'direct',
-                  },
-                })
-              }
-              className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white"
-            >
-              Open
-            </button>
-            <button
-              type="button"
-              onClick={() => setAlertBanner(null)}
-              aria-label="Dismiss message alert"
-              className="p-1 text-slate-400 hover:text-white"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+      <PromoVideoModal
+        open={promoVideoOpen}
+        shareUrl={typeof window !== 'undefined' ? window.location.origin : 'https://vibe-tribe-3or6.onrender.com'}
+        onClose={() => setPromoVideoOpen(false)}
+        onNotify={notify}
+      />
+
+      <UpdateAvailableModal
+        open={Boolean(pendingUpdate)}
+        serverBuildId={pendingUpdate?.buildId || ''}
+        builtAt={pendingUpdate?.builtAt || 0}
+        onDismiss={() => {
+          if (pendingUpdate) {
+            setDismissedBuildId(pendingUpdate.buildId);
+          }
+          setPendingUpdate(null);
+        }}
+      />
 
       {toast && (
         <div

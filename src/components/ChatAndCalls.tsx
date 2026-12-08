@@ -79,6 +79,7 @@ interface ChatAndCallsProps {
   onUnlockClick: () => void;
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
+  onOpenUserProfile?: (userId: string) => void;
   onBack?: () => void;
 }
 
@@ -96,6 +97,7 @@ export function ChatAndCalls({
   onUnlockClick,
   onNotify,
   onRequireAuth,
+  onOpenUserProfile,
   onBack,
 }: ChatAndCallsProps) {
   const [chatTab, setChatTab] = useState<'direct' | 'groups'>(initialTab || 'direct');
@@ -2200,28 +2202,35 @@ export function ChatAndCalls({
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </button>
-                  <Avatar
-                    src={activePeer.avatarUrl}
-                    name={activePeer.displayName}
-                    size="sm"
-                    frame={activePeer.profileFrame}
-                    online={activePeer.online}
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm sm:text-base font-semibold text-white truncate flex items-center gap-1.5">
-                      <span className="truncate">{activePeer.displayName}</span>
-                      {activePeer.isPremium && <VerifiedBlueBadge size="xs" />}
-                    </p>
-                    <p className="text-xs text-slate-400 truncate">
-                      {peerTyping ? (
-                        <span className="text-pink-400 font-medium">Typing...</span>
-                      ) : activePeer.online ? (
-                        <span className="text-emerald-300">Active now</span>
-                      ) : (
-                        `@${activePeer.username}`
-                      )}
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenUserProfile?.(activePeer.id)}
+                    aria-label={`View @${activePeer.username} profile`}
+                    className="flex items-center gap-3 min-w-0 text-left hover:opacity-90 transition-opacity"
+                  >
+                    <Avatar
+                      src={activePeer.avatarUrl}
+                      name={activePeer.displayName}
+                      size="sm"
+                      frame={activePeer.profileFrame}
+                      online={activePeer.online}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm sm:text-base font-semibold text-white truncate flex items-center gap-1.5">
+                        <span className="truncate">{activePeer.displayName}</span>
+                        {activePeer.isPremium && <VerifiedBlueBadge size="xs" />}
+                      </p>
+                      <p className="text-xs text-slate-400 truncate">
+                        {peerTyping ? (
+                          <span className="text-pink-400 font-medium">Typing...</span>
+                        ) : activePeer.online ? (
+                          <span className="text-emerald-300">Active now</span>
+                        ) : (
+                          `@${activePeer.username}`
+                        )}
+                      </p>
+                    </div>
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -2249,7 +2258,11 @@ export function ChatAndCalls({
               {/* Full-Height Scrollable Message Canvas */}
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-2.5">
                 {/* Instagram DM Peer Intro at top of stream */}
-                <div className="py-6 flex flex-col items-center text-center space-y-2 border-b border-white/5 mb-4">
+                <button
+                  type="button"
+                  onClick={() => onOpenUserProfile?.(activePeer.id)}
+                  className="w-full py-6 flex flex-col items-center text-center space-y-2 border-b border-white/5 mb-4 hover:bg-white/[0.02] rounded-2xl transition-colors"
+                >
                   <Avatar
                     src={activePeer.avatarUrl}
                     name={activePeer.displayName}
@@ -2261,9 +2274,9 @@ export function ChatAndCalls({
                       <span>{activePeer.displayName}</span>
                       {activePeer.isPremium && <VerifiedBlueBadge size="sm" />}
                     </p>
-                    <p className="text-xs text-slate-400">@{activePeer.username} · VIBE TRIBE Direct</p>
+                    <p className="text-xs text-slate-400">@{activePeer.username} · Tap to view profile &amp; posts</p>
                   </div>
-                </div>
+                </button>
 
                 {messages.length === 0 ? (
                   <p className="text-xs text-slate-400 text-center py-6">

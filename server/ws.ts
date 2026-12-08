@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { db, triggerRemoteDbSync } from './db.ts';
 import { getUserByToken } from './authUtils.ts';
 import { SESSION_COOKIE_NAME, parseCookieValue } from '../src/lib/session.ts';
+import { sendWebPushToUser } from './routes/push.ts';
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -60,6 +61,27 @@ export function sendToGroupMembers(groupId: string, event: string, payload: unkn
   for (const row of rows) {
     sendToUser(row.user_id, event, payload);
   }
+}
+
+function buildNotificationDeepLink(type: string, meta: Record<string, string | number | boolean>): string {
+  if (meta.groupId) {
+    return `/?view=chats&group=${encodeURIComponent(String(meta.groupId))}`;
+  }
+  if (meta.peerId || type === 'message' || type === 'call' || type === 'group') {
+    const peer = meta.peerId ? `&peer=${encodeURIComponent(String(meta.peerId))}` : '';
+    return `/?view=chats${peer}`;
+  }
+  if (meta.postId) {
+    const view = meta.isReel ? 'reels' : 'home';
+    return `/?view=${view}&post=${encodeURIComponent(String(meta.postId))}`;
+  }
+  if (meta.storyId) {
+    return `/?view=home&story=${encodeURIComponent(String(meta.storyId))}`;
+  }
+  if (meta.userId) {
+    return `/?view=explore&user=${encodeURIComponent(String(meta.userId))}`;
+  }
+  return '/';
 }
 
 export function createNotification(
@@ -122,6 +144,24 @@ export function createNotification(
     isRead: false,
     meta: safeMeta,
     createdAt: now,
+  });
+
+  const lowerType = (type || '').toLowerCase();
+  const pushCategory: 'call' | 'message' | 'social' =
+    lowerType === 'call'
+      ? 'call'
+      : lowerType === 'message' || lowerType === 'group'
+        ? 'message'
+        : 'social';
+
+  void sendWebPushToUser(userId, {
+    id,
+    type: lowerType,
+    title,
+    body,
+    category: pushCategory,
+    url: buildNotificationDeepLink(lowerType, safeMeta),
+    isCall: lowerType === 'call',
   });
 }
 

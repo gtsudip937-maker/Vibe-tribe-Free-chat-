@@ -903,6 +903,24 @@ db.exec(`
     apk_download_url TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS push_vapid_keys (
+    id TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    endpoint TEXT UNIQUE NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 for (const alterSql of [
   "ALTER TABLE email_settings ADD COLUMN smtp_host TEXT NOT NULL DEFAULT '';",
@@ -1375,7 +1393,7 @@ if (initialPersistenceStatus.mode === "postgresql-cloud" && initialPersistenceSt
 
 // server/ws.ts
 import { WebSocketServer, WebSocket } from "ws";
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 
 // server/authUtils.ts
 import crypto2 from "node:crypto";
@@ -1800,6 +1818,118 @@ function sanitizeUserPublic(u, includeOwnPrivate = false) {
   };
 }
 
+// server/routes/push.ts
+import { Router } from "express";
+import crypto3 from "node:crypto";
+import { createRequire } from "node:module";
+var require2 = createRequire(import.meta.url);
+var webpush = require2("web-push");
+var pushRouter = Router();
+var cachedVapidKeys = null;
+function getOrCreateVapidKeys() {
+  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
+  if (envPublic && envPrivate) {
+    return { publicKey: envPublic, privateKey: envPrivate };
+  }
+  if (cachedVapidKeys) return cachedVapidKeys;
+  const row = db.prepare("SELECT public_key, private_key FROM push_vapid_keys WHERE id = 'default'").get();
+  if (row?.public_key && row?.private_key) {
+    cachedVapidKeys = { publicKey: row.public_key, privateKey: row.private_key };
+    return cachedVapidKeys;
+  }
+  const generated = webpush.generateVAPIDKeys();
+  db.prepare(
+    "INSERT OR REPLACE INTO push_vapid_keys (id, public_key, private_key, created_at) VALUES (?, ?, ?, ?)"
+  ).run("default", generated.publicKey, generated.privateKey, Date.now());
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+  }
+  triggerRemoteDbSync(200);
+  cachedVapidKeys = generated;
+  return generated;
+}
+function getConfiguredWebPush() {
+  const keys = getOrCreateVapidKeys();
+  const ownerEmail = process.env.OWNER_EMAIL || "gtsudip937@gmail.com";
+  webpush.setVapidDetails(`mailto:${ownerEmail}`, keys.publicKey, keys.privateKey);
+  return { webpush, keys };
+}
+async function sendWebPushToUser(userId, payload) {
+  try {
+    const subs = db.prepare("SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?").all(userId);
+    if (subs.length === 0) return;
+    const { webpush: wp } = getConfiguredWebPush();
+    const jsonPayload = JSON.stringify(payload);
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await wp.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: {
+                p256dh: sub.p256dh,
+                auth: sub.auth
+              }
+            },
+            jsonPayload,
+            {
+              TTL: payload.isCall ? 60 : 86400,
+              urgency: payload.isCall || payload.category === "message" ? "high" : "normal"
+            }
+          );
+        } catch (err) {
+          const statusCode = typeof err === "object" && err !== null && "statusCode" in err ? Number(err.statusCode) : 0;
+          if (statusCode === 404 || statusCode === 410) {
+            db.prepare("DELETE FROM push_subscriptions WHERE id = ?").run(sub.id);
+          }
+        }
+      })
+    );
+  } catch {
+  }
+}
+pushRouter.get("/vapid-key", (_req, res) => {
+  const keys = getOrCreateVapidKeys();
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ publicKey: keys.publicKey });
+});
+pushRouter.post("/subscribe", requireAuth, (req, res) => {
+  const { endpoint, keys } = req.body;
+  if (!endpoint || typeof endpoint !== "string" || !endpoint.startsWith("https://") || !keys?.p256dh || !keys?.auth) {
+    res.status(400).json({ error: "Valid HTTPS push subscription endpoint and keys are required." });
+    return;
+  }
+  const ua = String(req.headers["user-agent"] || "").slice(0, 240);
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       user_id = excluded.user_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       user_agent = excluded.user_agent,
+       updated_at = excluded.updated_at`
+  ).run(`push_${crypto3.randomUUID()}`, req.user.id, endpoint, keys.p256dh, keys.auth, ua, now);
+  triggerRemoteDbSync(250);
+  res.json({ ok: true });
+});
+pushRouter.post("/unsubscribe", requireAuth, (req, res) => {
+  const { endpoint } = req.body;
+  if (endpoint) {
+    db.prepare("DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?").run(
+      req.user.id,
+      endpoint
+    );
+  } else {
+    db.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").run(req.user.id);
+  }
+  triggerRemoteDbSync(250);
+  res.json({ ok: true });
+});
+
 // server/ws.ts
 var clientsByUser = /* @__PURE__ */ new Map();
 function isUserOnline(userId) {
@@ -1835,8 +1965,28 @@ function sendToGroupMembers(groupId, event, payload) {
     sendToUser(row.user_id, event, payload);
   }
 }
+function buildNotificationDeepLink(type, meta) {
+  if (meta.groupId) {
+    return `/?view=chats&group=${encodeURIComponent(String(meta.groupId))}`;
+  }
+  if (meta.peerId || type === "message" || type === "call" || type === "group") {
+    const peer = meta.peerId ? `&peer=${encodeURIComponent(String(meta.peerId))}` : "";
+    return `/?view=chats${peer}`;
+  }
+  if (meta.postId) {
+    const view = meta.isReel ? "reels" : "home";
+    return `/?view=${view}&post=${encodeURIComponent(String(meta.postId))}`;
+  }
+  if (meta.storyId) {
+    return `/?view=home&story=${encodeURIComponent(String(meta.storyId))}`;
+  }
+  if (meta.userId) {
+    return `/?view=explore&user=${encodeURIComponent(String(meta.userId))}`;
+  }
+  return "/";
+}
 function createNotification(userId, actorId, type, title, body, meta) {
-  const id = `notif_${crypto3.randomUUID()}`;
+  const id = `notif_${crypto4.randomUUID()}`;
   const now = Date.now();
   const safeMeta = meta || {};
   db.prepare(
@@ -1869,6 +2019,17 @@ function createNotification(userId, actorId, type, title, body, meta) {
     isRead: false,
     meta: safeMeta,
     createdAt: now
+  });
+  const lowerType = (type || "").toLowerCase();
+  const pushCategory = lowerType === "call" ? "call" : lowerType === "message" || lowerType === "group" ? "message" : "social";
+  void sendWebPushToUser(userId, {
+    id,
+    type: lowerType,
+    title,
+    body,
+    category: pushCategory,
+    url: buildNotificationDeepLink(lowerType, safeMeta),
+    isCall: lowerType === "call"
   });
 }
 function attachWebSocketServer(httpServer) {
@@ -1932,7 +2093,7 @@ function attachWebSocketServer(httpServer) {
           }
           if (event === "call:offer") {
             if (!freshUser) return;
-            const callId = String(payload.callId || `call_${crypto3.randomUUID()}`);
+            const callId = String(payload.callId || `call_${crypto4.randomUUID()}`);
             const callType = payload.callType === "video" ? "video" : "voice";
             const now = Date.now();
             db.prepare(
@@ -2031,8 +2192,8 @@ function attachWebSocketServer(httpServer) {
 }
 
 // server/routes/auth.ts
-import { Router } from "express";
-import crypto4 from "node:crypto";
+import { Router as Router2 } from "express";
+import crypto5 from "node:crypto";
 import fs4 from "node:fs";
 import path5 from "node:path";
 import nodemailer from "nodemailer";
@@ -2053,12 +2214,12 @@ function normalizeEmail(email) {
   const re = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
   return re.test(clean) ? clean : null;
 }
-function validatePasswordStrength(password) {
-  if (typeof password !== "string" || password.length < 8) {
-    return { valid: false, reason: "Password must be at least 8 characters long." };
+function validateResetPassword(password) {
+  if (typeof password !== "string" || password.length < 6) {
+    return { valid: false, reason: "New password must be at least 6 characters long." };
   }
-  if (!/[a-zA-Z]/.test(password) || !/\d/.test(password)) {
-    return { valid: false, reason: "Password must include both letters and numbers." };
+  if (password.trim().length === 0) {
+    return { valid: false, reason: "Password cannot be only spaces." };
   }
   return { valid: true };
 }
@@ -2393,7 +2554,7 @@ function resolveEmailDeliveryConfig(input) {
 }
 
 // server/routes/auth.ts
-var authRouter = Router();
+var authRouter = Router2();
 function findAvailableUsername(rawBase) {
   const candidates = generateUsernameCandidates(rawBase);
   for (const candidate of candidates) {
@@ -2401,7 +2562,7 @@ function findAvailableUsername(rawBase) {
     if (!exists) return candidate;
   }
   const cleanSeed = (rawBase || "viber").replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "viber";
-  return `${cleanSeed}_${crypto4.randomInt(1e3, 9999)}`;
+  return `${cleanSeed}_${crypto5.randomInt(1e3, 9999)}`;
 }
 var EMAIL_SETTINGS_BACKUP_PATH = path5.resolve(process.cwd(), "data", ".email-settings.json");
 function writeEmailSettingsBackup(payload) {
@@ -2991,7 +3152,11 @@ authRouter.post("/send-email-otp", async (req, res) => {
     return;
   }
   if (purpose === "recovery") {
-    const existingAccount = db.prepare("SELECT id FROM users WHERE lower(email) = ?").get(cleanEmail);
+    const ownerEmailNorm2 = normalizeEmail(process.env.OWNER_EMAIL || "gtsudip937@gmail.com");
+    let existingAccount = db.prepare("SELECT id FROM users WHERE lower(trim(email)) = ?").get(cleanEmail);
+    if (!existingAccount && ownerEmailNorm2 && cleanEmail === ownerEmailNorm2) {
+      existingAccount = db.prepare("SELECT id FROM users WHERE role = 'owner' LIMIT 1").get();
+    }
     if (!existingAccount) {
       res.status(404).json({ error: "No VIBE TRIBE account is linked to this Gmail address." });
       return;
@@ -3066,7 +3231,7 @@ authRouter.post("/send-email-otp", async (req, res) => {
     res.status(429).json({ error: `Please wait ${remaining}s before resending OTP.`, retryAfterSec: remaining });
     return;
   }
-  const code = String(crypto4.randomInt(1e5, 1e6));
+  const code = String(crypto5.randomInt(1e5, 1e6));
   const codeHash = hashPassword(code);
   const now = Date.now();
   const expiresAt = now + 5 * 60 * 1e3;
@@ -3076,7 +3241,7 @@ authRouter.post("/send-email-otp", async (req, res) => {
     db.prepare("DELETE FROM email_otp_codes WHERE email = ?").run(cleanEmail);
     db.prepare(
       "INSERT INTO email_otp_codes (id, email, code_hash, purpose, attempts, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)"
-    ).run(`eotp_${crypto4.randomUUID()}`, cleanEmail, codeHash, normalizedPurpose, expiresAt, now);
+    ).run(`eotp_${crypto5.randomUUID()}`, cleanEmail, codeHash, normalizedPurpose, expiresAt, now);
     recordSecurityEvent(null, "email_otp_sent", ip, `Sent Email OTP (${normalizedPurpose}) to ${cleanEmail}`);
     res.json({ ok: true, email: cleanEmail, expiresInSec: 300, resendCooldownSec: 60 });
   } catch (err) {
@@ -3121,7 +3286,7 @@ authRouter.post("/verify-email-otp", (req, res) => {
   let user = db.prepare("SELECT * FROM users WHERE lower(email) = ?").get(cleanEmail);
   const now = Date.now();
   if (!user) {
-    const id = `user_${crypto4.randomUUID()}`;
+    const id = `user_${crypto5.randomUUID()}`;
     const localPart = cleanEmail.split("@")[0].replace(/[^a-z0-9._]/g, "").slice(0, 18) || "viber";
     const parsedPreferred = validateUsernameFormat(username || localPart);
     const candidateHandle = parsedPreferred.valid ? parsedPreferred.username : findAvailableUsername(localPart);
@@ -3207,7 +3372,7 @@ authRouter.post("/reset-password-email-otp", (req, res) => {
     res.status(400).json({ error: "Registered Gmail address and 6-digit OTP code are required." });
     return;
   }
-  const strength = validatePasswordStrength(newPassword || "");
+  const strength = validateResetPassword(newPassword || "");
   if (!strength.valid) {
     res.status(400).json({ error: strength.reason });
     return;
@@ -3235,7 +3400,11 @@ authRouter.post("/reset-password-email-otp", (req, res) => {
     res.status(401).json({ error: "Invalid 6-digit Gmail OTP code." });
     return;
   }
-  const user = db.prepare("SELECT * FROM users WHERE lower(email) = ?").get(cleanEmail);
+  const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || "gtsudip937@gmail.com");
+  let user = db.prepare("SELECT * FROM users WHERE lower(trim(email)) = ?").get(cleanEmail);
+  if (!user && ownerEmailNorm && cleanEmail === ownerEmailNorm) {
+    user = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get();
+  }
   if (!user) {
     res.status(404).json({ error: "Account not found for this Gmail address." });
     return;
@@ -3243,7 +3412,19 @@ authRouter.post("/reset-password-email-otp", (req, res) => {
   db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(row.id);
   const newHash = hashPassword(newPassword);
   db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(newHash, user.id);
+  if (user.role === "owner") {
+    db.prepare(
+      `INSERT INTO owner_credentials (id, email, password_hash, claimed_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, email = excluded.email`
+    ).run("owner_primary", user.email || cleanEmail, newHash, Date.now());
+  }
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+  }
+  triggerRemoteDbSync(50);
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
   recordSecurityEvent(user.id, "password_reset_email_otp", ip, `Password reset via Gmail OTP for ${cleanEmail}`);
@@ -3352,7 +3533,7 @@ authRouter.post("/register", (req, res) => {
     }
     db.prepare("DELETE FROM email_otp_codes WHERE id = ?").run(otpRow.id);
   }
-  const id = `user_${crypto4.randomUUID()}`;
+  const id = `user_${crypto5.randomUUID()}`;
   const now = Date.now();
   const passHash = hashPassword(rawPassword);
   try {
@@ -3381,6 +3562,11 @@ authRouter.post("/register", (req, res) => {
     }
     throw err;
   }
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+  }
+  triggerRemoteDbSync(50);
   const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
@@ -3400,8 +3586,38 @@ authRouter.post("/login", (req, res) => {
     res.status(400).json({ error: "Username/email and password are required." });
     return;
   }
-  const row = db.prepare("SELECT * FROM users WHERE lower(username) = ? OR lower(email) = ? OR phone_e164 = ?").get(cleanHandle, key, key);
-  if (!row || !row.password_hash || !verifyPassword(password, row.password_hash)) {
+  const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || "gtsudip937@gmail.com");
+  let row = db.prepare("SELECT * FROM users WHERE lower(username) = ? OR lower(trim(email)) = ? OR phone_e164 = ?").get(cleanHandle, key, key);
+  if (!row && ownerEmailNorm && key === ownerEmailNorm) {
+    row = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get();
+  }
+  if (!row) {
+    res.status(401).json({ error: "Invalid credentials." });
+    return;
+  }
+  let passwordMatched = Boolean(row.password_hash && verifyPassword(password, row.password_hash));
+  if (!passwordMatched && row.role === "owner") {
+    const claimed = db.prepare("SELECT password_hash FROM owner_credentials LIMIT 1").get();
+    if (claimed && verifyPassword(password, claimed.password_hash)) {
+      passwordMatched = true;
+      db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(claimed.password_hash, row.id);
+    } else {
+      const envPass = process.env.OWNER_ADMIN_PASSCODE?.trim();
+      if (envPass) {
+        const a = Buffer.from(password);
+        const b = Buffer.from(envPass);
+        if (a.length === b.length && crypto5.timingSafeEqual(a, b)) {
+          passwordMatched = true;
+        }
+      } else if (!row.password_hash && !claimed) {
+        res.status(401).json({
+          error: 'Owner password is not set yet. Tap "Forgot password?" or sign in via Email OTP to set your password.'
+        });
+        return;
+      }
+    }
+  }
+  if (!passwordMatched) {
     res.status(401).json({ error: "Invalid credentials." });
     return;
   }
@@ -3475,7 +3691,7 @@ authRouter.post("/owner/login", (req, res) => {
   if (envPass) {
     const a = Buffer.from(passcode);
     const b = Buffer.from(envPass);
-    authorized = a.length === b.length && crypto4.timingSafeEqual(a, b);
+    authorized = a.length === b.length && crypto5.timingSafeEqual(a, b);
   } else {
     const claimed = db.prepare("SELECT password_hash FROM owner_credentials LIMIT 1").get();
     if (claimed) {
@@ -3518,19 +3734,32 @@ authRouter.post("/logout-all", requireAuth, (req, res) => {
 });
 authRouter.post("/change-password", requireAuth, (req, res) => {
   const { currentPassword, newPassword } = req.body;
-  const check = validatePasswordStrength(newPassword || "");
+  const check = validateResetPassword(newPassword || "");
   if (!check.valid) {
     res.status(400).json({ error: check.reason });
     return;
   }
-  const row = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(req.user.id);
+  const row = db.prepare("SELECT password_hash, role, email FROM users WHERE id = ?").get(req.user.id);
   if (row?.password_hash) {
     if (!currentPassword || !verifyPassword(currentPassword, row.password_hash)) {
       res.status(401).json({ error: "Current password is incorrect." });
       return;
     }
   }
-  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(newPassword), req.user.id);
+  const newHash = hashPassword(newPassword);
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(newHash, req.user.id);
+  if (row?.role === "owner") {
+    db.prepare(
+      `INSERT INTO owner_credentials (id, email, password_hash, claimed_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash`
+    ).run("owner_primary", row.email || process.env.OWNER_EMAIL || "gtsudip937@gmail.com", newHash, Date.now());
+  }
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+  }
+  triggerRemoteDbSync(50);
   const currentToken = extractBearerToken(req);
   revokeOtherSessions(req.user.id, currentToken);
   recordSecurityEvent(req.user.id, "password_updated", req.ip, "Account password updated and other sessions cleared");
@@ -3554,8 +3783,8 @@ authRouter.delete("/account", requireAuth, (req, res) => {
 });
 
 // server/routes/social.ts
-import { Router as Router2 } from "express";
-import crypto5 from "node:crypto";
+import { Router as Router3 } from "express";
+import crypto6 from "node:crypto";
 
 // src/lib/bioLinks.ts
 function normalizeBioUrl(raw) {
@@ -3788,7 +4017,7 @@ function validateCustomNickname(nickname, tier, userIsPremium) {
 }
 
 // server/routes/social.ts
-var socialRouter = Router2();
+var socialRouter = Router3();
 function isUserCurrentlyPremium(isPremium, expiresAt) {
   return Boolean(isPremium && (!expiresAt || expiresAt > Date.now()));
 }
@@ -3931,7 +4160,7 @@ socialRouter.post("/posts", requireAuth, (req, res) => {
   const reelFlag = Boolean(isReel || normalizedType === "video") ? 1 : 0;
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
   const taggedUsers = resolveMentionTagsFromDb(taggedUserIds, cleanCaption, req.user.id);
-  const id = `post_${crypto5.randomUUID()}`;
+  const id = `post_${crypto6.randomUUID()}`;
   const now = Date.now();
   db.prepare(
     "INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, tagged_users_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?, ?)"
@@ -4137,7 +4366,7 @@ socialRouter.post("/posts/:id/comments", requireAuth, (req, res) => {
     return;
   }
   const isReel = Boolean(post.is_reel || post.media_type === "video");
-  const id = `cmt_${crypto5.randomUUID()}`;
+  const id = `cmt_${crypto6.randomUUID()}`;
   const now = Date.now();
   db.prepare(
     "INSERT INTO post_comments (id, post_id, user_id, text, is_pinned, created_at) VALUES (?, ?, ?, ?, 0, ?)"
@@ -4383,19 +4612,24 @@ socialRouter.get("/profile-visitors", requireAuth, (req, res) => {
   });
 });
 socialRouter.get("/users/:id", optionalAuth, (req, res) => {
-  const targetId = String(req.params.id);
-  syncExpiredSubscriptions(targetId);
+  const targetParam = String(req.params.id || "").trim();
+  const cleanHandle = targetParam.replace(/^@+/, "").toLowerCase();
   const viewerId = req.user?.id ?? null;
-  const target = db.prepare("SELECT * FROM users WHERE id = ?").get(targetId);
+  let target = db.prepare("SELECT * FROM users WHERE id = ?").get(targetParam);
+  if (!target && cleanHandle) {
+    target = db.prepare("SELECT * FROM users WHERE lower(username) = ?").get(cleanHandle);
+  }
   if (!target) {
     res.status(404).json({ error: "User not found." });
     return;
   }
-  const blocked = viewerId ? isBlockedBetween(viewerId, target.id) : false;
-  const isFriend = viewerId ? areFriends(viewerId, target.id) : false;
+  syncExpiredSubscriptions(target.id);
+  const refreshedTarget = db.prepare("SELECT * FROM users WHERE id = ?").get(target.id) || target;
+  const blocked = viewerId ? isBlockedBetween(viewerId, refreshedTarget.id) : false;
+  const isFriend = viewerId ? areFriends(viewerId, refreshedTarget.id) : false;
   const allowed = canViewUserProfile(
     viewerId,
-    { id: target.id, profilePrivacy: target.profile_privacy, status: target.status },
+    { id: refreshedTarget.id, profilePrivacy: refreshedTarget.profile_privacy, status: refreshedTarget.status },
     isFriend,
     blocked,
     req.user?.role === "owner"
@@ -4404,24 +4638,115 @@ socialRouter.get("/users/:id", optionalAuth, (req, res) => {
     res.status(403).json({ error: "This profile is private." });
     return;
   }
-  if (viewerId && viewerId !== target.id && !blocked) {
+  if (viewerId && viewerId !== refreshedTarget.id && !blocked) {
     const now = Date.now();
     const recentVisit = db.prepare(
       "SELECT id, visited_at FROM profile_visits WHERE profile_user_id = ? AND visitor_user_id = ? ORDER BY visited_at DESC LIMIT 1"
-    ).get(target.id, viewerId);
+    ).get(refreshedTarget.id, viewerId);
     if (recentVisit && now - recentVisit.visited_at < 30 * 60 * 1e3) {
       db.prepare("UPDATE profile_visits SET visited_at = ? WHERE id = ?").run(now, recentVisit.id);
     } else {
       db.prepare(
         "INSERT INTO profile_visits (id, profile_user_id, visitor_user_id, visited_at) VALUES (?, ?, ?, ?)"
-      ).run(`pv_${crypto5.randomUUID()}`, target.id, viewerId, now);
+      ).run(`pv_${crypto6.randomUUID()}`, refreshedTarget.id, viewerId, now);
     }
   }
-  const userPosts = db.prepare("SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC LIMIT 24").all(target.id);
+  let isFollowing = false;
+  let friendStatus = "none";
+  if (viewerId && viewerId !== refreshedTarget.id) {
+    isFollowing = Boolean(
+      db.prepare("SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?").get(viewerId, refreshedTarget.id)
+    );
+    const fr = db.prepare(
+      "SELECT requester_id, addressee_id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?) LIMIT 1"
+    ).get(viewerId, refreshedTarget.id, refreshedTarget.id, viewerId);
+    if (fr) {
+      if (fr.status === "accepted") friendStatus = "friends";
+      else if (fr.requester_id === viewerId) friendStatus = "sent";
+      else friendStatus = "received";
+    }
+  }
+  const rawPosts = db.prepare(
+    `SELECT p.*, u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.name_font, u.is_premium, u.premium_expires_at
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.user_id = ? AND u.status = 'active'
+       ORDER BY p.created_at DESC
+       LIMIT 36`
+  ).all(refreshedTarget.id);
+  const likedSet = /* @__PURE__ */ new Set();
+  if (viewerId) {
+    const likes = db.prepare("SELECT post_id FROM post_likes WHERE user_id = ?").all(viewerId);
+    for (const l of likes) likedSet.add(l.post_id);
+  }
+  const userPosts = rawPosts.map((p) => {
+    const commentRows = db.prepare(
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.is_pinned, c.created_at,
+                u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.is_premium, u.premium_expires_at
+         FROM post_comments c
+         JOIN users u ON u.id = c.user_id
+         WHERE c.post_id = ? AND u.status = 'active'
+         ORDER BY c.is_pinned DESC, c.created_at DESC
+         LIMIT 3`
+    ).all(p.id);
+    const recentComments = commentRows.filter((r) => !(viewerId && isBlockedBetween(viewerId, r.user_id))).map((r) => ({
+      id: r.id,
+      postId: r.post_id,
+      userId: r.user_id,
+      text: r.text,
+      isPinned: Boolean(r.is_pinned),
+      createdAt: r.created_at,
+      author: {
+        id: r.user_id,
+        username: r.username,
+        displayName: r.display_name,
+        customNickname: r.custom_nickname || "",
+        avatarUrl: r.avatar_url,
+        vipBadge: r.vip_badge,
+        profileFrame: r.profile_frame,
+        isPremium: isUserCurrentlyPremium(r.is_premium, r.premium_expires_at)
+      }
+    }));
+    return {
+      id: p.id,
+      userId: p.user_id,
+      caption: p.caption,
+      mediaUrl: p.media_url,
+      mediaType: p.media_type,
+      filterName: p.filter_name,
+      likesCount: p.likes_count,
+      commentsCount: p.comments_count,
+      sharesCount: p.shares_count || 0,
+      isReel: Boolean(p.is_reel || p.media_type === "video"),
+      isTrending: Boolean(p.is_trending),
+      songTitle: p.song_title || "",
+      songArtist: p.song_artist || "",
+      songUrl: p.song_url || "",
+      taggedUsers: parseStoredUserTags(p.tagged_users_json),
+      likedByMe: likedSet.has(p.id),
+      createdAt: p.created_at,
+      pinnedComment: recentComments.find((c) => c.isPinned) || null,
+      recentComments,
+      author: {
+        id: p.user_id,
+        username: p.username,
+        displayName: p.display_name,
+        customNickname: p.custom_nickname || "",
+        avatarUrl: p.avatar_url,
+        vipBadge: p.vip_badge,
+        profileFrame: p.profile_frame,
+        nameFont: p.name_font,
+        isPremium: isUserCurrentlyPremium(p.is_premium, p.premium_expires_at),
+        isFollowing
+      }
+    };
+  });
   res.json({
     user: {
-      ...sanitizeUserPublic(target, viewerId === target.id),
-      online: isUserOnline(target.id)
+      ...sanitizeUserPublic(refreshedTarget, viewerId === refreshedTarget.id),
+      online: isUserOnline(refreshedTarget.id),
+      isFollowing,
+      friendStatus
     },
     posts: userPosts
   });
@@ -4570,7 +4895,7 @@ socialRouter.post("/friends/request", requireAuth, (req, res) => {
     res.json({ status: existing.status, id: existing.id });
     return;
   }
-  const id = `fr_${crypto5.randomUUID()}`;
+  const id = `fr_${crypto6.randomUUID()}`;
   db.prepare(
     "INSERT INTO friendships (id, requester_id, addressee_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)"
   ).run(id, requesterId, targetUserId, Date.now());
@@ -4679,7 +5004,7 @@ socialRouter.post("/users/:id/report", requireAuth, (req, res) => {
   }
   db.prepare(
     "INSERT INTO reports (id, reporter_id, target_user_id, reason, details, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)"
-  ).run(`rep_${crypto5.randomUUID()}`, reporterId, targetId, reason, details || "", Date.now());
+  ).run(`rep_${crypto6.randomUUID()}`, reporterId, targetId, reason, details || "", Date.now());
   res.status(201).json({ ok: true });
 });
 function getSupportSettings() {
@@ -4705,9 +5030,9 @@ socialRouter.get("/support", (_req, res) => {
 });
 
 // server/routes/stories.ts
-import { Router as Router3 } from "express";
-import crypto6 from "node:crypto";
-var storiesRouter = Router3();
+import { Router as Router4 } from "express";
+import crypto7 from "node:crypto";
+var storiesRouter = Router4();
 storiesRouter.get("/", optionalAuth, (req, res) => {
   syncExpiredSubscriptions();
   const viewerId = req.user?.id ?? null;
@@ -4864,7 +5189,7 @@ storiesRouter.post("/", requireAuth, (req, res) => {
   const mentions = resolveMentionTagsFromDb(mentionIds, cleanCaption, req.user.id);
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
   const now = Date.now();
-  const id = `story_${crypto6.randomUUID()}`;
+  const id = `story_${crypto7.randomUUID()}`;
   const expiresAt = now + 24 * 60 * 60 * 1e3;
   db.prepare(
     `INSERT INTO stories (
@@ -4949,7 +5274,7 @@ storiesRouter.post("/:id/react", requireAuth, (req, res) => {
   db.prepare(
     "INSERT INTO story_reactions (id, story_id, user_id, emoji, reply_text, created_at) VALUES (?, ?, ?, ?, ?, ?)"
   ).run(
-    `sr_${crypto6.randomUUID()}`,
+    `sr_${crypto7.randomUUID()}`,
     storyId,
     req.user.id,
     (emoji || "").slice(0, 8),
@@ -4975,11 +5300,11 @@ storiesRouter.delete("/:id", requireAuth, (req, res) => {
 });
 
 // server/routes/media.ts
-import { Router as Router4 } from "express";
+import { Router as Router5 } from "express";
 import multer from "multer";
 import fs5 from "node:fs";
 import path6 from "node:path";
-import crypto7 from "node:crypto";
+import crypto8 from "node:crypto";
 
 // src/lib/colorGrade.ts
 var MOOD_PRESETS = [
@@ -5034,7 +5359,7 @@ function generateSmartColorGrade(rawMood) {
 }
 
 // server/routes/media.ts
-var mediaRouter = Router4();
+var mediaRouter = Router5();
 var ALLOWED_MIME_PREFIXES = ["image/", "video/", "audio/"];
 var ALLOWED_EXTRA_MIMES = /* @__PURE__ */ new Set([
   "application/pdf",
@@ -5062,7 +5387,7 @@ var storage = multer.diskStorage({
   },
   filename: (_req, file, cb) => {
     const ext = path6.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 10) || ".bin";
-    cb(null, `${Date.now()}_${crypto7.randomBytes(6).toString("hex")}${ext}`);
+    cb(null, `${Date.now()}_${crypto8.randomBytes(6).toString("hex")}${ext}`);
   }
 });
 var ALLOWED_IMAGE_EXTS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".svg"]);
@@ -5097,7 +5422,7 @@ mediaRouter.post("/upload", requireAuth, upload.array("files", 10), async (req, 
   );
   const items = await Promise.all(
     files.map(async (file) => {
-      const id = `med_${crypto7.randomUUID()}`;
+      const id = `med_${crypto8.randomUUID()}`;
       const ext = path6.extname(file.originalname || "").toLowerCase();
       const mediaType = file.mimetype.startsWith("video/") || ALLOWED_VIDEO_EXTS.has(ext) ? "video" : file.mimetype.startsWith("image/") || ALLOWED_IMAGE_EXTS.has(ext) ? "image" : file.mimetype.startsWith("audio/") || ALLOWED_AUDIO_EXTS.has(ext) ? "audio" : "file";
       const url = `/api/media/file/${id}`;
@@ -5183,7 +5508,7 @@ mediaRouter.post("/memes", requireAuth, (req, res) => {
   }
   const allowedCats = ["Trending Memes", "Funny Reaction", "Gaming Memes", "Friendship Memes"];
   const safeCategory = allowedCats.includes(category || "") ? category : "Trending Memes";
-  const id = `umeme_${crypto7.randomUUID()}`;
+  const id = `umeme_${crypto8.randomUUID()}`;
   const now = Date.now();
   const status2 = req.user.role === "owner" ? "approved" : "pending";
   db.prepare(
@@ -5291,8 +5616,8 @@ mediaRouter.post("/ai-effect", requireAuth, (req, res) => {
 });
 
 // server/routes/chat.ts
-import { Router as Router5 } from "express";
-import crypto8 from "node:crypto";
+import { Router as Router6 } from "express";
+import crypto9 from "node:crypto";
 
 // src/lib/chatHelpers.ts
 function parseReactionsMap(rawJson) {
@@ -5354,7 +5679,7 @@ function buildReplyPreview(msg) {
 }
 
 // server/routes/chat.ts
-var chatRouter = Router5();
+var chatRouter = Router6();
 function serializeDmMessage(m) {
   return {
     id: m.id,
@@ -5482,7 +5807,7 @@ chatRouter.post("/messages/:peerId", requireAuth, (req, res) => {
       resolvedReplySender = target.display_name;
     }
   }
-  const id = `msg_${crypto8.randomUUID()}`;
+  const id = `msg_${crypto9.randomUUID()}`;
   const now = Date.now();
   const initialStatus = isUserOnline(peerId) ? "delivered" : "sent";
   db.prepare(
@@ -5652,8 +5977,8 @@ chatRouter.post("/notifications/read", requireAuth, (req, res) => {
 });
 
 // server/routes/payments.ts
-import { Router as Router6 } from "express";
-import crypto9 from "node:crypto";
+import { Router as Router7 } from "express";
+import crypto10 from "node:crypto";
 import express from "express";
 
 // src/lib/subscriptions.ts
@@ -5806,7 +6131,7 @@ function sanitizeAdminAdjustment(action, durationDays) {
 // server/routes/payments.ts
 var OFFICIAL_PAYTM_QR_SQUARE_URL = "/assets/payments/paytm_qr_square.jpg";
 var OFFICIAL_PAYTM_QR_URL = "/assets/payments/paytm_qr_full.jpg";
-var paymentsRouter = Router6();
+var paymentsRouter = Router7();
 function getSubscriptionPlans() {
   const rows = db.prepare("SELECT * FROM subscription_plans ORDER BY sort_order ASC").all();
   return rows.map((p) => ({
@@ -5886,7 +6211,7 @@ function activateVerifiedSubscriptionForUser(userId, planId, orderId, paymentId,
          verified_at = ?
      WHERE order_id = ?`
   ).run(paymentId, paymentId, reviewerId || null, now, ownerNote || null, now, orderId);
-  const subId = `sub_${crypto9.randomUUID()}`;
+  const subId = `sub_${crypto10.randomUUID()}`;
   db.prepare(
     `INSERT INTO user_subscriptions (
        id, user_id, plan_id, plan_name, price_inr, duration_days, status,
@@ -6061,8 +6386,8 @@ paymentsRouter.post("/manual-submit", requireAuth, (req, res) => {
     return;
   }
   const now = Date.now();
-  const txnId = `txn_${crypto9.randomUUID()}`;
-  const orderId = `PAYTM_${now}_${crypto9.randomBytes(3).toString("hex").toUpperCase()}`;
+  const txnId = `txn_${crypto10.randomUUID()}`;
+  const orderId = `PAYTM_${now}_${crypto10.randomBytes(3).toString("hex").toUpperCase()}`;
   const amountPaise = Math.max(100, Math.round(plan.price_inr * 100));
   db.prepare(
     `INSERT INTO transactions (
@@ -6169,7 +6494,7 @@ paymentsRouter.post("/create-order", requireAuth, async (req, res) => {
          amount_paise, currency, status, gateway, payment_method, created_at
        ) VALUES (?, ?, ?, 'premium_subscription', ?, ?, ?, 'INR', 'pending', 'razorpay', 'razorpay_upi', ?)`
     ).run(
-      `txn_${crypto9.randomUUID()}`,
+      `txn_${crypto10.randomUUID()}`,
       user.id,
       orderData.id,
       resolvedPlanId,
@@ -6218,10 +6543,10 @@ paymentsRouter.post("/verify", requireAuth, async (req, res) => {
     res.status(409).json({ error: "This payment reference has already been verified and applied." });
     return;
   }
-  const expectedSig = crypto9.createHmac("sha256", keySecret).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest("hex");
+  const expectedSig = crypto10.createHmac("sha256", keySecret).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest("hex");
   const sigBuf = Buffer.from(razorpay_signature, "utf8");
   const expBuf = Buffer.from(expectedSig, "utf8");
-  if (sigBuf.length !== expBuf.length || !crypto9.timingSafeEqual(sigBuf, expBuf)) {
+  if (sigBuf.length !== expBuf.length || !crypto10.timingSafeEqual(sigBuf, expBuf)) {
     db.prepare("UPDATE transactions SET status = 'failed' WHERE order_id = ?").run(razorpay_order_id);
     recordSecurityEvent(req.user.id, "payment_signature_failed", req.ip, `Bad signature for ${razorpay_order_id}`);
     res.status(400).json({ error: "Payment signature verification failed. Premium remains locked." });
@@ -6278,10 +6603,10 @@ var razorpayWebhookHandler = [
       res.status(400).json({ error: "Invalid webhook payload or signature header." });
       return;
     }
-    const expected = crypto9.createHmac("sha256", webhookSecret).update(req.body).digest("hex");
+    const expected = crypto10.createHmac("sha256", webhookSecret).update(req.body).digest("hex");
     const a = Buffer.from(signature, "utf8");
     const b = Buffer.from(expected, "utf8");
-    if (a.length !== b.length || !crypto9.timingSafeEqual(a, b)) {
+    if (a.length !== b.length || !crypto10.timingSafeEqual(a, b)) {
       res.status(401).json({ error: "Invalid webhook signature." });
       return;
     }
@@ -6329,8 +6654,8 @@ paymentsRouter.get("/history", requireAuth, (req, res) => {
 // server/routes/owner.ts
 import fs6 from "node:fs";
 import path7 from "node:path";
-import { Router as Router7 } from "express";
-import crypto10 from "node:crypto";
+import { Router as Router8 } from "express";
+import crypto11 from "node:crypto";
 
 // src/lib/standalone.ts
 var APK_WEBVIEW_ORIGINS = /* @__PURE__ */ new Set([
@@ -6484,12 +6809,12 @@ function normalizeApkDownloadUrl(rawUrl) {
 }
 
 // server/routes/owner.ts
-var ownerRouter = Router7();
+var ownerRouter = Router8();
 ownerRouter.use(requireOwner);
 function logAdminAction(adminId, action, targetType, targetId, details) {
   db.prepare(
     "INSERT INTO admin_logs (id, admin_id, action, target_type, target_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).run(`adm_${crypto10.randomUUID()}`, adminId, action, targetType, targetId, details, Date.now());
+  ).run(`adm_${crypto11.randomUUID()}`, adminId, action, targetType, targetId, details, Date.now());
 }
 ownerRouter.get("/overview", (_req, res) => {
   syncExpiredSubscriptions();
@@ -6651,7 +6976,7 @@ ownerRouter.post("/subscriptions/manage", (req, res) => {
          started_at, expires_at, renewed_count, order_id, payment_id, cancel_reason, created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 'admin_adjustment', ?, ?, ?)`
     ).run(
-      `sub_adm_${crypto10.randomUUID()}`,
+      `sub_adm_${crypto11.randomUUID()}`,
       userId,
       selectedPlanId,
       planRow?.name || selectedPlanId,
@@ -7001,7 +7326,7 @@ ownerRouter.post("/email-settings/test", async (req, res) => {
     res.status(400).json({ error: "Enter a valid email address to send a test OTP." });
     return;
   }
-  const testCode = String(crypto10.randomInt(1e5, 1e6));
+  const testCode = String(crypto11.randomInt(1e5, 1e6));
   try {
     await sendRealEmailOtp(target, testCode, "test");
     logAdminAction(req.user.id, "test_email_otp", "email_settings", "default", `Sent test OTP email to ${target}`);
@@ -7176,7 +7501,7 @@ ownerRouter.post("/communities", (req, res) => {
     res.status(400).json({ error: "Community name and category are required." });
     return;
   }
-  const id = `comm_${crypto10.randomUUID()}`;
+  const id = `comm_${crypto11.randomUUID()}`;
   db.prepare(
     "INSERT INTO communities (id, name, category, description, member_count, accent, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)"
   ).run(id, name.trim(), category.trim(), (description || "").trim(), accent || "#7C3AED", Date.now());
@@ -7189,7 +7514,7 @@ ownerRouter.post("/premium-items", (req, res) => {
     res.status(400).json({ error: "Category and item name are required." });
     return;
   }
-  const id = `prem_${crypto10.randomUUID()}`;
+  const id = `prem_${crypto11.randomUUID()}`;
   db.prepare(
     "INSERT INTO premium_items (id, category, name, description, price_inr, preview_token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
   ).run(id, category.trim(), name.trim(), (description || "").trim(), Number(priceInr || 19), "custom", Date.now());
@@ -7302,8 +7627,8 @@ ownerRouter.put("/server-config", (req, res) => {
 });
 
 // server/routes/groups.ts
-import { Router as Router8 } from "express";
-import crypto11 from "node:crypto";
+import { Router as Router9 } from "express";
+import crypto12 from "node:crypto";
 
 // src/lib/groupThemes.ts
 var GROUP_THEMES = [
@@ -7348,7 +7673,7 @@ function canEditGroupSettings(memberRole) {
 }
 
 // server/routes/groups.ts
-var groupsRouter = Router8();
+var groupsRouter = Router9();
 function isUserCurrentlyPremium2(user) {
   if (!user) return false;
   if (user.role === "owner") return true;
@@ -7415,7 +7740,7 @@ groupsRouter.post("/", requireAuth, (req, res) => {
     res.status(403).json({ error: "This Group Theme requires VIBE TRIBE Premium Membership." });
     return;
   }
-  const id = `grp_${crypto11.randomUUID()}`;
+  const id = `grp_${crypto12.randomUUID()}`;
   const now = Date.now();
   db.prepare(
     `INSERT INTO groups (id, name, description, theme_id, bg_color, emoji, announcement, created_by, created_at, updated_at)
@@ -7687,7 +8012,7 @@ groupsRouter.post("/:groupId/messages", requireAuth, (req, res) => {
       resolvedReplySender = target.display_name;
     }
   }
-  const id = `gmsg_${crypto11.randomUUID()}`;
+  const id = `gmsg_${crypto12.randomUUID()}`;
   const now = Date.now();
   db.prepare(
     `INSERT INTO group_messages (
@@ -7802,6 +8127,25 @@ async function startServer() {
   const port = Number(process.env.PORT || 3e3);
   const distDir = path8.resolve(process.cwd(), "dist");
   const isProd = process.env.NODE_ENV === "production" && fs7.existsSync(distDir);
+  let serverBuildInfo = {
+    buildId: isProd ? `vt-boot-${Date.now()}` : "dev",
+    builtAt: Date.now()
+  };
+  if (isProd) {
+    try {
+      const manifestPath = path8.join(distDir, "app-version.json");
+      if (fs7.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs7.readFileSync(manifestPath, "utf8"));
+        if (parsed.buildId) {
+          serverBuildInfo = {
+            buildId: parsed.buildId,
+            builtAt: Number(parsed.builtAt || Date.now())
+          };
+        }
+      }
+    } catch {
+    }
+  }
   app.disable("x-powered-by");
   app.set("trust proxy", true);
   app.use((req, res, next) => {
@@ -7913,6 +8257,16 @@ async function startServer() {
   };
   app.get("/download-apk", handleApkDownload);
   app.get("/api/apk/download", handleApkDownload);
+  app.get("/api/app-version", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    res.json({
+      buildId: serverBuildInfo.buildId,
+      builtAt: serverBuildInfo.builtAt,
+      mode: isProd ? "production" : "development"
+    });
+  });
   app.get("/api/health", (_req, res) => {
     const cfg = getServerDeploymentConfig();
     const persistence = getPersistenceStatus();
@@ -7920,6 +8274,7 @@ async function startServer() {
       ok: true,
       service: "VIBE TRIBE",
       mode: isProd ? "production" : "development",
+      buildId: serverBuildInfo.buildId,
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
       apkDownloadReady: Boolean(cfg.apkDownloadUrl),
@@ -7939,6 +8294,7 @@ async function startServer() {
   app.use("/api/payments", paymentsRouter);
   app.use("/api/owner", ownerRouter);
   app.use("/api/groups", groupsRouter);
+  app.use("/api/push", pushRouter);
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found." });
   });
@@ -7964,13 +8320,20 @@ async function startServer() {
       express2.static(distDir, {
         maxAge: "1h",
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith("index.html") || filePath.endsWith("sw.js") || filePath.endsWith("manifest.webmanifest")) {
-            res.setHeader("Cache-Control", "no-cache");
+          if (filePath.endsWith("index.html") || filePath.endsWith("sw.js") || filePath.endsWith("sw-push.js") || filePath.endsWith("registerSW.js") || filePath.endsWith("manifest.webmanifest") || filePath.endsWith("app-version.json")) {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+            res.setHeader("Pragma", "no-cache");
+            res.setHeader("Expires", "0");
+          } else if (filePath.includes(`${path8.sep}assets${path8.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
           }
         }
       })
     );
     app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
       res.sendFile(path8.join(distDir, "index.html"));
     });
   }

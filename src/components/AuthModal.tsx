@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Shield,
   Mail,
   KeyRound,
   X,
@@ -15,7 +14,8 @@ import type { UserProfile } from '../types/vibe';
 
 interface AuthModalProps {
   open: boolean;
-  initialTab?: 'otp' | 'password' | 'owner';
+  initialTab?: 'otp' | 'password';
+  initialMode?: 'login' | 'register';
   onClose: () => void;
   onAuthenticated: (token: string, user: UserProfile) => void;
 }
@@ -31,8 +31,14 @@ const COUNTRY_CODES = [
   { code: '+81', label: 'Japan (+81)' },
 ];
 
-export function AuthModal({ open, initialTab = 'password', onClose, onAuthenticated }: AuthModalProps) {
-  const [tab, setTab] = useState<'otp' | 'password' | 'owner'>(initialTab);
+export function AuthModal({
+  open,
+  initialTab = 'password',
+  initialMode = 'register',
+  onClose,
+  onAuthenticated,
+}: AuthModalProps) {
+  const [tab, setTab] = useState<'otp' | 'password'>(initialTab);
   const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
   const [resendSandboxOnly, setResendSandboxOnly] = useState(false);
 
@@ -49,7 +55,7 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
   const [otpPurpose, setOtpPurpose] = useState<'login' | 'recovery'>('login');
 
   // Standalone VIBE TRIBE Account state
-  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('register');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>(initialMode);
   const [identifier, setIdentifier] = useState('');
   const [regUsername, setRegUsername] = useState('');
   const [regDisplayName, setRegDisplayName] = useState('');
@@ -73,25 +79,14 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [showForgotPassword, setShowForgotPassword] = useState(false);
 
-  // Owner login/claim state
-  const [ownerStatus, setOwnerStatus] = useState<{
-    configuredViaEnv: boolean;
-    claimed: boolean;
-    ownerEmail: string;
-  } | null>(null);
-  const [ownerPasscode, setOwnerPasscode] = useState('');
-  const [showOwnerPasscode, setShowOwnerPasscode] = useState(false);
-
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
-
-  useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
+    setAuthMode(initialMode);
     setError(null);
     setNotice(null);
     apiFetch<{ emailOtpConfigured: boolean; resendSandboxOnly?: boolean }>('/api/auth/providers')
@@ -103,10 +98,7 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
         setEmailOtpConfigured(false);
         setResendSandboxOnly(false);
       });
-    apiFetch<{ configuredViaEnv: boolean; claimed: boolean; ownerEmail: string }>('/api/auth/owner/status')
-      .then((d) => setOwnerStatus(d))
-      .catch(() => setOwnerStatus(null));
-  }, [open]);
+  }, [open, initialTab, initialMode]);
 
   useEffect(() => {
     if (resendTimer <= 0) return;
@@ -360,29 +352,15 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
           }),
         }
       );
+      setIdentifier(forgotEmail.trim());
+      setPassword('');
+      setForgotOtpSent(false);
+      setForgotOtp('');
+      setForgotNewPassword('');
       onAuthenticated(data.token, data.user);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reset password.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleOwnerAuth(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const endpoint = ownerStatus?.claimed ? '/api/auth/owner/login' : '/api/auth/owner/claim';
-      const data = await apiFetch<{ token: string; user: UserProfile }>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({ passcode: ownerPasscode }),
-      });
-      onAuthenticated(data.token, data.user);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Owner authentication failed.');
     } finally {
       setLoading(false);
     }
@@ -422,7 +400,7 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
         </div>
 
         {/* Method Tabs */}
-        <div className="grid grid-cols-3 gap-1 p-2 mx-6 mt-4 rounded-2xl bg-[#0D0A1B] border border-white/5">
+        <div className="grid grid-cols-2 gap-1 p-2 mx-6 mt-4 rounded-2xl bg-[#0D0A1B] border border-white/5">
           <button
             type="button"
             onClick={() => { setTab('password'); setError(null); setNotice(null); }}
@@ -446,18 +424,6 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
           >
             <Mail className="w-3.5 h-3.5" />
             Email OTP
-          </button>
-          <button
-            type="button"
-            onClick={() => { setTab('owner'); setError(null); setNotice(null); }}
-            className={`min-h-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-              tab === 'owner'
-                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Shield className="w-3.5 h-3.5" />
-            Owner
           </button>
         </div>
 
@@ -713,17 +679,17 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
 
                   <div>
                     <label htmlFor="forgot-new-pass" className="block text-xs text-slate-300 mb-1">
-                      New Strong Password
+                      New Password
                     </label>
                     <div className="relative">
                       <input
                         id="forgot-new-pass"
                         type={showForgotPassword ? 'text' : 'password'}
                         required
-                        minLength={8}
+                        minLength={6}
                         value={forgotNewPassword}
                         onChange={(e) => setForgotNewPassword(e.target.value)}
-                        placeholder="Min 8 chars, letters + numbers"
+                        placeholder="Minimum 6 characters"
                         className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
                       />
                       <button
@@ -1052,67 +1018,6 @@ export function AuthModal({ open, initialTab = 'password', onClose, onAuthentica
             </form>
           )}
 
-          {tab === 'owner' && (
-            <form onSubmit={handleOwnerAuth} className="space-y-4">
-              <div className="p-3.5 rounded-2xl bg-[#0D0A1B] border border-white/10 text-xs text-slate-300 leading-relaxed">
-                {ownerStatus && !ownerStatus.claimed ? (
-                  <>
-                    <strong className="text-white block mb-1">First-Run Owner Setup</strong>
-                    Set an Owner passcode (8+ characters) for{' '}
-                    <span className="text-violet-300">{ownerStatus.ownerEmail}</span> to claim the
-                    VIBE TRIBE Owner Admin Dashboard.
-                  </>
-                ) : (
-                  <>
-                    <strong className="text-white block mb-1">Authorized Owner Sign In</strong>
-                    Enter your Owner passcode for{' '}
-                    <span className="text-violet-300">
-                      {ownerStatus?.ownerEmail || 'gtsudip937@gmail.com'}
-                    </span>
-                    .
-                  </>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="owner-pass" className="block text-xs text-slate-300 mb-1">
-                  {ownerStatus && !ownerStatus.claimed ? 'Create Owner Passcode' : 'Owner Passcode'}
-                </label>
-                <div className="relative">
-                  <input
-                    id="owner-pass"
-                    type={showOwnerPasscode ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    value={ownerPasscode}
-                    onChange={(e) => setOwnerPasscode(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowOwnerPasscode((s) => !s)}
-                    aria-label={showOwnerPasscode ? 'Hide owner passcode' : 'Show owner passcode'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white"
-                  >
-                    {showOwnerPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white"
-              >
-                {loading
-                  ? 'Verifying...'
-                  : ownerStatus && !ownerStatus.claimed
-                    ? 'Claim Owner Access'
-                    : 'Unlock Owner Dashboard'}
-              </button>
-            </form>
-          )}
         </div>
       </div>
     </div>

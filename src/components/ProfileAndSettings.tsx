@@ -27,6 +27,7 @@ import {
   Heart,
   MessageCircle,
   Film,
+  RefreshCw,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, type TranslationKeys } from '../lib/i18n';
 import type { FeedPost, MediaAsset, StoryItem, UserProfile } from '../types/vibe';
@@ -63,6 +64,8 @@ interface ProfileAndSettingsProps {
   onOpenStory?: (storyId: string) => void;
   onOpenCreateStory?: (preselectedFiles?: File[]) => void;
   onOpenSupport?: () => void;
+  onOpenPromoVideo?: () => void;
+  onCheckForUpdates?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -98,6 +101,8 @@ export function ProfileAndSettings({
   onOpenStory,
   onOpenCreateStory,
   onOpenSupport,
+  onOpenPromoVideo,
+  onCheckForUpdates,
   onNotify,
 }: ProfileAndSettingsProps) {
   const [displayName, setDisplayName] = useState(currentUser?.displayName || '');
@@ -1495,6 +1500,16 @@ export function ProfileAndSettings({
               <Download className="w-3.5 h-3.5" />
               Copy APK Link
             </button>
+            {onOpenPromoVideo && (
+              <button
+                type="button"
+                onClick={onOpenPromoVideo}
+                className="min-h-[42px] px-3.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 border border-pink-400/35 text-xs font-semibold text-pink-200 flex items-center gap-1.5"
+              >
+                <Film className="w-3.5 h-3.5" />
+                Promo Video
+              </button>
+            )}
           </div>
         </div>
 
@@ -1505,10 +1520,22 @@ export function ProfileAndSettings({
               Install VIBE TRIBE Mobile App / APK Guide
             </h4>
             <p className="text-xs text-slate-400 mt-1">
-              Download the Android `.APK` directly or install full-screen right from Chrome / Safari.
+              Download the Android `.APK` directly or check for live app updates anytime without clearing cache.
             </p>
           </div>
-          <PWAInstallButton apkDownloadReady={apkDownloadReady} />
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onCheckForUpdates && (
+              <button
+                type="button"
+                onClick={onCheckForUpdates}
+                className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-violet-300" />
+                Check for Updates
+              </button>
+            )}
+            <PWAInstallButton apkDownloadReady={apkDownloadReady} />
+          </div>
         </div>
       </section>
 

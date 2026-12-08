@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer, { type Transporter } from 'nodemailer';
-import { db, getServerDeploymentConfig } from '../db.ts';
+import { db, getServerDeploymentConfig, triggerRemoteDbSync } from '../db.ts';
 import {
   checkRateLimit,
   createSession,
@@ -27,7 +27,7 @@ import {
   normalizeE164,
   normalizeEmail,
   isOtpExpired,
-  validatePasswordStrength,
+  validateResetPassword,
 } from '../../src/lib/security.ts';
 import {
   generateUsernameCandidates,
@@ -795,9 +795,15 @@ authRouter.post('/send-email-otp', async (req, res) => {
   }
 
   if (purpose === 'recovery') {
-    const existingAccount = db
-      .prepare('SELECT id FROM users WHERE lower(email) = ?')
+    const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || 'gtsudip937@gmail.com');
+    let existingAccount = db
+      .prepare('SELECT id FROM users WHERE lower(trim(email)) = ?')
       .get(cleanEmail) as { id: string } | undefined;
+    if (!existingAccount && ownerEmailNorm && cleanEmail === ownerEmailNorm) {
+      existingAccount = db
+        .prepare("SELECT id FROM users WHERE role = 'owner' LIMIT 1")
+        .get() as { id: string } | undefined;
+    }
     if (!existingAccount) {
       res.status(404).json({ error: 'No VIBE TRIBE account is linked to this Gmail address.' });
       return;
@@ -1086,7 +1092,7 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
     return;
   }
 
-  const strength = validatePasswordStrength(newPassword || '');
+  const strength = validateResetPassword(newPassword || '');
   if (!strength.valid) {
     res.status(400).json({ error: strength.reason });
     return;
@@ -1124,9 +1130,15 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
     return;
   }
 
-  const user = db
-    .prepare('SELECT * FROM users WHERE lower(email) = ?')
+  const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || 'gtsudip937@gmail.com');
+  let user = db
+    .prepare('SELECT * FROM users WHERE lower(trim(email)) = ?')
     .get(cleanEmail) as unknown as AuthUser | undefined;
+  if (!user && ownerEmailNorm && cleanEmail === ownerEmailNorm) {
+    user = db
+      .prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1")
+      .get() as unknown as AuthUser | undefined;
+  }
   if (!user) {
     res.status(404).json({ error: 'Account not found for this Gmail address.' });
     return;
@@ -1135,8 +1147,21 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
   db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
   const newHash = hashPassword(newPassword!);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
+  if (user.role === 'owner') {
+    db.prepare(
+      `INSERT INTO owner_credentials (id, email, password_hash, claimed_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, email = excluded.email`
+    ).run('owner_primary', user.email || cleanEmail, newHash, Date.now());
+  }
   // Revoke all old device sessions upon password reset
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Non-fatal
+  }
+  triggerRemoteDbSync(50);
 
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
@@ -1313,6 +1338,13 @@ authRouter.post('/register', (req, res) => {
     throw err;
   }
 
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Non-fatal
+  }
+  triggerRemoteDbSync(50);
+
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
@@ -1335,11 +1367,49 @@ authRouter.post('/login', (req, res) => {
     return;
   }
 
-  const row = db
-    .prepare('SELECT * FROM users WHERE lower(username) = ? OR lower(email) = ? OR phone_e164 = ?')
+  const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || 'gtsudip937@gmail.com');
+  let row = db
+    .prepare('SELECT * FROM users WHERE lower(username) = ? OR lower(trim(email)) = ? OR phone_e164 = ?')
     .get(cleanHandle, key, key) as (AuthUser & { password_hash: string | null }) | undefined;
 
-  if (!row || !row.password_hash || !verifyPassword(password, row.password_hash)) {
+  if (!row && ownerEmailNorm && key === ownerEmailNorm) {
+    row = db
+      .prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1")
+      .get() as (AuthUser & { password_hash: string | null }) | undefined;
+  }
+
+  if (!row) {
+    res.status(401).json({ error: 'Invalid credentials.' });
+    return;
+  }
+
+  let passwordMatched = Boolean(row.password_hash && verifyPassword(password, row.password_hash));
+
+  if (!passwordMatched && row.role === 'owner') {
+    const claimed = db.prepare('SELECT password_hash FROM owner_credentials LIMIT 1').get() as
+      | { password_hash: string }
+      | undefined;
+    if (claimed && verifyPassword(password, claimed.password_hash)) {
+      passwordMatched = true;
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(claimed.password_hash, row.id);
+    } else {
+      const envPass = process.env.OWNER_ADMIN_PASSCODE?.trim();
+      if (envPass) {
+        const a = Buffer.from(password);
+        const b = Buffer.from(envPass);
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+          passwordMatched = true;
+        }
+      } else if (!row.password_hash && !claimed) {
+        res.status(401).json({
+          error: 'Owner password is not set yet. Tap "Forgot password?" or sign in via Email OTP to set your password.',
+        });
+        return;
+      }
+    }
+  }
+
+  if (!passwordMatched) {
     res.status(401).json({ error: 'Invalid credentials.' });
     return;
   }
@@ -1487,15 +1557,15 @@ authRouter.post('/change-password', requireAuth, (req: AuthedRequest, res) => {
     currentPassword?: string;
     newPassword?: string;
   };
-  const check = validatePasswordStrength(newPassword || '');
+  const check = validateResetPassword(newPassword || '');
   if (!check.valid) {
     res.status(400).json({ error: check.reason });
     return;
   }
 
   const row = db
-    .prepare('SELECT password_hash FROM users WHERE id = ?')
-    .get(req.user!.id) as { password_hash: string | null } | undefined;
+    .prepare('SELECT password_hash, role, email FROM users WHERE id = ?')
+    .get(req.user!.id) as { password_hash: string | null; role: string; email: string | null } | undefined;
 
   if (row?.password_hash) {
     if (!currentPassword || !verifyPassword(currentPassword, row.password_hash)) {
@@ -1504,7 +1574,22 @@ authRouter.post('/change-password', requireAuth, (req: AuthedRequest, res) => {
     }
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword!), req.user!.id);
+  const newHash = hashPassword(newPassword!);
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, req.user!.id);
+  if (row?.role === 'owner') {
+    db.prepare(
+      `INSERT INTO owner_credentials (id, email, password_hash, claimed_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash`
+    ).run('owner_primary', row.email || process.env.OWNER_EMAIL || 'gtsudip937@gmail.com', newHash, Date.now());
+  }
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Non-fatal
+  }
+  triggerRemoteDbSync(50);
+
   const currentToken = extractBearerToken(req);
   revokeOtherSessions(req.user!.id, currentToken);
   recordSecurityEvent(req.user!.id, 'password_updated', req.ip, 'Account password updated and other sessions cleared');

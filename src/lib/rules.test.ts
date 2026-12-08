@@ -19,7 +19,13 @@ import {
   filterNotificationsByCategory,
   formatNotificationActorHandle,
   isNotificationNavigable,
+  isSocialActivityNotification,
+  summarizeUnreadActivityCounts,
 } from './notifications';
+import {
+  buildCacheBustedReloadUrl,
+  shouldPromptAppUpdate,
+} from './appVersion';
 import type { AppNotification } from '../types/vibe';
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
@@ -59,6 +65,7 @@ import {
   normalizeEmail,
   maskPhoneNumber,
   validatePasswordStrength,
+  validateResetPassword,
   sanitizeUtrReference,
   isValidUpiId,
   isOtpExpired,
@@ -226,6 +233,10 @@ test('security helpers enforce email, phone, password strength, UTR, UPI, OTP ti
   assert.equal(validatePasswordStrength('short1').valid, false);
   assert.equal(validatePasswordStrength('onlyletters').valid, false);
   assert.equal(validatePasswordStrength('VibeTribe2026').valid, true);
+  assert.equal(validateResetPassword('12345').valid, false);
+  assert.equal(validateResetPassword('      ').valid, false);
+  assert.equal(validateResetPassword('123456').valid, true);
+  assert.equal(validateResetPassword('sudip99').valid, true);
 
   assert.equal(sanitizeUtrReference(' 432198765432 '), '432198765432');
   assert.equal(sanitizeUtrReference('123'), null);
@@ -772,3 +783,53 @@ test('APK distribution helpers normalize Google Drive/GitHub links, detect APK W
   assert.equal(shareWithApk.apkShareUrl, 'https://vibe-tribe-3or6.onrender.com/download-apk');
   assert.ok(shareWithApk.text.includes('/download-apk'));
 });
+
+test('live OTA update helpers compare build IDs, respect dismiss state, and bust cache without losing path', () => {
+  assert.equal(
+    shouldPromptAppUpdate({ clientBuildId: 'vt-100', serverBuildId: 'vt-100' }),
+    false
+  );
+  assert.equal(
+    shouldPromptAppUpdate({ clientBuildId: 'dev', serverBuildId: 'vt-200' }),
+    false
+  );
+  assert.equal(
+    shouldPromptAppUpdate({ clientBuildId: 'vt-100', serverBuildId: 'vt-200' }),
+    true
+  );
+  assert.equal(
+    shouldPromptAppUpdate({ clientBuildId: 'vt-100', serverBuildId: 'vt-200', dismissedBuildId: 'vt-200' }),
+    false
+  );
+  assert.equal(
+    buildCacheBustedReloadUrl('https://vibe-tribe-3or6.onrender.com/?tab=home', 'vt-200'),
+    'https://vibe-tribe-3or6.onrender.com/?tab=home&v=vt-200'
+  );
+});
+
+test('social activity summary separates follows/likes/comments from chat messages cleanly', () => {
+  const sample: Array<Pick<AppNotification, 'type' | 'isRead'>> = [
+    { type: 'follow', isRead: false },
+    { type: 'follow', isRead: false },
+    { type: 'follow', isRead: true },
+    { type: 'like', isRead: false },
+    { type: 'story_reaction', isRead: false },
+    { type: 'comment', isRead: false },
+    { type: 'message', isRead: false },
+    { type: 'call', isRead: false },
+  ];
+
+  assert.equal(isSocialActivityNotification({ type: 'follow' }), true);
+  assert.equal(isSocialActivityNotification({ type: 'like' }), true);
+  assert.equal(isSocialActivityNotification({ type: 'comment' }), true);
+  assert.equal(isSocialActivityNotification({ type: 'message' }), false);
+  assert.equal(isSocialActivityNotification({ type: 'call' }), false);
+
+  assert.deepEqual(summarizeUnreadActivityCounts(sample), {
+    follows: 2,
+    likes: 2,
+    comments: 1,
+    total: 5,
+  });
+});
+

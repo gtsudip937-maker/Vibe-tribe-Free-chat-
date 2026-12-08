@@ -919,20 +919,29 @@ socialRouter.get('/profile-visitors', requireAuth, (req: AuthedRequest, res) => 
 });
 
 socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
-  const targetId = String(req.params.id);
-  syncExpiredSubscriptions(targetId);
+  const targetParam = String(req.params.id || '').trim();
+  const cleanHandle = targetParam.replace(/^@+/, '').toLowerCase();
   const viewerId = req.user?.id ?? null;
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as AuthUser | undefined;
+
+  let target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetParam) as AuthUser | undefined;
+  if (!target && cleanHandle) {
+    target = db
+      .prepare('SELECT * FROM users WHERE lower(username) = ?')
+      .get(cleanHandle) as AuthUser | undefined;
+  }
   if (!target) {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
 
-  const blocked = viewerId ? isBlockedBetween(viewerId, target.id) : false;
-  const isFriend = viewerId ? areFriends(viewerId, target.id) : false;
+  syncExpiredSubscriptions(target.id);
+  const refreshedTarget = (db.prepare('SELECT * FROM users WHERE id = ?').get(target.id) as AuthUser | undefined) || target;
+
+  const blocked = viewerId ? isBlockedBetween(viewerId, refreshedTarget.id) : false;
+  const isFriend = viewerId ? areFriends(viewerId, refreshedTarget.id) : false;
   const allowed = canViewUserProfile(
     viewerId,
-    { id: target.id, profilePrivacy: target.profile_privacy, status: target.status },
+    { id: refreshedTarget.id, profilePrivacy: refreshedTarget.profile_privacy, status: refreshedTarget.status },
     isFriend,
     blocked,
     req.user?.role === 'owner'
@@ -943,31 +952,178 @@ socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  if (viewerId && viewerId !== target.id && !blocked) {
+  if (viewerId && viewerId !== refreshedTarget.id && !blocked) {
     const now = Date.now();
     const recentVisit = db
       .prepare(
         'SELECT id, visited_at FROM profile_visits WHERE profile_user_id = ? AND visitor_user_id = ? ORDER BY visited_at DESC LIMIT 1'
       )
-      .get(target.id, viewerId) as { id: string; visited_at: number } | undefined;
+      .get(refreshedTarget.id, viewerId) as { id: string; visited_at: number } | undefined;
 
     if (recentVisit && now - recentVisit.visited_at < 30 * 60 * 1000) {
       db.prepare('UPDATE profile_visits SET visited_at = ? WHERE id = ?').run(now, recentVisit.id);
     } else {
       db.prepare(
         'INSERT INTO profile_visits (id, profile_user_id, visitor_user_id, visited_at) VALUES (?, ?, ?, ?)'
-      ).run(`pv_${crypto.randomUUID()}`, target.id, viewerId, now);
+      ).run(`pv_${crypto.randomUUID()}`, refreshedTarget.id, viewerId, now);
     }
   }
 
-  const userPosts = db
-    .prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC LIMIT 24')
-    .all(target.id);
+  let isFollowing = false;
+  let friendStatus: 'none' | 'sent' | 'received' | 'friends' = 'none';
+  if (viewerId && viewerId !== refreshedTarget.id) {
+    isFollowing = Boolean(
+      db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(viewerId, refreshedTarget.id)
+    );
+    const fr = db
+      .prepare(
+        'SELECT requester_id, addressee_id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?) LIMIT 1'
+      )
+      .get(viewerId, refreshedTarget.id, refreshedTarget.id, viewerId) as
+      | { requester_id: string; addressee_id: string; status: string }
+      | undefined;
+    if (fr) {
+      if (fr.status === 'accepted') friendStatus = 'friends';
+      else if (fr.requester_id === viewerId) friendStatus = 'sent';
+      else friendStatus = 'received';
+    }
+  }
+
+  const rawPosts = db
+    .prepare(
+      `SELECT p.*, u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.name_font, u.is_premium, u.premium_expires_at
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.user_id = ? AND u.status = 'active'
+       ORDER BY p.created_at DESC
+       LIMIT 36`
+    )
+    .all(refreshedTarget.id) as Array<{
+      id: string;
+      user_id: string;
+      caption: string;
+      media_url: string;
+      media_type: string;
+      filter_name: string;
+      likes_count: number;
+      comments_count: number;
+      shares_count: number;
+      is_reel: number;
+      is_trending: number;
+      song_title?: string;
+      song_artist?: string;
+      song_url?: string;
+      tagged_users_json?: string;
+      created_at: number;
+      username: string;
+      display_name: string;
+      custom_nickname?: string;
+      avatar_url: string;
+      vip_badge: string;
+      profile_frame: string;
+      name_font: string;
+      is_premium: number;
+      premium_expires_at: number | null;
+    }>;
+
+  const likedSet = new Set<string>();
+  if (viewerId) {
+    const likes = db
+      .prepare('SELECT post_id FROM post_likes WHERE user_id = ?')
+      .all(viewerId) as Array<{ post_id: string }>;
+    for (const l of likes) likedSet.add(l.post_id);
+  }
+
+  const userPosts = rawPosts.map((p) => {
+    const commentRows = db
+      .prepare(
+        `SELECT c.id, c.post_id, c.user_id, c.text, c.is_pinned, c.created_at,
+                u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.is_premium, u.premium_expires_at
+         FROM post_comments c
+         JOIN users u ON u.id = c.user_id
+         WHERE c.post_id = ? AND u.status = 'active'
+         ORDER BY c.is_pinned DESC, c.created_at DESC
+         LIMIT 3`
+      )
+      .all(p.id) as Array<{
+      id: string;
+      post_id: string;
+      user_id: string;
+      text: string;
+      is_pinned: number;
+      created_at: number;
+      username: string;
+      display_name: string;
+      custom_nickname?: string;
+      avatar_url: string;
+      vip_badge: string;
+      profile_frame: string;
+      is_premium: number;
+      premium_expires_at: number | null;
+    }>;
+
+    const recentComments = commentRows
+      .filter((r) => !(viewerId && isBlockedBetween(viewerId, r.user_id)))
+      .map((r) => ({
+        id: r.id,
+        postId: r.post_id,
+        userId: r.user_id,
+        text: r.text,
+        isPinned: Boolean(r.is_pinned),
+        createdAt: r.created_at,
+        author: {
+          id: r.user_id,
+          username: r.username,
+          displayName: r.display_name,
+          customNickname: r.custom_nickname || '',
+          avatarUrl: r.avatar_url,
+          vipBadge: r.vip_badge,
+          profileFrame: r.profile_frame,
+          isPremium: isUserCurrentlyPremium(r.is_premium, r.premium_expires_at),
+        },
+      }));
+
+    return {
+      id: p.id,
+      userId: p.user_id,
+      caption: p.caption,
+      mediaUrl: p.media_url,
+      mediaType: p.media_type,
+      filterName: p.filter_name,
+      likesCount: p.likes_count,
+      commentsCount: p.comments_count,
+      sharesCount: p.shares_count || 0,
+      isReel: Boolean(p.is_reel || p.media_type === 'video'),
+      isTrending: Boolean(p.is_trending),
+      songTitle: p.song_title || '',
+      songArtist: p.song_artist || '',
+      songUrl: p.song_url || '',
+      taggedUsers: parseStoredUserTags(p.tagged_users_json),
+      likedByMe: likedSet.has(p.id),
+      createdAt: p.created_at,
+      pinnedComment: recentComments.find((c) => c.isPinned) || null,
+      recentComments,
+      author: {
+        id: p.user_id,
+        username: p.username,
+        displayName: p.display_name,
+        customNickname: p.custom_nickname || '',
+        avatarUrl: p.avatar_url,
+        vipBadge: p.vip_badge,
+        profileFrame: p.profile_frame,
+        nameFont: p.name_font,
+        isPremium: isUserCurrentlyPremium(p.is_premium, p.premium_expires_at),
+        isFollowing,
+      },
+    };
+  });
 
   res.json({
     user: {
-      ...sanitizeUserPublic(target, viewerId === target.id),
-      online: isUserOnline(target.id),
+      ...sanitizeUserPublic(refreshedTarget, viewerId === refreshedTarget.id),
+      online: isUserOnline(refreshedTarget.id),
+      isFollowing,
+      friendStatus,
     },
     posts: userPosts,
   });

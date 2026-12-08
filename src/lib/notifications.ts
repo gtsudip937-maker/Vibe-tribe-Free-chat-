@@ -96,3 +96,43 @@ export function isNotificationNavigable(n: Pick<AppNotification, 'type' | 'meta'
       n.type === 'group'
   );
 }
+
+export function isSocialActivityNotification(n: Pick<AppNotification, 'type'>): boolean {
+  const kind = getNotificationVisualKind(n.type);
+  return kind !== 'message' && kind !== 'call';
+}
+
+export interface UnreadActivitySummary {
+  follows: number;
+  likes: number;
+  comments: number;
+  total: number;
+}
+
+export function summarizeUnreadActivityCounts(
+  notifications: Array<Pick<AppNotification, 'type' | 'isRead'>>
+): UnreadActivitySummary {
+  let follows = 0;
+  let likes = 0;
+  let comments = 0;
+
+  for (const n of notifications) {
+    if (n.isRead) continue;
+    const kind = getNotificationVisualKind(n.type);
+    if (kind === 'follow') {
+      follows += 1;
+    } else if (kind === 'like' || kind === 'story') {
+      likes += 1;
+    } else if (kind === 'comment') {
+      comments += 1;
+    }
+  }
+
+  return {
+    follows,
+    likes,
+    comments,
+    total: follows + likes + comments,
+  };
+}
+

@@ -32,6 +32,16 @@ export function validatePasswordStrength(password: string): { valid: boolean; re
   return { valid: true };
 }
 
+export function validateResetPassword(password: string): { valid: boolean; reason?: string } {
+  if (typeof password !== 'string' || password.length < 6) {
+    return { valid: false, reason: 'New password must be at least 6 characters long.' };
+  }
+  if (password.trim().length === 0) {
+    return { valid: false, reason: 'Password cannot be only spaces.' };
+  }
+  return { valid: true };
+}
+
 export function sanitizeUtrReference(raw: string): string | null {
   const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   if (cleaned.length < 6 || cleaned.length > 36) return null;

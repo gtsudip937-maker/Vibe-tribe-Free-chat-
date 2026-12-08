@@ -14,6 +14,7 @@ import { chatRouter } from './server/routes/chat.ts';
 import { paymentsRouter, razorpayWebhookHandler } from './server/routes/payments.ts';
 import { ownerRouter } from './server/routes/owner.ts';
 import { groupsRouter } from './server/routes/groups.ts';
+import { pushRouter } from './server/routes/push.ts';
 import { checkRateLimit } from './server/authUtils.ts';
 import {
   buildAllowedOriginsSet,
@@ -27,6 +28,29 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+  let serverBuildInfo: { buildId: string; builtAt: number } = {
+    buildId: isProd ? `vt-boot-${Date.now()}` : 'dev',
+    builtAt: Date.now(),
+  };
+  if (isProd) {
+    try {
+      const manifestPath = path.join(distDir, 'app-version.json');
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+          buildId?: string;
+          builtAt?: number;
+        };
+        if (parsed.buildId) {
+          serverBuildInfo = {
+            buildId: parsed.buildId,
+            builtAt: Number(parsed.builtAt || Date.now()),
+          };
+        }
+      }
+    } catch {
+      // Fallback to boot timestamp buildId
+    }
+  }
 
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -166,6 +190,17 @@ async function startServer() {
   app.get('/download-apk', handleApkDownload);
   app.get('/api/apk/download', handleApkDownload);
 
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({
+      buildId: serverBuildInfo.buildId,
+      builtAt: serverBuildInfo.builtAt,
+      mode: isProd ? 'production' : 'development',
+    });
+  });
+
   app.get('/api/health', (_req, res) => {
     const cfg = getServerDeploymentConfig();
     const persistence = getPersistenceStatus();
@@ -173,6 +208,7 @@ async function startServer() {
       ok: true,
       service: 'VIBE TRIBE',
       mode: isProd ? 'production' : 'development',
+      buildId: serverBuildInfo.buildId,
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
       apkDownloadReady: Boolean(cfg.apkDownloadUrl),
@@ -193,6 +229,7 @@ async function startServer() {
   app.use('/api/payments', paymentsRouter);
   app.use('/api/owner', ownerRouter);
   app.use('/api/groups', groupsRouter);
+  app.use('/api/push', pushRouter);
 
   // Unknown API route 404 (never fall through to HTML)
   app.use('/api', (_req, res) => {
@@ -224,13 +261,27 @@ async function startServer() {
       express.static(distDir, {
         maxAge: '1h',
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
-            res.setHeader('Cache-Control', 'no-cache');
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('sw-push.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('app-version.json')
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

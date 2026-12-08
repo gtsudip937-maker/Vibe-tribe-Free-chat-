@@ -9,12 +9,19 @@ import {
   X,
   ShieldCheck,
   ExternalLink,
+  Heart,
+  Film,
+  Image as ImageIcon,
+  Send,
+  Pin,
+  Trash2,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime } from '../utils/api';
-import type { UserProfile } from '../types/vibe';
+import type { FeedPost, PostComment, UserProfile } from '../types/vibe';
 import type { TranslationKeys } from '../lib/i18n';
 import { Avatar } from './Avatar';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
+import { RichMediaTextRenderer } from './MediaLibraryPicker';
 
 interface ExploreDirectoryProps {
   t: TranslationKeys;
@@ -22,6 +29,8 @@ interface ExploreDirectoryProps {
   initialUserId?: string | null;
   onClearInitialUser?: () => void;
   onStartChat: (userId: string) => void;
+  onOpenUserProfile?: (userId: string) => void;
+  onRefreshFeed?: () => void;
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
 }
@@ -32,6 +41,7 @@ export function ExploreDirectory({
   initialUserId,
   onClearInitialUser,
   onStartChat,
+  onRefreshFeed,
   onNotify,
   onRequireAuth,
 }: ExploreDirectoryProps) {
@@ -40,6 +50,15 @@ export function ExploreDirectory({
   const [filter, setFilter] = useState<'all' | 'online' | 'recent'>('all');
   const [loading, setLoading] = useState(true);
   const [selectedProfile, setSelectedProfile] = useState<UserProfile | null>(null);
+  const [profilePosts, setProfilePosts] = useState<FeedPost[]>([]);
+  const [profilePostsLoading, setProfilePostsLoading] = useState(false);
+  const [profileMediaTab, setProfileMediaTab] = useState<'all' | 'posts' | 'reels'>('all');
+  const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
+  const [commentsByPost, setCommentsByPost] = useState<Record<string, PostComment[]>>({});
+  const [loadingCommentsPost, setLoadingCommentsPost] = useState<string | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [postingCommentId, setPostingCommentId] = useState<string | null>(null);
+
   const [reportTarget, setReportTarget] = useState<UserProfile | null>(null);
   const [reportReason, setReportReason] = useState('Harassment or spam');
   const [reportDetails, setReportDetails] = useState('');
@@ -59,18 +78,36 @@ export function ExploreDirectory({
     }
   }
 
+  async function openFullProfile(userIdOrSeed: string | UserProfile) {
+    const targetId = typeof userIdOrSeed === 'string' ? userIdOrSeed : userIdOrSeed.id;
+    if (typeof userIdOrSeed !== 'string') {
+      setSelectedProfile(userIdOrSeed);
+    }
+    setProfileMediaTab('all');
+    setExpandedComments({});
+    setCommentDrafts({});
+    setProfilePosts([]);
+    setProfilePostsLoading(true);
+    try {
+      const res = await apiFetch<{ user: UserProfile; posts: FeedPost[] }>(
+        `/api/social/users/${encodeURIComponent(targetId)}`
+      );
+      if (res.user) setSelectedProfile(res.user);
+      setProfilePosts(res.posts || []);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to open user profile');
+    } finally {
+      setProfilePostsLoading(false);
+    }
+  }
+
   useEffect(() => {
     loadDirectory();
   }, [filter]);
 
   useEffect(() => {
     if (!initialUserId) return;
-    apiFetch<{ user: UserProfile }>(`/api/social/users/${initialUserId}`)
-      .then((res) => {
-        if (res.user) setSelectedProfile(res.user);
-      })
-      .catch((err) => onNotify(err instanceof Error ? err.message : 'Unable to open user profile'))
-      .finally(() => onClearInitialUser?.());
+    void openFullProfile(initialUserId).finally(() => onClearInitialUser?.());
   }, [initialUserId]);
 
   async function handleFriendRequest(userId: string) {
@@ -113,7 +150,17 @@ export function ExploreDirectory({
         method: 'POST',
       });
       onNotify(res.following ? 'Following user' : 'Unfollowed user');
+      setSelectedProfile((prev) =>
+        prev && prev.id === userId
+          ? {
+              ...prev,
+              isFollowing: res.following,
+              followersCount: Math.max(0, prev.followersCount + (res.following ? 1 : -1)),
+            }
+          : prev
+      );
       loadDirectory();
+      onRefreshFeed?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Follow action failed');
     }
@@ -129,8 +176,107 @@ export function ExploreDirectory({
       onNotify('User blocked and removed from your feed.');
       setSelectedProfile(null);
       loadDirectory();
+      onRefreshFeed?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Block failed');
+    }
+  }
+
+  async function handleLikeProfilePost(postId: string) {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    try {
+      const res = await apiFetch<{ liked: boolean }>(`/api/social/posts/${postId}/like`, {
+        method: 'POST',
+      });
+      setProfilePosts((prev) =>
+        prev.map((p) =>
+          p.id === postId
+            ? {
+                ...p,
+                likedByMe: res.liked,
+                likesCount: Math.max(0, p.likesCount + (res.liked ? 1 : -1)),
+              }
+            : p
+        )
+      );
+      onRefreshFeed?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to like');
+    }
+  }
+
+  async function loadCommentsForProfilePost(postId: string) {
+    setLoadingCommentsPost(postId);
+    try {
+      const data = await apiFetch<{ comments: PostComment[] }>(`/api/social/posts/${postId}/comments`);
+      setCommentsByPost((prev) => ({ ...prev, [postId]: data.comments }));
+    } catch {
+      // Ignore
+    } finally {
+      setLoadingCommentsPost((curr) => (curr === postId ? null : curr));
+    }
+  }
+
+  function handleToggleComments(postId: string) {
+    const nextOpen = !expandedComments[postId];
+    setExpandedComments((prev) => ({ ...prev, [postId]: nextOpen }));
+    if (nextOpen && !commentsByPost[postId]) {
+      void loadCommentsForProfilePost(postId);
+    }
+  }
+
+  async function handleAddComment(e: React.FormEvent, postId: string) {
+    e.preventDefault();
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const text = (commentDrafts[postId] || '').trim();
+    if (!text) return;
+    setPostingCommentId(postId);
+    try {
+      const res = await apiFetch<{ comment: PostComment; commentsCount: number }>(
+        `/api/social/posts/${postId}/comments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ text }),
+        }
+      );
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [postId]: [...(prev[postId] || []), res.comment],
+      }));
+      setProfilePosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, commentsCount: res.commentsCount } : p))
+      );
+      setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
+      onRefreshFeed?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to post comment');
+    } finally {
+      setPostingCommentId(null);
+    }
+  }
+
+  async function handleDeleteComment(postId: string, commentId: string) {
+    try {
+      const res = await apiFetch<{ commentsCount: number }>(
+        `/api/social/posts/${postId}/comments/${commentId}`,
+        { method: 'DELETE' }
+      );
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [postId]: (prev[postId] || []).filter((c) => c.id !== commentId),
+      }));
+      setProfilePosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, commentsCount: res.commentsCount } : p))
+      );
+      onRefreshFeed?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to delete comment');
     }
   }
 
@@ -150,6 +296,14 @@ export function ExploreDirectory({
     }
   }
 
+  const visibleProfilePosts = profilePosts.filter((p) => {
+    if (profileMediaTab === 'reels') return Boolean(p.isReel || p.mediaType === 'video');
+    if (profileMediaTab === 'posts') return !p.isReel && p.mediaType !== 'video';
+    return true;
+  });
+  const totalPostsCount = profilePosts.filter((p) => !p.isReel && p.mediaType !== 'video').length;
+  const totalReelsCount = profilePosts.filter((p) => Boolean(p.isReel || p.mediaType === 'video')).length;
+
   return (
     <div className="space-y-6">
       {/* Header + Search + Filters */}
@@ -158,7 +312,7 @@ export function ExploreDirectory({
           <div>
             <h2 className="font-display text-2xl font-bold text-white">Discover People</h2>
             <p className="text-xs text-slate-400">
-              Browse registered VIBE TRIBE members · Privacy settings respected
+              Browse registered VIBE TRIBE members · Tap any user to view their profile, posts &amp; reels
             </p>
           </div>
           <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-[#0B0918] border border-white/10">
@@ -223,14 +377,18 @@ export function ExploreDirectory({
               key={person.id}
               className="rounded-3xl bg-[#131026] border border-white/10 overflow-hidden flex flex-col justify-between"
             >
-              {/* Visual Cover + Avatar */}
-              <div className="relative h-44 bg-gradient-to-br from-[#2E1065] via-[#1E1B4B] to-[#0F172A] overflow-hidden">
+              {/* Clickable Cover + Avatar */}
+              <button
+                type="button"
+                onClick={() => void openFullProfile(person)}
+                className="relative h-44 w-full text-left bg-gradient-to-br from-[#2E1065] via-[#1E1B4B] to-[#0F172A] overflow-hidden group"
+              >
                 {(person.coverUrl || person.avatarUrl) && (
                   <img
                     src={person.coverUrl || person.avatarUrl}
                     alt={`${person.displayName} cover`}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-[#131026] via-black/30 to-transparent" />
@@ -265,7 +423,7 @@ export function ExploreDirectory({
                     </p>
                   </div>
                 </div>
-              </div>
+              </button>
 
               <div className="p-4 flex-1 flex flex-col justify-between space-y-4">
                 <div className="space-y-2">
@@ -292,7 +450,7 @@ export function ExploreDirectory({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSelectedProfile(person)}
+                      onClick={() => void openFullProfile(person)}
                       className="flex-1 min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white"
                     >
                       Profile
@@ -341,16 +499,17 @@ export function ExploreDirectory({
         </div>
       )}
 
-      {/* Public Profile Modal */}
+      {/* Full Public Profile Modal with Uploaded Posts & Reels + Interactive Likes & Comments */}
       {selectedProfile && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`${selectedProfile.displayName} profile`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          data-testid="user-profile-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
         >
-          <div className="w-full max-w-md rounded-3xl bg-[#141028] border border-white/10 overflow-hidden text-white">
-            <div className="h-32 bg-gradient-to-r from-[#2E1065] to-[#831843] relative">
+          <div className="w-full max-w-2xl max-h-[92dvh] rounded-3xl bg-[#141028] border border-white/10 overflow-y-auto text-white shadow-2xl">
+            <div className="h-32 sm:h-40 bg-gradient-to-r from-[#2E1065] to-[#831843] relative">
               {selectedProfile.coverUrl && (
                 <img
                   src={selectedProfile.coverUrl}
@@ -363,14 +522,14 @@ export function ExploreDirectory({
                 type="button"
                 onClick={() => setSelectedProfile(null)}
                 aria-label="Close profile dialog"
-                className="absolute top-3 right-3 min-h-[40px] min-w-[40px] rounded-xl bg-black/50 text-white flex items-center justify-center"
+                className="absolute top-3 right-3 min-h-[40px] min-w-[40px] rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="px-6 pb-6 -mt-10 relative space-y-4">
-              <div className="flex items-end justify-between">
+            <div className="px-5 sm:px-6 pb-6 -mt-10 relative space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
                 <Avatar
                   src={selectedProfile.avatarUrl}
                   name={selectedProfile.displayName}
@@ -378,30 +537,36 @@ export function ExploreDirectory({
                   frame={selectedProfile.profileFrame}
                   online={selectedProfile.online}
                 />
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleFollow(selectedProfile.id)}
-                    className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
-                  >
-                    {selectedProfile.isFollowing ? t.following : t.follow}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedProfile(null);
-                      if (currentUser) onStartChat(selectedProfile.id);
-                      else onRequireAuth();
-                    }}
-                    className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
-                  >
-                    Message
-                  </button>
-                </div>
+                {currentUser?.id !== selectedProfile.id && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleFollow(selectedProfile.id)}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        selectedProfile.isFollowing
+                          ? 'bg-white/15 hover:bg-white/20 text-white'
+                          : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                      }`}
+                    >
+                      {selectedProfile.isFollowing ? t.following : t.follow}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedProfile(null);
+                        if (currentUser) onStartChat(selectedProfile.id);
+                        else onRequireAuth();
+                      }}
+                      className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                    >
+                      Message
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
-                <h3 className="font-display text-xl font-bold flex items-center gap-2">
+                <h3 className="font-display text-xl font-bold flex items-center gap-2 flex-wrap">
                   <span>{selectedProfile.displayName}</span>
                   {selectedProfile.isPremium && <VerifiedBlueBadge size="md" />}
                   {selectedProfile.vipBadge && (
@@ -416,7 +581,9 @@ export function ExploreDirectory({
                 </p>
               </div>
 
-              <p className="text-sm text-slate-200 leading-relaxed">{selectedProfile.bio}</p>
+              {selectedProfile.bio && (
+                <p className="text-sm text-slate-200 leading-relaxed">{selectedProfile.bio}</p>
+              )}
 
               {selectedProfile.bioLinks && selectedProfile.bioLinks.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -435,34 +602,284 @@ export function ExploreDirectory({
                 </div>
               )}
 
-              <p className="text-xs text-slate-400 tabular-nums">
-                {selectedProfile.followersCount} followers · {selectedProfile.followingCount} following ·{' '}
-                {selectedProfile.interests.join(' · ')}
-              </p>
+              <div className="grid grid-cols-4 gap-2 py-2.5 px-3 rounded-2xl bg-[#0D0A1B] border border-white/10 text-center">
+                <div>
+                  <p className="text-sm font-bold text-white tabular-nums">{totalPostsCount}</p>
+                  <p className="text-[11px] text-slate-400">Posts</p>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-white tabular-nums">{totalReelsCount}</p>
+                  <p className="text-[11px] text-slate-400">Reels</p>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-white tabular-nums">{selectedProfile.followersCount}</p>
+                  <p className="text-[11px] text-slate-400">Followers</p>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-white tabular-nums">{selectedProfile.followingCount}</p>
+                  <p className="text-[11px] text-slate-400">Following</p>
+                </div>
+              </div>
 
-              <div className="flex items-center gap-3 pt-3 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={() => handleBlock(selectedProfile.id)}
-                  className="flex-1 min-h-[40px] rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5"
-                >
-                  <Ban className="w-3.5 h-3.5" />
-                  {t.block}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!currentUser) {
-                      onRequireAuth();
-                      return;
-                    }
-                    setReportTarget(selectedProfile);
-                  }}
-                  className="flex-1 min-h-[40px] rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-medium flex items-center justify-center gap-1.5"
-                >
-                  <Flag className="w-3.5 h-3.5" />
-                  {t.report}
-                </button>
+              {currentUser?.id !== selectedProfile.id && (
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleBlock(selectedProfile.id)}
+                    className="flex-1 min-h-[38px] rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {t.block}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setReportTarget(selectedProfile);
+                    }}
+                    className="flex-1 min-h-[38px] rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-medium flex items-center justify-center gap-1.5"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    {t.report}
+                  </button>
+                </div>
+              )}
+
+              {/* Posts & Reels Uploaded By This User */}
+              <div className="pt-3 border-t border-white/10 space-y-3" data-testid="user-profile-uploads">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-display text-sm font-bold text-white">
+                    Posts &amp; Reels by @{selectedProfile.username}
+                  </h4>
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0D0A1B] border border-white/10 text-[11px]">
+                    {(['all', 'posts', 'reels'] as const).map((tabKey) => (
+                      <button
+                        key={tabKey}
+                        type="button"
+                        onClick={() => setProfileMediaTab(tabKey)}
+                        className={`px-2.5 py-1 rounded-lg font-medium flex items-center gap-1 ${
+                          profileMediaTab === tabKey
+                            ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {tabKey === 'reels' && <Film className="w-3 h-3" />}
+                        {tabKey === 'posts' && <ImageIcon className="w-3 h-3" />}
+                        <span>{tabKey === 'all' ? 'All' : tabKey === 'posts' ? 'Posts' : 'Reels'}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {profilePostsLoading ? (
+                  <div className="space-y-3">
+                    {[1, 2].map((i) => (
+                      <div key={i} className="h-44 rounded-2xl bg-[#0D0A1B] animate-pulse border border-white/5" />
+                    ))}
+                  </div>
+                ) : visibleProfilePosts.length === 0 ? (
+                  <div className="rounded-2xl bg-[#0D0A1B] border border-white/5 py-8 text-center text-xs text-slate-400">
+                    {profileMediaTab === 'reels'
+                      ? `@${selectedProfile.username} hasn't uploaded any Reels yet.`
+                      : `@${selectedProfile.username} hasn't uploaded any Posts yet.`}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {visibleProfilePosts.map((post) => {
+                      const isReelItem = Boolean(post.isReel || post.mediaType === 'video');
+                      const commentsOpen = Boolean(expandedComments[post.id]);
+                      const commentsList = commentsByPost[post.id] || [];
+                      return (
+                        <article
+                          key={post.id}
+                          className="rounded-2xl bg-[#0D0A1B] border border-white/10 overflow-hidden"
+                        >
+                          <div className="px-3.5 py-2.5 flex items-center justify-between text-xs border-b border-white/5">
+                            <span className="font-semibold text-white flex items-center gap-1.5">
+                              {isReelItem ? (
+                                <Film className="w-3.5 h-3.5 text-pink-400" />
+                              ) : (
+                                <ImageIcon className="w-3.5 h-3.5 text-violet-400" />
+                              )}
+                              <span>{isReelItem ? 'Reel' : 'Post'}</span>
+                              <span className="text-slate-400 font-normal">
+                                · {formatRelativeTime(post.createdAt)}
+                              </span>
+                            </span>
+                            {post.filterName && (
+                              <span className="text-[10px] text-violet-300 bg-violet-500/10 px-2 py-0.5 rounded-md">
+                                {post.filterName}
+                              </span>
+                            )}
+                          </div>
+
+                          {post.mediaUrl && (
+                            <div className="bg-black max-h-80 flex items-center justify-center overflow-hidden">
+                              {post.mediaType === 'video' ? (
+                                <video
+                                  src={post.mediaUrl}
+                                  controls
+                                  playsInline
+                                  className="w-full max-h-80 object-contain"
+                                />
+                              ) : (
+                                <img
+                                  src={post.mediaUrl}
+                                  alt={post.caption || 'Uploaded post'}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full max-h-80 object-cover"
+                                />
+                              )}
+                            </div>
+                          )}
+
+                          <div className="p-3.5 space-y-2.5">
+                            {post.caption && (
+                              <div className="text-xs text-slate-100 leading-relaxed">
+                                <RichMediaTextRenderer text={post.caption} compact />
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleLikeProfilePost(post.id)}
+                                aria-label={`Like ${isReelItem ? 'reel' : 'post'} by @${selectedProfile.username}`}
+                                className={`min-h-[34px] px-3 rounded-xl flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+                                  post.likedByMe
+                                    ? 'bg-pink-500/20 text-pink-300'
+                                    : 'bg-white/5 text-slate-200 hover:text-white'
+                                }`}
+                              >
+                                <Heart className={`w-3.5 h-3.5 ${post.likedByMe ? 'fill-pink-400 text-pink-400' : ''}`} />
+                                <span className="tabular-nums">{post.likesCount}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleComments(post.id)}
+                                aria-label={`Comment on ${isReelItem ? 'reel' : 'post'} by @${selectedProfile.username}`}
+                                className={`min-h-[34px] px-3 rounded-xl flex items-center gap-1.5 text-xs font-medium transition-colors ${
+                                  commentsOpen
+                                    ? 'bg-violet-500/25 text-violet-200 border border-violet-400/30'
+                                    : 'bg-white/5 text-slate-200 hover:text-white'
+                                }`}
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span className="tabular-nums">{post.commentsCount}</span>
+                              </button>
+                            </div>
+
+                            {!commentsOpen && post.recentComments && post.recentComments.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleComments(post.id)}
+                                className="w-full text-left p-2 rounded-xl bg-[#141028] border border-white/5 text-[11px] text-slate-300 hover:text-white"
+                              >
+                                <span className="font-semibold text-white mr-1">
+                                  @{post.recentComments[0].author.username}
+                                </span>
+                                {post.recentComments[0].text}
+                              </button>
+                            )}
+
+                            {commentsOpen && (
+                              <div className="pt-2 border-t border-white/10 space-y-2">
+                                {loadingCommentsPost === post.id && !commentsByPost[post.id] ? (
+                                  <p className="text-[11px] text-slate-400">Loading comments...</p>
+                                ) : commentsList.length === 0 ? (
+                                  <p className="text-[11px] text-slate-400">
+                                    No comments yet. Be the first to comment!
+                                  </p>
+                                ) : (
+                                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                                    {commentsList.map((cmt) => {
+                                      const canDelete = Boolean(
+                                        currentUser &&
+                                          (currentUser.id === cmt.userId ||
+                                            currentUser.id === post.userId ||
+                                            currentUser.role === 'owner')
+                                      );
+                                      return (
+                                        <div
+                                          key={cmt.id}
+                                          className="p-2 rounded-xl bg-[#141028] border border-white/5 flex items-start justify-between gap-2 text-xs"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <button
+                                                type="button"
+                                                onClick={() => void openFullProfile(cmt.userId)}
+                                                className="font-semibold text-white hover:text-pink-300 inline-flex items-center gap-1"
+                                              >
+                                                @{cmt.author.username}
+                                                {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
+                                              </button>
+                                              {cmt.isPinned && (
+                                                <span className="inline-flex items-center gap-0.5 text-[10px] text-pink-300">
+                                                  <Pin className="w-2.5 h-2.5" /> Pinned
+                                                </span>
+                                              )}
+                                              <span className="text-[10px] text-slate-400">
+                                                · {formatRelativeTime(cmt.createdAt)}
+                                              </span>
+                                            </div>
+                                            <div className="text-slate-200 mt-0.5 break-words">
+                                              <RichMediaTextRenderer text={cmt.text} compact />
+                                            </div>
+                                          </div>
+                                          {canDelete && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleDeleteComment(post.id, cmt.id)}
+                                              aria-label="Delete comment"
+                                              className="p-1 text-slate-400 hover:text-rose-300 shrink-0"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                <form
+                                  onSubmit={(e) => void handleAddComment(e, post.id)}
+                                  className="flex items-center gap-2 pt-1"
+                                >
+                                  <input
+                                    type="text"
+                                    value={commentDrafts[post.id] || ''}
+                                    onChange={(e) =>
+                                      setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
+                                    }
+                                    placeholder={
+                                      currentUser
+                                        ? `Comment on @${selectedProfile.username}'s ${isReelItem ? 'reel' : 'post'}...`
+                                        : 'Sign in to comment...'
+                                    }
+                                    className="flex-1 h-9 px-3 rounded-xl bg-[#141028] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={postingCommentId === post.id}
+                                    aria-label="Post comment"
+                                    className="h-9 px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <Send className="w-3.5 h-3.5" />
+                                  </button>
+                                </form>
+                              </div>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </div>

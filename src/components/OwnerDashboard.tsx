@@ -23,6 +23,7 @@ import {
   Copy,
   Check,
   AlertTriangle,
+  Film,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
@@ -42,6 +43,7 @@ interface OwnerDashboardProps {
   onNotify: (msg: string) => void;
   onEmailConfigChange?: (configured: boolean) => void;
   onApkConfigChange?: (ready: boolean) => void;
+  onOpenPromoVideo?: () => void;
 }
 
 interface OwnerSubscriptionRow {
@@ -181,6 +183,7 @@ export function OwnerDashboard({
   onNotify,
   onEmailConfigChange,
   onApkConfigChange,
+  onOpenPromoVideo,
 }: OwnerDashboardProps) {
   const [data, setData] = useState<OwnerOverviewData | null>(null);
   const [section, setSection] = useState<'users' | 'premium' | 'reports' | 'payments' | 'email' | 'support' | 'deploy' | 'content' | 'logs'>('users');
@@ -2579,6 +2582,25 @@ export function OwnerDashboard({
                       Or push to GitHub and trigger the included <span className="font-mono text-slate-200">Build VIBE TRIBE APK</span> Action to download a compiled `.apk` directly without installing Android Studio locally.
                     </p>
                   </div>
+
+                  {onOpenPromoVideo && (
+                    <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-pink-400/25 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-pink-200">3. Official Promo Video Studio (Reels &amp; Status)</p>
+                        <p className="text-[11px] text-slate-400">
+                          Watch or download a 1080×1920 VIBE TRIBE trailer video with your `/download-apk` link baked in.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenPromoVideo}
+                        className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
+                      >
+                        <Film className="w-3.5 h-3.5" />
+                        Open Promo Video
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

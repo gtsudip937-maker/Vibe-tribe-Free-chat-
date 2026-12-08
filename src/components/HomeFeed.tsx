@@ -421,7 +421,12 @@ export function HomeFeed({
                 >
                   <div className="flex items-center justify-between px-4 sm:px-5 py-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="p-[2px] rounded-full bg-gradient-to-tr from-[#8B5CF6] to-[#EC4899]">
+                      <button
+                        type="button"
+                        onClick={() => onOpenUserProfile?.(post.userId)}
+                        aria-label={`View @${post.author.username} profile`}
+                        className="p-[2px] rounded-full bg-gradient-to-tr from-[#8B5CF6] to-[#EC4899] hover:scale-105 transition-transform shrink-0"
+                      >
                         <div className="rounded-full bg-[#131026] p-[1.5px]">
                           <Avatar
                             src={post.author.avatarUrl}
@@ -429,12 +434,16 @@ export function HomeFeed({
                             size="sm"
                           />
                         </div>
-                      </div>
+                      </button>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="text-sm font-semibold text-white truncate">
+                          <button
+                            type="button"
+                            onClick={() => onOpenUserProfile?.(post.userId)}
+                            className="text-sm font-semibold text-white hover:text-pink-200 transition-colors truncate text-left"
+                          >
                             {post.author.displayName}
-                          </p>
+                          </button>
                           {post.author.isPremium && <VerifiedBlueBadge size="xs" />}
                           {post.author.customNickname && (
                             <span className="text-[11px] font-medium text-violet-200 bg-violet-500/15 border border-violet-400/25 px-1.5 py-0.5 rounded-md truncate max-w-[140px]">
@@ -469,7 +478,14 @@ export function HomeFeed({
                           </button>
                         ) : (
                           <p className="text-[11px] text-slate-400">
-                            @{post.author.username} · {formatRelativeTime(post.createdAt)} ·{' '}
+                            <button
+                              type="button"
+                              onClick={() => onOpenUserProfile?.(post.userId)}
+                              className="hover:text-pink-200 font-medium transition-colors"
+                            >
+                              @{post.author.username}
+                            </button>{' '}
+                            · {formatRelativeTime(post.createdAt)} ·{' '}
                             {post.mediaType === 'video' ? 'Reel · ' : ''}
                             {post.filterName}
                           </p>
@@ -635,7 +651,13 @@ export function HomeFeed({
                     </div>
 
                     <div className="text-sm text-slate-100 leading-relaxed pt-0.5">
-                      <span className="font-semibold text-white mr-2">@{post.author.username}</span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenUserProfile?.(post.userId)}
+                        className="font-semibold text-white hover:text-pink-200 transition-colors mr-2"
+                      >
+                        @{post.author.username}
+                      </button>
                       <div className="mt-1">
                         <RichMediaTextRenderer text={post.caption} />
                       </div>
@@ -666,10 +688,8 @@ export function HomeFeed({
                             ? [post.pinnedComment]
                             : []
                         ).map((cmt) => (
-                          <button
+                          <div
                             key={cmt.id}
-                            type="button"
-                            onClick={() => handleToggleComments(post.id)}
                             className={`w-full text-left p-2.5 rounded-xl text-xs flex items-start gap-2 transition-colors ${
                               cmt.isPinned
                                 ? 'bg-violet-500/10 border border-violet-400/20 text-slate-200 hover:bg-violet-500/15'
@@ -677,19 +697,29 @@ export function HomeFeed({
                             }`}
                           >
                             {cmt.isPinned && <Pin className="w-3.5 h-3.5 text-pink-300 shrink-0 mt-0.5" />}
-                            <div className="min-w-0">
-                              {cmt.isPinned && (
-                                <span className="font-semibold text-pink-300 mr-1.5">Pinned</span>
-                              )}
-                              <span className="font-semibold text-white mr-1.5 inline-flex items-center gap-1">
-                                @{cmt.author.username}
-                                {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                              </span>
-                              <div className="text-slate-300 break-words mt-0.5">
-                                <RichMediaTextRenderer text={cmt.text} compact />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {cmt.isPinned && (
+                                  <span className="font-semibold text-pink-300">Pinned</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenUserProfile?.(cmt.userId)}
+                                  className="font-semibold text-white hover:text-pink-200 inline-flex items-center gap-1 transition-colors"
+                                >
+                                  @{cmt.author.username}
+                                  {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
+                                </button>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleComments(post.id)}
+                                className="w-full text-left text-slate-300 break-words mt-0.5"
+                              >
+                                <RichMediaTextRenderer text={cmt.text} compact />
+                              </button>
                             </div>
-                          </button>
+                          </div>
                         ))}
                         {post.commentsCount > 0 && (
                           <button
@@ -734,17 +764,28 @@ export function HomeFeed({
                                   }`}
                                 >
                                   <div className="flex items-start gap-2.5 min-w-0">
-                                    <Avatar
-                                      src={cmt.author.avatarUrl}
-                                      name={cmt.author.displayName}
-                                      size="xs"
-                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenUserProfile?.(cmt.userId)}
+                                      aria-label={`View @${cmt.author.username} profile`}
+                                      className="shrink-0 hover:scale-105 transition-transform"
+                                    >
+                                      <Avatar
+                                        src={cmt.author.avatarUrl}
+                                        name={cmt.author.displayName}
+                                        size="xs"
+                                      />
+                                    </button>
                                     <div className="min-w-0">
                                       <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="font-semibold text-white inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenUserProfile?.(cmt.userId)}
+                                          className="font-semibold text-white hover:text-pink-200 inline-flex items-center gap-1 transition-colors"
+                                        >
                                           @{cmt.author.username}
                                           {cmt.author.isPremium && <VerifiedBlueBadge size="xs" />}
-                                        </span>
+                                        </button>
                                         {cmt.isPinned && (
                                           <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-pink-300">
                                             <Pin className="w-3 h-3" /> Pinned
@@ -858,7 +899,11 @@ export function HomeFeed({
           <div className="space-y-3">
             {newFriends.map((person) => (
               <div key={person.id} className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenUserProfile?.(person.id)}
+                  className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 transition-opacity"
+                >
                   <Avatar
                     src={person.avatarUrl}
                     name={person.displayName}
@@ -873,7 +918,7 @@ export function HomeFeed({
                     </p>
                     <p className="text-xs text-slate-400 truncate">@{person.username}</p>
                   </div>
-                </div>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleAddFriend(person.id)}
