@@ -49,6 +49,7 @@ import {
   triggerDeviceDownload,
   uploadFilesToCloud,
 } from '../utils/api';
+import { registerChildBackHandler } from '../lib/backNavigation';
 
 interface ReelsFeedProps {
   t: TranslationKeys;
@@ -136,6 +137,28 @@ export function ReelsFeed({
   useEffect(() => {
     return vibeSongPlayer.subscribe(setPlayingKey);
   }, []);
+
+  useEffect(() => {
+    return registerChildBackHandler(() => {
+      if (mediaPickerReelId) {
+        setMediaPickerReelId(null);
+        return true;
+      }
+      if (openCommentsReelId) {
+        setOpenCommentsReelId(null);
+        return true;
+      }
+      if (confirmDeleteReelId) {
+        setConfirmDeleteReelId(null);
+        return true;
+      }
+      if (uploaderOpen) {
+        setUploaderOpen(false);
+        return true;
+      }
+      return false;
+    });
+  }, [mediaPickerReelId, openCommentsReelId, confirmDeleteReelId, uploaderOpen]);
 
   useEffect(() => {
     if (!uploaderOpen || !currentUser) return;

@@ -37,6 +37,7 @@ import { NotificationCategoryBadge } from './NotificationsPanel';
 import { formatNotificationActorHandle } from '../lib/notifications';
 import { vibeSongPlayer } from '../utils/audioPlayer';
 import { apiFetch, formatRelativeTime, triggerDeviceDownload } from '../utils/api';
+import { registerChildBackHandler } from '../lib/backNavigation';
 
 interface HomeFeedProps {
   t: TranslationKeys;
@@ -115,6 +116,16 @@ export function HomeFeed({
   useEffect(() => {
     return vibeSongPlayer.subscribe(setPlayingKey);
   }, []);
+
+  useEffect(() => {
+    return registerChildBackHandler(() => {
+      if (mediaPickerTarget) {
+        setMediaPickerTarget(null);
+        return true;
+      }
+      return false;
+    });
+  }, [mediaPickerTarget]);
 
   async function loadPostComments(postId: string) {
     setLoadingCommentsPost(postId);

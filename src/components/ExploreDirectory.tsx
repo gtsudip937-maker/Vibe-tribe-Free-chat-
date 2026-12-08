@@ -22,6 +22,7 @@ import type { TranslationKeys } from '../lib/i18n';
 import { Avatar } from './Avatar';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { RichMediaTextRenderer } from './MediaLibraryPicker';
+import { registerChildBackHandler } from '../lib/backNavigation';
 
 interface ExploreDirectoryProps {
   t: TranslationKeys;
@@ -109,6 +110,20 @@ export function ExploreDirectory({
     if (!initialUserId) return;
     void openFullProfile(initialUserId).finally(() => onClearInitialUser?.());
   }, [initialUserId]);
+
+  useEffect(() => {
+    return registerChildBackHandler(() => {
+      if (reportTarget) {
+        setReportTarget(null);
+        return true;
+      }
+      if (selectedProfile) {
+        setSelectedProfile(null);
+        return true;
+      }
+      return false;
+    });
+  }, [reportTarget, selectedProfile]);
 
   async function handleFriendRequest(userId: string) {
     if (!currentUser) {

@@ -29,6 +29,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -44,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlinePanel: LinearLayout
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var lastBackPressedMs = 0L
 
     companion object {
         private const val CHANNEL_CALLS = "vibetribe_calls"
@@ -438,16 +440,36 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
+                if (::webView.isInitialized && webView.visibility == View.VISIBLE) {
+                    webView.evaluateJavascript(
+                        "(function(){ try { return !!(window.__vibeTribeHandleBack && window.__vibeTribeHandleBack()); } catch(e){ return false; } })()"
+                    ) { rawResult ->
+                        if (rawResult == "true") {
+                            return@evaluateJavascript
+                        }
+                        if (webView.canGoBack()) {
+                            webView.goBack()
+                        } else {
+                            handleDoubleBackToExit()
+                        }
+                    }
                 } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                    handleDoubleBackToExit()
                 }
             }
         })
 
         webView.loadUrl(resolveLaunchUrl(intent))
+    }
+
+    private fun handleDoubleBackToExit() {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressedMs <= 2200L) {
+            finish()
+        } else {
+            lastBackPressedMs = now
+            Toast.makeText(this, "Press back again to exit VIBE TRIBE", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

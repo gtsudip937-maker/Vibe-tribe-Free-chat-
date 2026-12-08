@@ -43,6 +43,11 @@ import {
   summarizeUnreadActivityCounts,
 } from './lib/notifications';
 import {
+  resolveBackNavigationAction,
+  runRegisteredChildBackHandlers,
+  shouldAllowRootBackExit,
+} from './lib/backNavigation';
+import {
   playCallRingtoneBurst,
   playMessageAlertSound,
   requestBrowserNotificationPermission,
@@ -483,6 +488,144 @@ export default function App() {
     const id = window.setTimeout(() => setToast(null), 3500);
     return () => window.clearTimeout(id);
   }, [toast]);
+
+  const lastBackPressRef = useRef<number>(0);
+  const latestBackActionRef = useRef<() => boolean>(() => false);
+  latestBackActionRef.current = () => {
+    if (appLocked) return false;
+
+    const action = resolveBackNavigationAction({
+      activeView: activeViewRef.current,
+      hasPendingUpdate: Boolean(pendingUpdate),
+      hasPromoVideoOpen: promoVideoOpen,
+      hasSupportOpen: supportOpen,
+      hasShareSheet: Boolean(shareSheetPost),
+      hasCreateStory: createStoryOpen,
+      hasActiveStory: Boolean(activeStoryId),
+      hasAuthModal: authModalOpen,
+      hasNotifOpen: notifOpen,
+      hasUserSearch: userSearchOpen || mobileSearchOpen,
+      hasChildOverlayOpen: false,
+    });
+
+    switch (action) {
+      case 'close_update_modal':
+        if (pendingUpdate) setDismissedBuildId(pendingUpdate.buildId);
+        setPendingUpdate(null);
+        return true;
+      case 'close_promo_video':
+        setPromoVideoOpen(false);
+        return true;
+      case 'close_support':
+        setSupportOpen(false);
+        return true;
+      case 'close_share_sheet':
+        setShareSheetPost(null);
+        return true;
+      case 'close_create_story':
+        setCreateStoryOpen(false);
+        setStoryPreselectedFiles(undefined);
+        setStoryPreselectedReel(null);
+        return true;
+      case 'close_active_story':
+        setActiveStoryId(null);
+        return true;
+      case 'close_auth_modal':
+        setAuthModalOpen(false);
+        return true;
+      case 'close_notif_panel':
+        setNotifOpen(false);
+        return true;
+      case 'close_user_search':
+        setUserSearchOpen(false);
+        setMobileSearchOpen(false);
+        return true;
+      default:
+        break;
+    }
+
+    if (runRegisteredChildBackHandlers()) {
+      return true;
+    }
+
+    if (action === 'navigate_home') {
+      setCameraFullscreen(false);
+      setReelsFullscreen(false);
+      if (activeViewRef.current === 'explore') {
+        setExploreTargetUserId(null);
+      }
+      setActiveView('home');
+      return true;
+    }
+
+    return false;
+  };
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __vibeTribeHandleBack?: () => boolean;
+      VibeTribeAndroid?: unknown;
+    };
+    win.__vibeTribeHandleBack = () => latestBackActionRef.current();
+
+    const isNativeAndroidWebView =
+      /VibeTribeAPK/i.test(navigator.userAgent || '') ||
+      Boolean(win.VibeTribeAndroid);
+
+    if (isNativeAndroidWebView) {
+      return () => {
+        delete win.__vibeTribeHandleBack;
+      };
+    }
+
+    try {
+      const currentState = (window.history.state || {}) as Record<string, unknown>;
+      if (!currentState.vtGuard) {
+        if (!currentState.vtBase) {
+          window.history.replaceState({ ...currentState, vtBase: true }, '');
+        }
+        window.history.pushState({ vtGuard: true }, '');
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+
+    const handlePopState = () => {
+      if (latestBackActionRef.current()) {
+        lastBackPressRef.current = 0;
+        try {
+          window.history.pushState({ vtGuard: true }, '');
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      const exitDecision = shouldAllowRootBackExit(lastBackPressRef.current, Date.now());
+      lastBackPressRef.current = exitDecision.nextLastPressMs;
+      if (!exitDecision.allowExit) {
+        setToast('Press back again to exit VIBE TRIBE');
+        try {
+          window.history.pushState({ vtGuard: true }, '');
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      try {
+        window.history.back();
+      } catch {
+        // Ignore
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      delete win.__vibeTribeHandleBack;
+    };
+  }, []);
 
   useEffect(() => {
     if (!alertBanner) return;
@@ -1898,8 +2041,8 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          style={{ top: 'calc(1rem + var(--vt-safe-top))' }}
-          className="fixed left-1/2 -translate-x-1/2 z-50 max-w-sm px-4 py-2.5 rounded-2xl bg-[#1E163B]/95 backdrop-blur-md border border-violet-400/40 shadow-2xl text-xs font-medium text-white text-center"
+          style={{ top: 'calc(4.25rem + var(--vt-safe-top))' }}
+          className="fixed left-1/2 -translate-x-1/2 z-50 w-max max-w-[90vw] px-4 py-2.5 rounded-2xl bg-[#1E163B]/95 backdrop-blur-md border border-violet-400/40 shadow-2xl text-xs font-medium text-white text-center"
         >
           {toast}
         </div>

@@ -26,6 +26,10 @@ import {
   buildCacheBustedReloadUrl,
   shouldPromptAppUpdate,
 } from './appVersion';
+import {
+  resolveBackNavigationAction,
+  shouldAllowRootBackExit,
+} from './backNavigation';
 import type { AppNotification } from '../types/vibe';
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
@@ -832,4 +836,34 @@ test('social activity summary separates follows/likes/comments from chat message
     total: 5,
   });
 });
+
+test('back navigation closes top overlays, child sub-views, and returns to home before double-back exit', () => {
+  assert.equal(
+    resolveBackNavigationAction({ activeView: 'chats', hasAuthModal: true, hasChildOverlayOpen: true }),
+    'close_auth_modal'
+  );
+  assert.equal(
+    resolveBackNavigationAction({ activeView: 'chats', hasChildOverlayOpen: true }),
+    'run_child_back'
+  );
+  assert.equal(
+    resolveBackNavigationAction({ activeView: 'chats', hasChildOverlayOpen: false }),
+    'navigate_home'
+  );
+  assert.equal(
+    resolveBackNavigationAction({ activeView: 'home' }),
+    'confirm_exit'
+  );
+
+  const first = shouldAllowRootBackExit(0, 1000);
+  assert.equal(first.allowExit, false);
+  assert.equal(first.nextLastPressMs, 1000);
+
+  const secondFast = shouldAllowRootBackExit(first.nextLastPressMs, 2500);
+  assert.equal(secondFast.allowExit, true);
+
+  const secondSlow = shouldAllowRootBackExit(first.nextLastPressMs, 5000);
+  assert.equal(secondSlow.allowExit, false);
+});
+
 

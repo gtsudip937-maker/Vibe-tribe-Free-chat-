@@ -57,6 +57,7 @@ import {
   canUseGroupTheme,
 } from '../lib/groupThemes';
 import { QUICK_CHAT_REACTIONS, buildReplyPreview } from '../lib/chatHelpers';
+import { registerChildBackHandler } from '../lib/backNavigation';
 
 interface ChatAndCallsProps {
   t: TranslationKeys;
@@ -199,6 +200,48 @@ export function ChatAndCalls({
 
   const isUnlocked = Boolean(currentUser);
   const isPremium = Boolean(currentUser?.isPremium || currentUser?.role === 'owner');
+
+  useEffect(() => {
+    return registerChildBackHandler(() => {
+      if (actionMenuMsg) {
+        setActionMenuMsg(null);
+        return true;
+      }
+      if (locationTarget) {
+        setLocationTarget(null);
+        return true;
+      }
+      if (mediaPickerTarget) {
+        setMediaPickerTarget(null);
+        return true;
+      }
+      if (groupSettingsOpen) {
+        setGroupSettingsOpen(false);
+        return true;
+      }
+      if (createGroupOpen) {
+        setCreateGroupOpen(false);
+        return true;
+      }
+      if (showCallHistory) {
+        setShowCallHistory(false);
+        return true;
+      }
+      if (mobileThreadOpen) {
+        setMobileThreadOpen(false);
+        return true;
+      }
+      return false;
+    });
+  }, [
+    actionMenuMsg,
+    locationTarget,
+    mediaPickerTarget,
+    groupSettingsOpen,
+    createGroupOpen,
+    showCallHistory,
+    mobileThreadOpen,
+  ]);
 
   async function loadConversations() {
     if (!currentUser) return;
