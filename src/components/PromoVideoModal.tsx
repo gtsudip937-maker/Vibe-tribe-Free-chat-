@@ -10,6 +10,12 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import heroCommunityImg from '../assets/images/vibe_hero_community_1796239141284.jpg';
+import postStudioImg from '../assets/images/vibe_post_studio_1796239142815.jpg';
+import postSkylineImg from '../assets/images/vibe_post_skyline_1796239143206.jpg';
+import avatarAnanyaImg from '../assets/images/vibe_avatar_ananya_1796239142699.jpg';
+import avatarKabirImg from '../assets/images/vibe_avatar_kabir_1796239143498.jpg';
+import avatarAaravImg from '../assets/images/vibe_avatar_aarav_1796239142060.jpg';
 
 interface PromoVideoModalProps {
   open: boolean;
@@ -20,7 +26,19 @@ interface PromoVideoModalProps {
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
-const DURATION_MS = 15000;
+const SCENE_COUNT = 9;
+const SCENE_MS = 5000;
+const DURATION_MS = SCENE_COUNT * SCENE_MS; // 45 seconds
+
+interface LoadedPromoAssets {
+  logo: HTMLImageElement | null;
+  hero: HTMLImageElement | null;
+  studio: HTMLImageElement | null;
+  skyline: HTMLImageElement | null;
+  ananya: HTMLImageElement | null;
+  kabir: HTMLImageElement | null;
+  aarav: HTMLImageElement | null;
+}
 
 function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
@@ -44,6 +62,69 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | null,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+  zoom = 1
+) {
+  ctx.save();
+  drawRoundedRect(ctx, x, y, w, h, radius);
+  ctx.clip();
+  if (img && img.complete && img.naturalWidth > 0) {
+    const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight) * zoom;
+    const dw = img.naturalWidth * scale;
+    const dh = img.naturalHeight * scale;
+    ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  } else {
+    const g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, '#3B1D7A');
+    g.addColorStop(1, '#831843');
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, w, h);
+  }
+  ctx.restore();
+}
+
+function drawCircularAvatar(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | null,
+  cx: number,
+  cy: number,
+  radius: number,
+  ring = true
+) {
+  if (ring) {
+    const ringGrad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+    ringGrad.addColorStop(0, '#8B5CF6');
+    ringGrad.addColorStop(0.5, '#EC4899');
+    ringGrad.addColorStop(1, '#F59E0B');
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 8, 0, Math.PI * 2);
+    ctx.fillStyle = ringGrad;
+    ctx.fill();
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.clip();
+  if (img && img.complete && img.naturalWidth > 0) {
+    const scale = Math.max((radius * 2) / img.naturalWidth, (radius * 2) / img.naturalHeight);
+    const dw = img.naturalWidth * scale;
+    const dh = img.naturalHeight * scale;
+    ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+  } else {
+    ctx.fillStyle = '#312E81';
+    ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+  }
+  ctx.restore();
+}
+
 function pickSupportedVideoMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
@@ -62,54 +143,70 @@ function pickSupportedVideoMimeType(): string {
 function renderPromoFrame(
   ctx: CanvasRenderingContext2D,
   elapsedMs: number,
-  logoImg: HTMLImageElement | null,
+  assets: LoadedPromoAssets,
   downloadHost: string
 ) {
-  const t = (elapsedMs % DURATION_MS) / DURATION_MS;
-  const sceneIndex = Math.min(4, Math.floor((elapsedMs % DURATION_MS) / 3000));
-  const sceneLocal = ((elapsedMs % DURATION_MS) % 3000) / 3000;
-  const enter = easeOutCubic(Math.min(1, sceneLocal / 0.35));
+  const safeElapsed = Math.max(0, elapsedMs % DURATION_MS);
+  const t = safeElapsed / DURATION_MS;
+  const sceneIndex = Math.min(SCENE_COUNT - 1, Math.floor(safeElapsed / SCENE_MS));
+  const sceneLocal = (safeElapsed % SCENE_MS) / SCENE_MS;
+  const enter = easeOutCubic(Math.min(1, sceneLocal / 0.28));
+  const exitFade = sceneLocal > 0.88 ? Math.max(0, (1 - sceneLocal) / 0.12) : 1;
+  const alpha = sceneIndex === 0 && sceneLocal < 0.3 ? 1 : enter * exitFade;
 
-  // Rich Midnight Violet backdrop
+  // Dynamic deep midnight gradient per chapter
+  const palettes: Array<[string, string, string]> = [
+    ['#090717', '#1B0E3B', '#080614'],
+    ['#0A0819', '#251042', '#090715'],
+    ['#0C071A', '#2B0D36', '#090713'],
+    ['#080B1C', '#141B4B', '#070814'],
+    ['#0C0818', '#2C1143', '#070612'],
+    ['#070B19', '#16164A', '#060812'],
+    ['#0A071A', '#260E3C', '#070612'],
+    ['#080B1A', '#132248', '#060711'],
+    ['#0A0719', '#261047', '#080613'],
+  ];
+  const pal = palettes[sceneIndex] || palettes[0];
+
   const bg = ctx.createLinearGradient(0, 0, WIDTH, HEIGHT);
-  bg.addColorStop(0, '#090717');
-  bg.addColorStop(0.5, sceneIndex % 2 === 0 ? '#160E34' : '#1E0D2E');
-  bg.addColorStop(1, '#070612');
+  bg.addColorStop(0, pal[0]);
+  bg.addColorStop(0.5, pal[1]);
+  bg.addColorStop(1, pal[2]);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-  // Subtle ambient orbs
-  const orbX = WIDTH * (0.25 + 0.5 * Math.sin(t * Math.PI * 2));
-  const orbY = HEIGHT * (0.28 + 0.12 * Math.cos(t * Math.PI * 2));
-  const radial1 = ctx.createRadialGradient(orbX, orbY, 20, orbX, orbY, 520);
-  radial1.addColorStop(0, 'rgba(139, 92, 246, 0.32)');
+  // Ambient floating glows
+  const orbX = WIDTH * (0.25 + 0.5 * Math.sin(t * Math.PI * 4));
+  const orbY = HEIGHT * (0.28 + 0.14 * Math.cos(t * Math.PI * 3));
+  const radial1 = ctx.createRadialGradient(orbX, orbY, 20, orbX, orbY, 540);
+  radial1.addColorStop(0, 'rgba(139, 92, 246, 0.34)');
   radial1.addColorStop(1, 'rgba(139, 92, 246, 0)');
   ctx.fillStyle = radial1;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-  const orb2X = WIDTH * (0.75 - 0.45 * Math.sin(t * Math.PI * 2));
-  const orb2Y = HEIGHT * (0.72 + 0.1 * Math.cos(t * Math.PI * 2));
-  const radial2 = ctx.createRadialGradient(orb2X, orb2Y, 20, orb2X, orb2Y, 540);
+  const orb2X = WIDTH * (0.75 - 0.45 * Math.sin(t * Math.PI * 3));
+  const orb2Y = HEIGHT * (0.72 + 0.12 * Math.cos(t * Math.PI * 4));
+  const radial2 = ctx.createRadialGradient(orb2X, orb2Y, 20, orb2X, orb2Y, 560);
   radial2.addColorStop(0, 'rgba(236, 72, 153, 0.28)');
   radial2.addColorStop(1, 'rgba(236, 72, 153, 0)');
   ctx.fillStyle = radial2;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-  // Top Header Strip inside trailer
+  // Top Header + 9 Story Progress Segments (45s)
   ctx.save();
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = '600 32px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
+  ctx.font = '700 28px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('VIBE TRIBE · OFFICIAL PROMO', WIDTH / 2, 128);
+  const secNum = String(Math.floor(safeElapsed / 1000) + 1).padStart(2, '0');
+  ctx.fillText(`VIBE TRIBE · OFFICIAL REEL · 0:${secNum} / 0:45`, WIDTH / 2, 118);
 
-  // Scene Progress Segments (5 x 3s)
-  const barWidth = 160;
-  const barGap = 18;
-  const startX = (WIDTH - (barWidth * 5 + barGap * 4)) / 2;
-  for (let i = 0; i < 5; i++) {
+  const barWidth = 96;
+  const barGap = 12;
+  const startX = (WIDTH - (barWidth * SCENE_COUNT + barGap * (SCENE_COUNT - 1))) / 2;
+  for (let i = 0; i < SCENE_COUNT; i++) {
     const bx = startX + i * (barWidth + barGap);
-    ctx.fillStyle = 'rgba(255,255,255,0.2)';
-    drawRoundedRect(ctx, bx, 165, barWidth, 10, 5);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    drawRoundedRect(ctx, bx, 152, barWidth, 8, 4);
     ctx.fill();
     const fillRatio = i < sceneIndex ? 1 : i === sceneIndex ? sceneLocal : 0;
     if (fillRatio > 0) {
@@ -117,213 +214,366 @@ function renderPromoFrame(
       segGrad.addColorStop(0, '#8B5CF6');
       segGrad.addColorStop(1, '#EC4899');
       ctx.fillStyle = segGrad;
-      drawRoundedRect(ctx, bx, 165, barWidth * fillRatio, 10, 5);
+      drawRoundedRect(ctx, bx, 152, barWidth * fillRatio, 8, 4);
       ctx.fill();
     }
   }
   ctx.restore();
 
   ctx.save();
-  ctx.globalAlpha = enter;
-  const ySlide = (1 - enter) * 48;
+  ctx.globalAlpha = alpha;
+  const ySlide = (1 - enter) * 44;
 
   if (sceneIndex === 0) {
-    // Scene 1: Brand Reveal
+    // 0-5s: Brand Reveal with Logo + Pulse Rings
     const cx = WIDTH / 2;
-    const cy = 690 + ySlide;
+    const cy = 640 + ySlide;
 
     for (let r = 0; r < 3; r++) {
-      const pulse = ((sceneLocal * 1.4 + r * 0.33) % 1);
+      const pulse = (sceneLocal * 1.6 + r * 0.33) % 1;
       ctx.beginPath();
-      ctx.arc(cx, cy, 175 + pulse * 170, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(236, 72, 153, ${(1 - pulse) * 0.45})`;
+      ctx.arc(cx, cy, 185 + pulse * 185, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(236, 72, 153, ${(1 - pulse) * 0.5})`;
       ctx.lineWidth = 4;
       ctx.stroke();
     }
 
-    drawRoundedRect(ctx, cx - 150, cy - 150, 300, 300, 72);
-    ctx.save();
-    ctx.clip();
-    if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
-      ctx.drawImage(logoImg, cx - 150, cy - 150, 300, 300);
-    } else {
-      const iconGrad = ctx.createLinearGradient(cx - 150, cy - 150, cx + 150, cy + 150);
-      iconGrad.addColorStop(0, '#8B5CF6');
-      iconGrad.addColorStop(1, '#EC4899');
-      ctx.fillStyle = iconGrad;
-      ctx.fillRect(cx - 150, cy - 150, 300, 300);
-    }
-    ctx.restore();
+    drawCoverImage(ctx, assets.logo, cx - 165, cy - 165, 330, 330, 76, 1 + 0.04 * sceneLocal);
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 108px sans-serif';
-    ctx.fillText('VIBE TRIBE', WIDTH / 2, 1020 + ySlide);
+    ctx.font = '800 112px sans-serif';
+    ctx.fillText('VIBE TRIBE', WIDTH / 2, 1005 + ySlide);
 
     ctx.fillStyle = '#F9A8D4';
-    ctx.font = '600 46px sans-serif';
-    ctx.fillText('Your World, Your People.', WIDTH / 2, 1110 + ySlide);
+    ctx.font = '700 46px sans-serif';
+    ctx.fillText('Your World, Your People.', WIDTH / 2, 1095 + ySlide);
 
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.9)';
-    ctx.font = '500 36px sans-serif';
-    ctx.fillText('Connect · Create Reels · Chat Free', WIDTH / 2, 1210 + ySlide);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('Reels · Stories · Chat · HD Voice & Video Calls', WIDTH / 2, 1200 + ySlide);
+
+    // Creator badge strip
+    ctx.fillStyle = 'rgba(139, 92, 246, 0.25)';
+    drawRoundedRect(ctx, 250, 1290 + ySlide, WIDTH - 500, 76, 38);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#E9D5FF';
+    ctx.font = '600 30px sans-serif';
+    ctx.fillText('✨ Created by Sudip Dutta', WIDTH / 2, 1339 + ySlide);
   } else if (sceneIndex === 1) {
-    // Scene 2: Reels, Stories & Instagram-Style Activity Popups
+    // 5-10s: Real Creator Community & Moments Showcase
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 84px sans-serif';
-    ctx.fillText('Reels, Stories', WIDTH / 2, 420 + ySlide);
+    ctx.font = '800 80px sans-serif';
+    ctx.fillText('Share Every Moment', WIDTH / 2, 330 + ySlide);
     ctx.fillStyle = '#F472B6';
-    ctx.fillText('& 220+ Filters', WIDTH / 2, 520 + ySlide);
+    ctx.font = '700 56px sans-serif';
+    ctx.fillText('With Your Real Tribe', WIDTH / 2, 415 + ySlide);
 
-    // Mock Video Phone Card
-    const cardX = 210;
-    const cardY = 620 + ySlide;
-    const cardW = 660;
+    // Hero Community Photo Card with Ken Burns zoom
+    const cardX = 110;
+    const cardY = 490 + ySlide;
+    const cardW = WIDTH - 220;
     const cardH = 740;
-    const cardGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
-    cardGrad.addColorStop(0, '#3B1D7A');
-    cardGrad.addColorStop(1, '#831843');
-    ctx.fillStyle = cardGrad;
-    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 52);
+    drawCoverImage(ctx, assets.hero, cardX, cardY, cardW, cardH, 48, 1 + sceneLocal * 0.08);
+
+    // Overlay gradient bottom caption on photo
+    const capGrad = ctx.createLinearGradient(cardX, cardY + cardH - 220, cardX, cardY + cardH);
+    capGrad.addColorStop(0, 'rgba(9,7,23,0)');
+    capGrad.addColorStop(1, 'rgba(9,7,23,0.92)');
+    ctx.fillStyle = capGrad;
+    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 48);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-    ctx.lineWidth = 4;
+
+    // Overlapping creator avatars row
+    drawCircularAvatar(ctx, assets.ananya, 220, cardY + cardH - 95, 52);
+    drawCircularAvatar(ctx, assets.kabir, 305, cardY + cardH - 95, 52);
+    drawCircularAvatar(ctx, assets.aarav, 390, cardY + cardH - 95, 52);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 34px sans-serif';
+    ctx.fillText('Active Creators Online Now', 475, cardY + cardH - 102);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 28px sans-serif';
+    ctx.fillText('Tap any @username to view full profile', 475, cardY + cardH - 58);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '600 36px sans-serif';
+    ctx.fillText('Photos · Reels · Tags · @Mentions · Comments', WIDTH / 2, 1340 + ySlide);
+  } else if (sceneIndex === 2) {
+    // 10-15s: Instagram-Style Live Activity Notifications
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 80px sans-serif';
+    ctx.fillText('Instant Social Alerts', WIDTH / 2, 340 + ySlide);
+    ctx.fillStyle = '#FB7185';
+    ctx.font = '700 50px sans-serif';
+    ctx.fillText('Never Miss a Like, Follow or Comment', WIDTH / 2, 420 + ySlide);
+
+    // Skyline Photo Card behind popup
+    drawCoverImage(ctx, assets.skyline, 150, 520 + ySlide, WIDTH - 300, 620, 48, 1.02 + sceneLocal * 0.06);
+
+    // Animated Red Instagram Notification Bubble
+    const bounceY = 1080 + Math.sin(sceneLocal * Math.PI * 3) * 14 + ySlide;
+    ctx.fillStyle = '#FF143C';
+    drawRoundedRect(ctx, WIDTH / 2 - 280, bounceY, 560, 126, 54);
+    ctx.fill();
+    // Little pointer triangle above/below bubble
+    ctx.beginPath();
+    ctx.moveTo(WIDTH / 2 - 24, bounceY);
+    ctx.lineTo(WIDTH / 2 + 24, bounceY);
+    ctx.lineTo(WIDTH / 2, bounceY - 26);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 46px sans-serif';
+    ctx.fillText('👤 18    ♥ 540    💬 49', WIDTH / 2, bounceY + 78);
+
+    // Push banner pill below
+    ctx.fillStyle = '#181236';
+    drawRoundedRect(ctx, 130, 1280 + ySlide, WIDTH - 260, 156, 36);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(244, 114, 182, 0.45)';
+    ctx.lineWidth = 3;
     ctx.stroke();
 
-    // Instagram-style Red Live Notification Bubble
-    const bubbleY = cardY + 60 + Math.sin(sceneLocal * Math.PI * 2) * 10;
-    ctx.fillStyle = '#FF143C';
-    drawRoundedRect(ctx, WIDTH / 2 - 230, bubbleY, 460, 108, 44);
-    ctx.fill();
+    drawCircularAvatar(ctx, assets.ananya, 215, 1358 + ySlide, 46, true);
+    ctx.textAlign = 'left';
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 40px sans-serif';
-    ctx.fillText('👤 12   ♥ 540   💬 38', WIDTH / 2, bubbleY + 68);
-
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    ctx.font = '700 42px sans-serif';
-    ctx.fillText('24h Music Stories & Snap Studio', WIDTH / 2, cardY + 590);
-    ctx.fillStyle = '#E2E8F0';
-    ctx.font = '500 32px sans-serif';
-    ctx.fillText('Smart Color Grading · Instant Sharing', WIDTH / 2, cardY + 655);
-  } else if (sceneIndex === 2) {
-    // Scene 3: Encrypted Chat, Voice & Video Calls
+    ctx.font = '700 32px sans-serif';
+    ctx.fillText('@ananya.sen liked & commented on your Reel', 288, 1344 + ySlide);
+    ctx.fillStyle = '#F9A8D4';
+    ctx.font = '500 28px sans-serif';
+    ctx.fillText('Works inside & outside the app with push alerts!', 288, 1392 + ySlide);
+  } else if (sceneIndex === 3) {
+    // 15-20s: Snap Studio + 220+ Pro Camera Filters
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 84px sans-serif';
-    ctx.fillText('Private Chat &', WIDTH / 2, 420 + ySlide);
-    ctx.fillStyle = '#A78BFA';
-    ctx.fillText('HD Voice / Video Calls', WIDTH / 2, 520 + ySlide);
+    ctx.font = '800 82px sans-serif';
+    ctx.fillText('Pro Snap Studio', WIDTH / 2, 340 + ySlide);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = '700 52px sans-serif';
+    ctx.fillText('220+ Filters & AI Color Grading', WIDTH / 2, 420 + ySlide);
 
-    // Chat bubbles
+    drawCoverImage(ctx, assets.studio, 130, 500 + ySlide, WIDTH - 260, 720, 48, 1 + sceneLocal * 0.08);
+
+    const pills = ['Cinematic', 'Neon Seoul', 'Golden Hour', 'VHS Retro', 'HDR Pro'];
+    const pStartX = 110;
+    pills.forEach((label, idx) => {
+      const px = pStartX + idx * 176;
+      const py = 1280 + ySlide;
+      const active = Math.floor(sceneLocal * pills.length) === idx;
+      ctx.fillStyle = active ? '#EC4899' : '#1A143A';
+      drawRoundedRect(ctx, px, py, 164, 72, 36);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.font = '700 24px sans-serif';
+      ctx.fillText(label, px + 82, py + 45);
+    });
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('Record HD Reels · Add Trending Music · Go Viral', WIDTH / 2, 1445 + ySlide);
+  } else if (sceneIndex === 4) {
+    // 20-25s: 24h Music Stories & Trending Reels Feed
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 80px sans-serif';
+    ctx.fillText('24h Music Stories', WIDTH / 2, 340 + ySlide);
+    ctx.fillStyle = '#A78BFA';
+    ctx.font = '700 52px sans-serif';
+    ctx.fillText('& Vertical Fullscreen Reels', WIDTH / 2, 420 + ySlide);
+
+    const creators = [
+      { img: assets.ananya, name: '@ananya.sen', card: assets.studio, x: 110 },
+      { img: assets.kabir, name: '@kabir_frames', card: assets.skyline, x: 560 },
+    ];
+    creators.forEach((c, idx) => {
+      const cardY = 520 + (idx % 2 === 0 ? 0 : 40) + ySlide;
+      drawCoverImage(ctx, c.card, c.x, cardY, 410, 680, 42, 1.03 + sceneLocal * 0.05);
+      drawCircularAvatar(ctx, c.img, c.x + 76, cardY + 76, 42);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 28px sans-serif';
+      ctx.fillText(c.name, c.x + 136, cardY + 86);
+    });
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#F9A8D4';
+    ctx.font = '700 36px sans-serif';
+    ctx.fillText('♫ Now Playing: Midnight Vibe · Sync Lyrics & Tags', WIDTH / 2, 1345 + ySlide);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 32px sans-serif';
+    ctx.fillText('Like, Comment, Download & Repost Reels to Stories', WIDTH / 2, 1415 + ySlide);
+  } else if (sceneIndex === 5) {
+    // 25-30s: Private Chat, Groups & Rich Media
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 82px sans-serif';
+    ctx.fillText('Fast Free Chat', WIDTH / 2, 340 + ySlide);
+    ctx.fillStyle = '#34D399';
+    ctx.font = '700 50px sans-serif';
+    ctx.fillText('DMs · Group Rooms · GIFs · Voice Notes', WIDTH / 2, 420 + ySlide);
+
     const bubbles = [
-      { left: true, text: 'Hey! Tried VIBE TRIBE yet? 🔥', y: 690 },
-      { left: false, text: 'Yes! HD Reels + Video Calls rock 💜', y: 860 },
-      { left: true, text: 'No OTP hassles, pure speed!', y: 1030 },
+      { left: true, img: assets.aarav, text: 'Hey! Have you joined VIBE TRIBE? 🔥', y: 580 },
+      { left: false, img: assets.ananya, text: 'Yes! Loving the 220+ Reels filters 💜', y: 760 },
+      { left: true, img: assets.aarav, text: 'No OTP hassles, pure speed & zero lag!', y: 940 },
+      { left: false, img: assets.ananya, text: 'Let’s start a Group Video Call now! 🎥', y: 1120 },
     ];
     bubbles.forEach((b, idx) => {
-      const appear = easeOutCubic(Math.max(0, Math.min(1, (sceneLocal - idx * 0.16) / 0.28)));
+      const appear = easeOutCubic(Math.max(0, Math.min(1, (sceneLocal - idx * 0.14) / 0.25)));
       ctx.save();
-      ctx.globalAlpha = appear * enter;
-      const bw = 740;
-      const bh = 124;
-      const bx = b.left ? 120 : WIDTH - 120 - bw;
+      ctx.globalAlpha = appear * alpha;
+      const bw = 720;
+      const bh = 128;
+      const bx = b.left ? 185 : WIDTH - 185 - bw;
+      drawCircularAvatar(ctx, b.img, b.left ? 115 : WIDTH - 115, b.y + 64 + ySlide, 44, false);
       ctx.fillStyle = b.left ? '#1D1838' : '#7C3AED';
       drawRoundedRect(ctx, bx, b.y + ySlide, bw, bh, 36);
       ctx.fill();
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '600 34px sans-serif';
+      ctx.font = '600 32px sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillText(b.text, bx + 42, b.y + 74 + ySlide);
+      ctx.fillText(b.text, bx + 38, b.y + 76 + ySlide);
       ctx.restore();
     });
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#CBD5E1';
-    ctx.font = '500 36px sans-serif';
-    ctx.fillText('Groups · Stickers · Voice Notes · 22 Languages', WIDTH / 2, 1310 + ySlide);
-  } else if (sceneIndex === 3) {
-    // Scene 4: Creators, Blue Badge & Nicknames
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('Message Reactions · Replies · Live Location · 22 Languages', WIDTH / 2, 1380 + ySlide);
+  } else if (sceneIndex === 6) {
+    // 30-35s: HD Voice & Video Calls Showcase
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 82px sans-serif';
-    ctx.fillText('Stand Out With', WIDTH / 2, 430 + ySlide);
-    ctx.fillStyle = '#38BDF8';
-    ctx.fillText('Creator Blue Badge ✓', WIDTH / 2, 530 + ySlide);
+    ctx.font = '800 80px sans-serif';
+    ctx.fillText('HD Voice & Video Calls', WIDTH / 2, 340 + ySlide);
+    ctx.fillStyle = '#A78BFA';
+    ctx.font = '700 48px sans-serif';
+    ctx.fillText('Encrypted WebRTC · Ringtone Outside App', WIDTH / 2, 420 + ySlide);
 
-    const cardX = 140;
-    const cardY = 670 + ySlide;
-    const cardW = 800;
-    const cardH = 620;
+    // Dual video call split cards
+    drawCoverImage(ctx, assets.kabir, 120, 520 + ySlide, 405, 620, 44, 1.04);
+    drawCoverImage(ctx, assets.ananya, 555, 520 + ySlide, 405, 620, 44, 1.04);
+
+    // Call status pill
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+    drawRoundedRect(ctx, 290, 1200 + ySlide, WIDTH - 580, 74, 37);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#6EE7B7';
+    ctx.font = '700 32px monospace';
+    ctx.fillText('● HD CALL CONNECTED · 01:24', WIDTH / 2, 1248 + ySlide);
+
+    // Call Action Circle Icons
+    const buttons = [
+      { bg: '#272049', label: '🎙 Mute', x: 270 },
+      { bg: '#272049', label: '🔄 Flip', x: 450 },
+      { bg: '#272049', label: '🔊 Spk', x: 630 },
+      { bg: '#E11D48', label: '📵 End', x: 810 },
+    ];
+    buttons.forEach((btn) => {
+      ctx.fillStyle = btn.bg;
+      drawRoundedRect(ctx, btn.x - 70, 1320 + ySlide, 140, 88, 44);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 26px sans-serif';
+      ctx.fillText(btn.label, btn.x, 1373 + ySlide);
+    });
+  } else if (sceneIndex === 7) {
+    // 35-40s: Premium Creator Perks & Blue Verified Badge
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 80px sans-serif';
+    ctx.fillText('Stand Out Verified', WIDTH / 2, 340 + ySlide);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = '700 52px sans-serif';
+    ctx.fillText('Official Creator Blue Badge ✓', WIDTH / 2, 420 + ySlide);
+
+    const cardX = 120;
+    const cardY = 540 + ySlide;
+    const cardW = WIDTH - 240;
+    const cardH = 740;
     ctx.fillStyle = '#14102E';
     drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 48);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
     ctx.lineWidth = 4;
     ctx.stroke();
 
+    drawCircularAvatar(ctx, assets.kabir, WIDTH / 2, cardY + 135, 80, true);
     ctx.fillStyle = '#FBBF24';
-    ctx.font = '700 44px sans-serif';
-    ctx.fillText('★ VIBE TRIBE PREMIUM ★', WIDTH / 2, cardY + 120);
+    ctx.font = '800 42px sans-serif';
+    ctx.fillText('★ VIBE TRIBE PREMIUM ★', WIDTH / 2, cardY + 275);
 
     const perks = [
-      '✓ Official Verified Blue Tick',
-      '✓ 500+ Stylish Nickname Fonts',
-      '✓ 220+ Pro Camera Filters & Effects',
-      '✓ Cloud Media Library & Profile Insights',
+      '✓ Official Verified Blue Tick on Profile & Feed',
+      '✓ 500+ Stylish Nickname Fonts & Neon Frames',
+      '✓ All 220+ Pro Camera Filters & Effects',
+      '✓ Ad-Free Experience & Priority Support',
     ];
     ctx.textAlign = 'left';
     ctx.fillStyle = '#F8FAFC';
-    ctx.font = '600 36px sans-serif';
+    ctx.font = '600 33px sans-serif';
     perks.forEach((p, i) => {
-      ctx.fillText(p, cardX + 75, cardY + 235 + i * 92);
+      ctx.fillText(p, cardX + 64, cardY + 375 + i * 86);
     });
   } else {
-    // Scene 5: Download APK CTA
+    // 40-45s: Final CTA + Download Link + Founder Credit
     ctx.textAlign = 'center';
-    if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
-      drawRoundedRect(ctx, WIDTH / 2 - 110, 380 + ySlide, 220, 220, 52);
-      ctx.save();
-      ctx.clip();
-      ctx.drawImage(logoImg, WIDTH / 2 - 110, 380 + ySlide, 220, 220);
-      ctx.restore();
-    }
+    drawCoverImage(ctx, assets.logo, WIDTH / 2 - 130, 340 + ySlide, 260, 260, 62, 1 + 0.04 * sceneLocal);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 92px sans-serif';
-    ctx.fillText('JOIN VIBE TRIBE', WIDTH / 2, 740 + ySlide);
+    ctx.font = '800 96px sans-serif';
+    ctx.fillText('JOIN VIBE TRIBE', WIDTH / 2, 730 + ySlide);
 
     ctx.fillStyle = '#F472B6';
     ctx.font = '700 46px sans-serif';
-    ctx.fillText('Download Official Android App Now!', WIDTH / 2, 835 + ySlide);
+    ctx.fillText('100% Free Chat · Reels · Voice & Video Calls', WIDTH / 2, 815 + ySlide);
+
+    // Creator avatars strip
+    drawCircularAvatar(ctx, assets.ananya, WIDTH / 2 - 140, 955 + ySlide, 54);
+    drawCircularAvatar(ctx, assets.kabir, WIDTH / 2, 955 + ySlide, 54);
+    drawCircularAvatar(ctx, assets.aarav, WIDTH / 2 + 140, 955 + ySlide, 54);
 
     // CTA Button Graphic
-    const btnGrad = ctx.createLinearGradient(170, 960, WIDTH - 170, 1140);
+    const btnGrad = ctx.createLinearGradient(140, 1080, WIDTH - 140, 1250);
     btnGrad.addColorStop(0, '#8B5CF6');
     btnGrad.addColorStop(1, '#EC4899');
     ctx.fillStyle = btnGrad;
-    drawRoundedRect(ctx, 150, 960 + ySlide, WIDTH - 300, 168, 42);
+    drawRoundedRect(ctx, 140, 1080 + ySlide, WIDTH - 280, 164, 42);
     ctx.fill();
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 46px sans-serif';
-    ctx.fillText('⬇  GET FREE .APK & WEB APP', WIDTH / 2, 1062 + ySlide);
+    ctx.font = '800 44px sans-serif';
+    ctx.fillText('⬇  DOWNLOAD FREE ANDROID APK', WIDTH / 2, 1178 + ySlide);
 
     ctx.fillStyle = '#A5F3FC';
-    ctx.font = '600 34px monospace';
-    ctx.fillText(`${downloadHost}/download-apk`, WIDTH / 2, 1245 + ySlide);
+    ctx.font = '700 32px monospace';
+    ctx.fillText(`${downloadHost}/download-apk`, WIDTH / 2, 1345 + ySlide);
 
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '500 32px sans-serif';
-    ctx.fillText('Founded by Sudip Dutta · Instant Live Updates', WIDTH / 2, 1350 + ySlide);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '600 32px sans-serif';
+    ctx.fillText('Link in Bio · Follow @vibetribefoundation · By Sudip Dutta', WIDTH / 2, 1430 + ySlide);
   }
   ctx.restore();
 
   // Persistent Bottom Watermark Strip
-  ctx.fillStyle = 'rgba(255,255,255,0.68)';
+  ctx.fillStyle = 'rgba(255,255,255,0.72)';
   ctx.textAlign = 'center';
-  ctx.font = '600 30px sans-serif';
-  ctx.fillText(`${downloadHost} · Swipe Up & Join the Tribe`, WIDTH / 2, HEIGHT - 110);
+  ctx.font = '600 28px sans-serif';
+  ctx.fillText(`${downloadHost} · Your World, Your People`, WIDTH / 2, HEIGHT - 96);
 }
 
 export function PromoVideoModal({
@@ -333,7 +583,15 @@ export function PromoVideoModal({
   onNotify,
 }: PromoVideoModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const logoImgRef = useRef<HTMLImageElement | null>(null);
+  const assetsRef = useRef<LoadedPromoAssets>({
+    logo: null,
+    hero: null,
+    studio: null,
+    skyline: null,
+    ananya: null,
+    kabir: null,
+    aarav: null,
+  });
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
   const elapsedRef = useRef<number>(0);
@@ -347,24 +605,46 @@ export function PromoVideoModal({
 
   const cleanHost = (() => {
     try {
-      return new URL(shareUrl).host;
+      const host = new URL(shareUrl).host;
+      if (!host || host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
+        return 'vibe-tribe-3or6.onrender.com';
+      }
+      return host;
     } catch {
       return 'vibe-tribe-3or6.onrender.com';
     }
   })();
 
-  // Preload app icon
+  // Preload app logo & official showcase pics
   useEffect(() => {
     if (!open) return;
-    const img = new Image();
-    img.src = '/app-icon.png';
-    logoImgRef.current = img;
+    const loadImg = (src: string) => {
+      const img = new Image();
+      img.src = src;
+      return img;
+    };
+    assetsRef.current = {
+      logo: loadImg('/app-icon.png'),
+      hero: loadImg(heroCommunityImg),
+      studio: loadImg(postStudioImg),
+      skyline: loadImg(postSkylineImg),
+      ananya: loadImg(avatarAnanyaImg),
+      kabir: loadImg(avatarKabirImg),
+      aarav: loadImg(avatarAaravImg),
+    };
     return () => {
-      logoImgRef.current = null;
+      assetsRef.current = {
+        logo: null,
+        hero: null,
+        studio: null,
+        skyline: null,
+        ananya: null,
+        kabir: null,
+        aarav: null,
+      };
     };
   }, [open]);
 
-  // Cleanup generated blob URL
   useEffect(() => {
     return () => {
       if (exportedVideo?.url) {
@@ -376,7 +656,9 @@ export function PromoVideoModal({
   // Subtle synth chord loop while playing (if user has music enabled)
   useEffect(() => {
     if (!open || !playing || !musicEnabled || recording) return;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     let ctx: AudioContext | null = null;
@@ -386,7 +668,7 @@ export function PromoVideoModal({
       return;
     }
 
-    const notes = [261.63, 329.63, 392.0, 493.88, 392.0, 329.63];
+    const notes = [261.63, 329.63, 392.0, 493.88, 392.0, 329.63, 293.66, 349.23, 440.0, 523.25];
     let step = 0;
     const timer = window.setInterval(() => {
       if (!ctx || ctx.state === 'closed') return;
@@ -418,7 +700,7 @@ export function PromoVideoModal({
     };
   }, [open, playing, musicEnabled, recording]);
 
-  // Animation render loop (paused automatically while recording runs its exact frame loop)
+  // Animation render loop
   useEffect(() => {
     if (!open || recording) return;
     const canvas = canvasRef.current;
@@ -426,7 +708,7 @@ export function PromoVideoModal({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    renderPromoFrame(ctx, elapsedRef.current, logoImgRef.current, cleanHost);
+    renderPromoFrame(ctx, elapsedRef.current, assetsRef.current, cleanHost);
     if (!playing) return;
 
     lastFrameTimeRef.current = performance.now();
@@ -434,7 +716,7 @@ export function PromoVideoModal({
       const dt = Math.min(100, now - lastFrameTimeRef.current);
       lastFrameTimeRef.current = now;
       elapsedRef.current = (elapsedRef.current + dt) % DURATION_MS;
-      renderPromoFrame(ctx, elapsedRef.current, logoImgRef.current, cleanHost);
+      renderPromoFrame(ctx, elapsedRef.current, assetsRef.current, cleanHost);
       setProgressPct(Math.round((elapsedRef.current / DURATION_MS) * 100));
       rafRef.current = window.requestAnimationFrame(tick);
     };
@@ -478,8 +760,8 @@ export function PromoVideoModal({
       if (musicEnabled && window.AudioContext) {
         exportAudioCtx = new AudioContext();
         const dest = exportAudioCtx.createMediaStreamDestination();
-        const beatNotes = [261.63, 329.63, 392.0, 493.88, 392.0, 329.63];
-        for (let idx = 0; idx < 30; idx++) {
+        const beatNotes = [261.63, 329.63, 392.0, 493.88, 392.0, 329.63, 293.66, 349.23, 440.0, 523.25];
+        for (let idx = 0; idx < 90; idx++) {
           const tSec = idx * 0.5;
           const osc = exportAudioCtx.createOscillator();
           const gain = exportAudioCtx.createGain();
@@ -525,7 +807,7 @@ export function PromoVideoModal({
 
     const stepRecord = (now: number) => {
       const elapsed = now - startAt;
-      renderPromoFrame(ctx, Math.min(elapsed, DURATION_MS - 1), logoImgRef.current, cleanHost);
+      renderPromoFrame(ctx, Math.min(elapsed, DURATION_MS - 1), assetsRef.current, cleanHost);
       const pct = Math.min(100, Math.round((elapsed / DURATION_MS) * 100));
       setRecordProgressPct(pct);
       setProgressPct(pct);
@@ -549,19 +831,21 @@ export function PromoVideoModal({
 
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'VIBE-TRIBE-Promo.webm';
+    a.download = 'VIBE-TRIBE-Instagram-Promo-45s.webm';
     document.body.appendChild(a);
     a.click();
     a.remove();
 
     setRecording(false);
     elapsedRef.current = 0;
-    onNotify('VIBE-TRIBE-Promo.webm downloaded! Ready to upload on Reels, Shorts & Status.');
+    onNotify('45s VIBE-TRIBE-Instagram-Promo-45s.webm downloaded! Ready for Instagram Reels.');
   }
 
   async function handleShareExportedVideo() {
     if (!exportedVideo) return;
-    const file = new File([exportedVideo.blob], 'VIBE-TRIBE-Promo.webm', { type: 'video/webm' });
+    const file = new File([exportedVideo.blob], 'VIBE-TRIBE-Instagram-Promo-45s.webm', {
+      type: 'video/webm',
+    });
     try {
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
@@ -582,7 +866,7 @@ export function PromoVideoModal({
     } catch {
       // User dismissed or unsupported
     }
-    onNotify('Video file is already saved — pick VIBE-TRIBE-Promo.webm in WhatsApp/Instagram!');
+    onNotify('45s Promo video saved — select it in Instagram Reels, Shorts, or WhatsApp!');
   }
 
   return (
@@ -601,10 +885,10 @@ export function PromoVideoModal({
             </span>
             <div className="min-w-0">
               <h3 className="font-display text-lg font-bold text-white truncate">
-                Official VIBE TRIBE Promo Video
+                Official VIBE TRIBE Instagram Promo
               </h3>
               <p className="text-xs text-slate-400 truncate">
-                1080×1920 Vertical HD Trailer (15s) · Reels, YouTube Shorts &amp; WhatsApp Status
+                1080×1920 Vertical HD Reel (45s) · Logo + Showcase Photos · Reels &amp; Shorts
               </p>
             </div>
           </div>
@@ -620,7 +904,6 @@ export function PromoVideoModal({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
-          {/* 9:16 Live Preview Frame */}
           <div className="mx-auto w-full max-w-[260px] rounded-3xl overflow-hidden border border-white/15 bg-[#090717] shadow-xl">
             <canvas
               ref={canvasRef}
@@ -631,11 +914,10 @@ export function PromoVideoModal({
             />
           </div>
 
-          {/* Controls & Export Actions */}
           <div className="space-y-4">
             <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3">
               <div className="flex items-center justify-between text-xs text-slate-300">
-                <span>Trailer Playback</span>
+                <span>45s Instagram Reel Playback</span>
                 <span className="font-mono tabular-nums text-violet-300">{progressPct}%</span>
               </div>
               <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -690,8 +972,8 @@ export function PromoVideoModal({
               >
                 <Download className="w-4 h-4" />
                 {recording
-                  ? `Rendering HD Video (${recordProgressPct}%)...`
-                  : 'Record & Download Promo Video (.webm)'}
+                  ? `Rendering 45s HD Reel (${recordProgressPct}%)...`
+                  : 'Record & Download 45s Promo Video'}
               </button>
 
               {exportedVideo && (
@@ -701,12 +983,12 @@ export function PromoVideoModal({
                   className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs font-semibold text-emerald-200 flex items-center justify-center gap-2"
                 >
                   <Share2 className="w-4 h-4" />
-                  Share Promo Video to WhatsApp / Reels
+                  Share 45s Video to Instagram / WhatsApp
                 </button>
               )}
 
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Includes your live APK link (<span className="text-slate-200 font-mono">{cleanHost}/download-apk</span>) at the end so viewers can download VIBE TRIBE right away.
+                9-scene 45-second Instagram Reel featuring your VIBE TRIBE logo, creator portraits, Reels studio, HD calls, and live APK link (<span className="text-slate-200 font-mono">{cleanHost}/download-apk</span>).
               </p>
             </div>
           </div>

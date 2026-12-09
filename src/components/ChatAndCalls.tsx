@@ -52,6 +52,13 @@ import { Avatar } from './Avatar';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
 import {
+  buildRtcIceServers,
+  clearPendingIceCandidates,
+  drainPendingIceCandidates,
+  enqueuePendingIceCandidate,
+  formatCallMediaErrorMessage,
+} from '../lib/callSignaling';
+import {
   GROUP_THEMES,
   canEditGroupSettings,
   canUseGroupTheme,
@@ -169,11 +176,14 @@ export function ChatAndCalls({
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const dmInputRef = useRef<HTMLInputElement | null>(null);
@@ -418,6 +428,31 @@ export function ChatAndCalls({
     return () => window.clearInterval(i);
   }, [activeCall?.status, activeCall?.callId]);
 
+  // Bind local and remote MediaStreams AFTER the call overlay mounts <video>/<audio> elements
+  useEffect(() => {
+    if (!activeCall) return;
+    if (localVideoRef.current && localStreamRef.current) {
+      if (localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+      localVideoRef.current.play().catch(() => {});
+    }
+    if (activeCall.callType === 'video' && remoteVideoRef.current && remoteStreamRef.current) {
+      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      }
+      remoteVideoRef.current.muted = !speakerOn;
+      remoteVideoRef.current.play().catch(() => {});
+    }
+    if (activeCall.callType === 'voice' && remoteAudioRef.current && remoteStreamRef.current) {
+      if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+        remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      }
+      remoteAudioRef.current.muted = !speakerOn;
+      remoteAudioRef.current.play().catch(() => {});
+    }
+  }, [activeCall?.callId, activeCall?.status, activeCall?.callType, speakerOn]);
+
   // WebSocket live listeners for chat & WebRTC signaling
   useEffect(() => {
     if (!ws) return;
@@ -451,12 +486,30 @@ export function ChatAndCalls({
           setMessages((prev) => prev.filter((m) => m.id !== messageId));
           loadConversations();
         } else if (event === 'call:answer' && pcRef.current) {
-          pcRef.current.setRemoteDescription(
+          const pc = pcRef.current;
+          const answerCallId = String(payload.callId || activeCall?.callId || '');
+          pc.setRemoteDescription(
             new RTCSessionDescription(payload.sdp as RTCSessionDescriptionInit)
-          );
+          )
+            .then(async () => {
+              const queued = drainPendingIceCandidates(answerCallId);
+              for (const cand of queued) {
+                await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+              }
+            })
+            .catch(() => {});
           setActiveCall((c) => (c ? { ...c, status: 'connected', startedAt: Date.now() } : c));
-        } else if (event === 'call:ice' && pcRef.current && payload.candidate) {
-          pcRef.current.addIceCandidate(new RTCIceCandidate(payload.candidate as RTCIceCandidateInit)).catch(() => {});
+        } else if (event === 'call:ice' && payload.candidate) {
+          const cid = String(payload.callId || '');
+          const candidate = payload.candidate as RTCIceCandidateInit;
+          if (pcRef.current && pcRef.current.remoteDescription) {
+            pcRef.current.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+          } else if (cid) {
+            enqueuePendingIceCandidate(cid, candidate);
+          }
+        } else if (event === 'call:error') {
+          cleanupCall();
+          onNotify(String(payload.error || 'Call could not be connected.'));
         } else if (event === 'call:reject' || event === 'call:end') {
           cleanupCall();
           onNotify(event === 'call:reject' ? 'Call declined.' : 'Call ended.');
@@ -499,7 +552,24 @@ export function ChatAndCalls({
     return () => ws.removeEventListener('message', onMsg);
   }, [ws, activePeerId, activeGroupId]);
 
+  function attachRemoteStream(stream: MediaStream, callType: 'voice' | 'video') {
+    remoteStreamRef.current = stream;
+    if (callType === 'video' && remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = stream;
+      remoteVideoRef.current.muted = !speakerOn;
+      remoteVideoRef.current.play().catch(() => {});
+    }
+    if (callType === 'voice' && remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = stream;
+      remoteAudioRef.current.muted = !speakerOn;
+      remoteAudioRef.current.play().catch(() => {});
+    }
+  }
+
   function cleanupCall() {
+    if (activeCall?.callId) {
+      clearPendingIceCandidates(activeCall.callId);
+    }
     if (pcRef.current) {
       pcRef.current.close();
       pcRef.current = null;
@@ -508,6 +578,10 @@ export function ChatAndCalls({
       for (const tr of localStreamRef.current.getTracks()) tr.stop();
       localStreamRef.current = null;
     }
+    remoteStreamRef.current = null;
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
     setActiveCall(null);
     setMicMuted(false);
     setCamOff(false);
@@ -522,38 +596,45 @@ export function ChatAndCalls({
       onUnlockClick();
       return;
     }
-    if (!activePeerId || !ws) return;
+    if (!activePeerId) {
+      onNotify('Select a chat to start a call.');
+      return;
+    }
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      onNotify('Connecting to call server... please tap Call again in a moment.');
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      onNotify('Voice and video calling requires HTTPS or an updated Android/Chrome browser.');
+      return;
+    }
 
     const peer =
       conversations.find((c) => c.peer.id === activePeerId)?.peer ||
       (fallbackPeer?.id === activePeerId ? fallbackPeer : undefined);
     const callId = `call_${Date.now()}`;
+    clearPendingIceCandidates(callId);
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: callType === 'video',
+        video: callType === 'video' ? { facingMode } : false,
       });
       localStreamRef.current = stream;
-      if (localVideoRef.current) localVideoRef.current.srcObject = stream;
 
       const pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: 'stun:stun.cloudflare.com:3478' },
-          { urls: 'stun:global.stun.twilio.com:3478' },
-        ],
+        iceServers: buildRtcIceServers(),
       });
       pcRef.current = pc;
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
 
       pc.ontrack = (ev) => {
-        if (remoteVideoRef.current && ev.streams[0]) {
-          remoteVideoRef.current.srcObject = ev.streams[0];
-        }
+        const remoteStream = ev.streams?.[0] || new MediaStream([ev.track]);
+        attachRemoteStream(remoteStream, callType);
       };
 
       pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
+        if (ev.candidate && ws.readyState === WebSocket.OPEN) {
           ws.send(
             JSON.stringify({
               event: 'call:ice',
@@ -582,69 +663,114 @@ export function ChatAndCalls({
           payload: { callId, peerId: activePeerId, callType, sdp: offer },
         })
       );
-    } catch {
-      onNotify('Microphone or camera permission is required to place calls.');
+    } catch (err) {
+      onNotify(formatCallMediaErrorMessage(err, callType));
       cleanupCall();
     }
   }
 
   async function handleAcceptIncomingCall() {
-    if (!incomingCall || !ws) return;
+    if (!incomingCall) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      onNotify('Reconnecting call server... please try accepting again.');
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      onNotify('Voice and video calling requires HTTPS or an updated Android/Chrome browser.');
+      return;
+    }
+
+    const callToAccept = incomingCall;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: incomingCall.callType === 'video',
+        video: callToAccept.callType === 'video' ? { facingMode } : false,
       });
       localStreamRef.current = stream;
-      if (localVideoRef.current) localVideoRef.current.srcObject = stream;
 
       const pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: 'stun:stun.cloudflare.com:3478' },
-          { urls: 'stun:global.stun.twilio.com:3478' },
-        ],
+        iceServers: buildRtcIceServers(),
       });
       pcRef.current = pc;
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
+
       pc.ontrack = (ev) => {
-        if (remoteVideoRef.current && ev.streams[0]) {
-          remoteVideoRef.current.srcObject = ev.streams[0];
-        }
+        const remoteStream = ev.streams?.[0] || new MediaStream([ev.track]);
+        attachRemoteStream(remoteStream, callToAccept.callType);
       };
+
       pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
+        if (ev.candidate && ws.readyState === WebSocket.OPEN) {
           ws.send(
             JSON.stringify({
               event: 'call:ice',
-              payload: { callId: incomingCall.callId, peerId: incomingCall.fromUserId, candidate: ev.candidate },
+              payload: { callId: callToAccept.callId, peerId: callToAccept.fromUserId, candidate: ev.candidate },
             })
           );
         }
       };
 
-      await pc.setRemoteDescription(new RTCSessionDescription(incomingCall.sdp));
+      await pc.setRemoteDescription(new RTCSessionDescription(callToAccept.sdp));
+      const queuedIce = drainPendingIceCandidates(callToAccept.callId);
+      for (const cand of queuedIce) {
+        await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+      }
+
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
 
       ws.send(
         JSON.stringify({
           event: 'call:answer',
-          payload: { callId: incomingCall.callId, peerId: incomingCall.fromUserId, sdp: answer },
+          payload: { callId: callToAccept.callId, peerId: callToAccept.fromUserId, sdp: answer },
         })
       );
 
       setActiveCall({
-        callId: incomingCall.callId,
-        peerId: incomingCall.fromUserId,
-        peerName: incomingCall.fromName,
-        peerAvatar: incomingCall.fromAvatar,
-        callType: incomingCall.callType,
+        callId: callToAccept.callId,
+        peerId: callToAccept.fromUserId,
+        peerName: callToAccept.fromName,
+        peerAvatar: callToAccept.fromAvatar,
+        callType: callToAccept.callType,
         status: 'connected',
         startedAt: Date.now(),
       });
       onClearIncomingCall();
+    } catch (err) {
+      onNotify(formatCallMediaErrorMessage(err, callToAccept.callType));
+      cleanupCall();
+    }
+  }
+
+  async function handleSwitchCamera() {
+    if (!activeCall || activeCall.callType !== 'video' || !localStreamRef.current) return;
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    try {
+      const nextCamStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextFacing },
+      });
+      const newVideoTrack = nextCamStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+
+      const oldTracks = localStreamRef.current.getVideoTracks();
+      for (const old of oldTracks) {
+        localStreamRef.current.removeTrack(old);
+        old.stop();
+      }
+      localStreamRef.current.addTrack(newVideoTrack);
+      newVideoTrack.enabled = !camOff;
+
+      const sender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) {
+        await sender.replaceTrack(newVideoTrack);
+      }
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+        localVideoRef.current.play().catch(() => {});
+      }
+      setFacingMode(nextFacing);
     } catch {
-      onNotify('Unable to access microphone/camera for call.');
+      onNotify('Camera switch is not supported on this device.');
     }
   }
 
@@ -1338,6 +1464,7 @@ export function ChatAndCalls({
             </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center gap-4">
+              <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
               <Avatar src={activeCall.peerAvatar || ''} name={activeCall.peerName} size="xl" frame="violet-aura" />
               <p className="text-base font-semibold text-white">{activeCall.peerName}</p>
               <p className="text-sm text-violet-300">
@@ -1379,7 +1506,7 @@ export function ChatAndCalls({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNotify('Camera switched.')}
+                  onClick={handleSwitchCamera}
                   aria-label="Switch camera"
                   className="min-h-[52px] min-w-[52px] rounded-full bg-white/15 text-white flex items-center justify-center"
                 >

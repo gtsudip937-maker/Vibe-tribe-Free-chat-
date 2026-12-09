@@ -13,6 +13,20 @@ interface ConnectedClient {
 
 const clientsByUser = new Map<string, Set<WebSocket>>();
 
+interface PendingCallSession {
+  callId: string;
+  peerId: string;
+  callType: 'voice' | 'video';
+  fromUserId: string;
+  fromName: string;
+  fromAvatar: string;
+  sdp: unknown;
+  createdAt: number;
+  iceCandidates: unknown[];
+}
+
+const pendingCallsByPeer = new Map<string, PendingCallSession>();
+
 export function getOnlineUserIds(): string[] {
   const active: string[] = [];
   for (const [userId, sockets] of clientsByUser.entries()) {
@@ -192,6 +206,42 @@ export function attachWebSocketServer(httpServer: HttpServer) {
     db.prepare('UPDATE users SET last_active_at = ? WHERE id = ?').run(Date.now(), userId);
     broadcastAll('presence:update', { userId, online: Boolean(user.online_visible) });
 
+    // Replay any active ringing call (<45s old) if callee just reconnected from background/push alert
+    const pendingCall = pendingCallsByPeer.get(userId);
+    if (pendingCall && Date.now() - pendingCall.createdAt < 45_000) {
+      try {
+        ws.send(
+          JSON.stringify({
+            event: 'call:offer',
+            payload: {
+              callId: pendingCall.callId,
+              callType: pendingCall.callType,
+              fromUserId: pendingCall.fromUserId,
+              fromName: pendingCall.fromName,
+              fromAvatar: pendingCall.fromAvatar,
+              sdp: pendingCall.sdp,
+            },
+          })
+        );
+        for (const candidate of pendingCall.iceCandidates) {
+          ws.send(
+            JSON.stringify({
+              event: 'call:ice',
+              payload: {
+                callId: pendingCall.callId,
+                fromUserId: pendingCall.fromUserId,
+                candidate,
+              },
+            })
+          );
+        }
+      } catch {
+        // Ignore replay write race
+      }
+    } else if (pendingCall) {
+      pendingCallsByPeer.delete(userId);
+    }
+
     ws.on('message', (raw) => {
       try {
         const parsed = JSON.parse(raw.toString()) as {
@@ -200,6 +250,14 @@ export function attachWebSocketServer(httpServer: HttpServer) {
         };
         const event = parsed.event;
         const payload = parsed.payload || {};
+
+        if (event === 'ws:ping') {
+          db.prepare('UPDATE users SET last_active_at = ? WHERE id = ?').run(Date.now(), userId);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ event: 'ws:pong', payload: { ts: Date.now() } }));
+          }
+          return;
+        }
 
         if (event === 'chat:typing') {
           const peerId = String(payload.peerId || '');
@@ -265,6 +323,18 @@ export function attachWebSocketServer(httpServer: HttpServer) {
               "INSERT OR IGNORE INTO calls (id, caller_id, callee_id, call_type, status, duration_sec, started_at) VALUES (?, ?, ?, ?, 'ringing', 0, ?)"
             ).run(callId, userId, peerId, callType, now);
 
+            pendingCallsByPeer.set(peerId, {
+              callId,
+              peerId,
+              callType,
+              fromUserId: userId,
+              fromName: freshUser.display_name,
+              fromAvatar: freshUser.avatar_url,
+              sdp: payload.sdp,
+              createdAt: now,
+              iceCandidates: [],
+            });
+
             createNotification(
               peerId,
               userId,
@@ -287,6 +357,10 @@ export function attachWebSocketServer(httpServer: HttpServer) {
 
           if (event === 'call:answer') {
             const callId = String(payload.callId || '');
+            const pending = pendingCallsByPeer.get(userId);
+            if (pending && (!callId || pending.callId === callId)) {
+              pendingCallsByPeer.delete(userId);
+            }
             if (callId) {
               db.prepare("UPDATE calls SET status = 'connected' WHERE id = ?").run(callId);
               triggerRemoteDbSync();
@@ -300,6 +374,14 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           }
 
           if (event === 'call:ice') {
+            const callId = String(payload.callId || '');
+            const pending = pendingCallsByPeer.get(peerId);
+            if (pending && pending.callId === callId && payload.candidate) {
+              pending.iceCandidates.push(payload.candidate);
+              if (pending.iceCandidates.length > 40) {
+                pending.iceCandidates.shift();
+              }
+            }
             sendToUser(peerId, 'call:ice', {
               callId: payload.callId,
               fromUserId: userId,
@@ -310,6 +392,10 @@ export function attachWebSocketServer(httpServer: HttpServer) {
 
           if (event === 'call:reject') {
             const callId = String(payload.callId || '');
+            const pending = pendingCallsByPeer.get(userId);
+            if (pending && (!callId || pending.callId === callId)) {
+              pendingCallsByPeer.delete(userId);
+            }
             if (callId) {
               db.prepare("UPDATE calls SET status = 'rejected', ended_at = ? WHERE id = ?").run(
                 Date.now(),
@@ -323,6 +409,13 @@ export function attachWebSocketServer(httpServer: HttpServer) {
 
           if (event === 'call:end') {
             const callId = String(payload.callId || '');
+            for (const [key, sess] of pendingCallsByPeer.entries()) {
+              if (!callId || sess.callId === callId) {
+                if (key === peerId || key === userId) {
+                  pendingCallsByPeer.delete(key);
+                }
+              }
+            }
             const durationSec = Math.max(0, Number(payload.durationSec || 0));
             const missed = Boolean(payload.missed);
             if (callId) {

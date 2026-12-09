@@ -43,9 +43,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var offlinePanel: LinearLayout
+    private lateinit var startupOverlay: LinearLayout
+    private lateinit var startupStatusText: TextView
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var lastBackPressedMs = 0L
+    @Volatile
+    private var isDestroyedFlag = false
 
     companion object {
         private const val CHANNEL_CALLS = "vibetribe_calls"
@@ -98,13 +102,22 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val runtimePermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
             val webReq = pendingWebPermissionRequest
             pendingWebPermissionRequest = null
             if (webReq != null) {
-                val allGranted = grants.values.any { it }
-                if (allGranted) {
-                    webReq.grant(webReq.resources)
+                val grantedResources = webReq.resources.filter { res ->
+                    when (res) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        else -> true
+                    }
+                }.toTypedArray()
+
+                if (grantedResources.isNotEmpty()) {
+                    webReq.grant(grantedResources)
                 } else {
                     webReq.deny()
                 }
@@ -227,6 +240,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun warmUpAndLoad(targetUrl: String) {
+        val origin = try {
+            val uri = Uri.parse(targetUrl)
+            "${uri.scheme}://${uri.authority}"
+        } catch (_: Exception) {
+            ""
+        }
+
+        if (origin.isEmpty()) {
+            webView.loadUrl(targetUrl)
+            return
+        }
+
+        runOnUiThread {
+            offlinePanel.visibility = View.GONE
+            startupOverlay.visibility = View.VISIBLE
+            startupStatusText.text = "Connecting to VIBE TRIBE..."
+        }
+
+        Thread {
+            val pingUrl = "$origin/api/ping"
+            val startedAt = System.currentTimeMillis()
+            var serverReady = false
+
+            // Wait cleanly behind VIBE TRIBE branded splash while Render wakes up (max ~55s)
+            while (!isDestroyedFlag && System.currentTimeMillis() - startedAt < 55_000L) {
+                try {
+                    val conn = (java.net.URL(pingUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                        requestMethod = "GET"
+                        setRequestProperty("Cache-Control", "no-cache")
+                    }
+                    val code = conn.responseCode
+                    val contentType = conn.contentType?.lowercase() ?: ""
+                    val body = try {
+                        conn.inputStream.bufferedReader().use { it.readText() }
+                    } catch (_: Exception) {
+                        ""
+                    } finally {
+                        conn.disconnect()
+                    }
+                    if (code == 200 && contentType.contains("application/json") && body.contains("\"ok\":true")) {
+                        serverReady = true
+                        break
+                    }
+                } catch (_: Exception) {
+                    // Server waking or temporary network glitch
+                }
+
+                val elapsedSec = (System.currentTimeMillis() - startedAt) / 1000L
+                if (elapsedSec >= 3L && !isDestroyedFlag) {
+                    runOnUiThread {
+                        startupStatusText.text = "Waking up VIBE TRIBE server (${elapsedSec}s)..."
+                    }
+                }
+                try {
+                    Thread.sleep(1_500L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+
+            if (!isDestroyedFlag) {
+                runOnUiThread {
+                    if (serverReady) {
+                        startupStatusText.text = "Loading your feed..."
+                    }
+                    webView.visibility = View.VISIBLE
+                    webView.loadUrl(targetUrl)
+                }
+            }
+        }.start()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -266,14 +354,57 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(0xFF8B5CF6.toInt())
                 setTextColor(0xFFFFFFFF.toInt())
                 setOnClickListener {
-                    visibility = View.GONE
-                    webView.visibility = View.VISIBLE
-                    webView.reload()
+                    warmUpAndLoad(resolveLaunchUrl(intent))
                 }
             }
             addView(title)
             addView(msg)
             addView(retryBtn)
+        }
+
+        startupOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(64, 64, 64, 64)
+            setBackgroundColor(0xFF0B0A1A.toInt())
+            visibility = View.VISIBLE
+
+            val icon = android.widget.ImageView(this@MainActivity).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                val sizePx = (92 * resources.displayMetrics.density).toInt()
+                layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
+                    bottomMargin = (20 * resources.displayMetrics.density).toInt()
+                }
+            }
+            val title = TextView(this@MainActivity).apply {
+                text = "VIBE TRIBE"
+                textSize = 26f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(0xFFFFFFFF.toInt())
+                gravity = android.view.Gravity.CENTER
+            }
+            val subtitle = TextView(this@MainActivity).apply {
+                text = "Your World, Your People."
+                textSize = 14f
+                setTextColor(0xFFF472B6.toInt())
+                gravity = android.view.Gravity.CENTER
+                setPadding(0, 8, 0, 28)
+            }
+            val spinner = android.widget.ProgressBar(this@MainActivity).apply {
+                isIndeterminate = true
+            }
+            startupStatusText = TextView(this@MainActivity).apply {
+                text = "Connecting to VIBE TRIBE..."
+                textSize = 13f
+                setTextColor(0xFFC4B5FD.toInt())
+                gravity = android.view.Gravity.CENTER
+                setPadding(0, 20, 0, 0)
+            }
+            addView(icon)
+            addView(title)
+            addView(subtitle)
+            addView(spinner)
+            addView(startupStatusText)
         }
 
         container.addView(
@@ -285,6 +416,13 @@ class MainActivity : AppCompatActivity() {
         )
         container.addView(
             offlinePanel,
+            android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        container.addView(
+            startupOverlay,
             android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT
@@ -316,7 +454,7 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
             loadWithOverviewMode = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = "$userAgentString VibeTribeAPK/1.0"
+            userAgentString = "$userAgentString VibeTribeAPK/${BuildConfig.VERSION_NAME} VibeTribeCode/${BuildConfig.VERSION_CODE}"
         }
 
         swipeRefresh.isRefreshing = false
@@ -360,6 +498,22 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 swipeRefresh.isRefreshing = false
+                view?.evaluateJavascript(
+                    "(function(){ try { return document.title || ''; } catch(e){ return ''; } })()"
+                ) { rawTitle ->
+                    val title = rawTitle?.trim('"') ?: ""
+                    if (title.contains("Application Loading", ignoreCase = true) || title.contains("Render", ignoreCase = true)) {
+                        startupOverlay.visibility = View.VISIBLE
+                        startupStatusText.text = "Waking up VIBE TRIBE server..."
+                        view.postDelayed({
+                            if (!isDestroyedFlag) {
+                                warmUpAndLoad(url ?: resolveLaunchUrl(intent))
+                            }
+                        }, 2_500L)
+                    } else {
+                        startupOverlay.visibility = View.GONE
+                    }
+                }
                 super.onPageFinished(view, url)
             }
 
@@ -370,6 +524,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 swipeRefresh.isRefreshing = false
                 if (request?.isForMainFrame == true) {
+                    startupOverlay.visibility = View.GONE
                     webView.visibility = View.GONE
                     offlinePanel.visibility = View.VISIBLE
                 }
@@ -459,7 +614,12 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl(resolveLaunchUrl(intent))
+        warmUpAndLoad(resolveLaunchUrl(intent))
+    }
+
+    override fun onDestroy() {
+        isDestroyedFlag = true
+        super.onDestroy()
     }
 
     private fun handleDoubleBackToExit() {
@@ -477,7 +637,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         val deepLinkUrl = resolveLaunchUrl(intent)
         if (deepLinkUrl != BuildConfig.VIBE_TRIBE_URL && ::webView.isInitialized) {
-            webView.loadUrl(deepLinkUrl)
+            warmUpAndLoad(deepLinkUrl)
         }
     }
 }

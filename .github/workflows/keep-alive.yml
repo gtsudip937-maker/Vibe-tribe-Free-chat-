@@ -1,0 +1,17 @@
+name: Keep Render Server Awake
+
+on:
+  schedule:
+    # Ping every 5 minutes to keep Render Free Tier awake automatically
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-server:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping VIBE TRIBE backend
+        run: |
+          STATUS=$(curl -sS --retry 2 --retry-delay 5 -o /tmp/ping.json -w "%{http_code}" --max-time 60 "https://vibe-tribe-3or6.onrender.com/api/ping" || echo "000")
+          echo "Ping HTTP status: $STATUS"
+          cat /tmp/ping.json || true

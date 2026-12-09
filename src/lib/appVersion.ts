@@ -1,7 +1,14 @@
+export const LATEST_ANDROID_APK_VERSION_CODE = 2;
+export const LATEST_ANDROID_APK_VERSION_NAME = '1.1.0';
+
 export interface AppVersionManifest {
   buildId: string;
   builtAt: number;
   mode?: 'production' | 'development';
+  apkVersionCode?: number;
+  apkVersionName?: string;
+  apkDownloadReady?: boolean;
+  apkDownloadUrl?: string;
 }
 
 export function getClientBuildId(): string {
@@ -24,6 +31,34 @@ export function getClientBuildTime(): number {
     // Ignore outside Vite bundle
   }
   return 0;
+}
+
+export function parseClientApkVersionCode(userAgent: string): number | null {
+  const ua = userAgent || '';
+  const codeMatch = ua.match(/VibeTribeCode\/(\d+)/i);
+  if (codeMatch?.[1]) {
+    const parsed = Number.parseInt(codeMatch[1], 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  const apkMatch = ua.match(/VibeTribeAPK\/(\d+)(?:\.(\d+))?/i);
+  if (apkMatch) {
+    const major = Number.parseInt(apkMatch[1] || '1', 10);
+    return Number.isFinite(major) && major > 0 ? major : 1;
+  }
+  return null;
+}
+
+export function shouldPromptApkUpdate(input: {
+  clientApkVersionCode: number | null;
+  serverApkVersionCode?: number | null;
+  apkDownloadReady?: boolean;
+  dismissedApkVersion?: number | null;
+}): boolean {
+  if (!input.clientApkVersionCode || !input.apkDownloadReady) return false;
+  const serverCode = Number(input.serverApkVersionCode || 0);
+  if (!Number.isFinite(serverCode) || serverCode <= input.clientApkVersionCode) return false;
+  if (input.dismissedApkVersion && input.dismissedApkVersion >= serverCode) return false;
+  return true;
 }
 
 export function shouldPromptAppUpdate(input: {

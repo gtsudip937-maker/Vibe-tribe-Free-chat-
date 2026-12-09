@@ -39,7 +39,7 @@ export function SupportModal({ open, onClose, onNotify }: SupportModalProps) {
       label: 'WhatsApp Support',
       subtitle: support?.whatsappUrl
         ? 'Chat directly with our support team'
-        : 'Not linked yet · Owner can add in Owner Admin > Support',
+        : 'Support channel not linked yet',
       href: support?.whatsappUrl || '',
       accent: 'from-emerald-500/20 to-teal-500/10 border-emerald-400/30 text-emerald-200',
       Icon: MessageCircle,
@@ -50,7 +50,7 @@ export function SupportModal({ open, onClose, onNotify }: SupportModalProps) {
       label: 'Instagram Support',
       subtitle: support?.instagramUrl
         ? 'DM us on our official Instagram page'
-        : 'Not linked yet · Owner can add in Owner Admin > Support',
+        : 'Support channel not linked yet',
       href: support?.instagramUrl || '',
       accent: 'from-pink-500/20 to-violet-500/15 border-pink-400/30 text-pink-200',
       Icon: Instagram,
@@ -61,7 +61,7 @@ export function SupportModal({ open, onClose, onNotify }: SupportModalProps) {
       label: 'Telegram Support',
       subtitle: support?.telegramUrl
         ? 'Instant help channel on Telegram'
-        : 'Not linked yet · Owner can add in Owner Admin > Support',
+        : 'Support channel not linked yet',
       href: support?.telegramUrl || '',
       accent: 'from-sky-500/20 to-indigo-500/15 border-sky-400/30 text-sky-200',
       Icon: Send,

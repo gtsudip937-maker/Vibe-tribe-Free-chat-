@@ -1,11 +1,18 @@
 import { useState } from 'react';
-import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { Download, RefreshCw, Sparkles, X } from 'lucide-react';
 import { clearAppCachesAndReload, formatReleaseTimestamp } from '../lib/appVersion';
+
+export interface PendingApkUpdateInfo {
+  versionCode: number;
+  versionName: string;
+  downloadUrl: string;
+}
 
 interface UpdateAvailableModalProps {
   open: boolean;
   serverBuildId: string;
   builtAt: number;
+  apkUpdate?: PendingApkUpdateInfo | null;
   onDismiss: () => void;
 }
 
@@ -13,6 +20,7 @@ export function UpdateAvailableModal({
   open,
   serverBuildId,
   builtAt,
+  apkUpdate = null,
   onDismiss,
 }: UpdateAvailableModalProps) {
   const [updating, setUpdating] = useState(false);
@@ -24,6 +32,14 @@ export function UpdateAvailableModal({
     setUpdating(true);
     await clearAppCachesAndReload(serverBuildId);
   }
+
+  function handleDownloadApk() {
+    if (!apkUpdate?.downloadUrl) return;
+    window.location.href = apkUpdate.downloadUrl;
+  }
+
+  const hasWebUpdate = Boolean(serverBuildId && serverBuildId !== 'dev');
+  const isApkPrompt = Boolean(apkUpdate);
 
   return (
     <div
@@ -48,10 +64,12 @@ export function UpdateAvailableModal({
             </div>
             <div className="min-w-0">
               <h3 className="font-display text-lg font-bold text-white leading-tight">
-                New Update Available
+                {isApkPrompt ? `App Update Ready (v${apkUpdate?.versionName})` : 'New Update Available'}
               </h3>
               <p className="text-xs text-violet-200/90 mt-0.5 truncate">
-                Released {formatReleaseTimestamp(builtAt)} · Live OTA Update
+                {isApkPrompt
+                  ? 'Native Android APK Upgrade · Keep App Installed'
+                  : `Released ${formatReleaseTimestamp(builtAt)} · Live OTA Update`}
               </p>
             </div>
           </div>
@@ -67,13 +85,21 @@ export function UpdateAvailableModal({
           )}
         </div>
 
-        <p className="text-sm text-slate-200 leading-relaxed">
-          Fresh features and improvements are ready on VIBE TRIBE. Tap{' '}
-          <strong className="text-white">Update Now</strong> to load the newest version right inside your app —{' '}
-          <span className="text-emerald-300 font-medium">no uninstall, no cache clear, and you stay signed in</span>.
-        </p>
+        {isApkPrompt ? (
+          <p className="text-sm text-slate-200 leading-relaxed">
+            A newer VIBE TRIBE Android app (<strong className="text-white">v{apkUpdate?.versionName}</strong>) is ready with the Back-button navigation fix and native call/notification upgrades. Tap{' '}
+            <strong className="text-white">Download Update</strong> and install it directly over your current app —{' '}
+            <span className="text-emerald-300 font-medium">do not uninstall; your login and chats stay saved</span>.
+          </p>
+        ) : (
+          <p className="text-sm text-slate-200 leading-relaxed">
+            Fresh features and improvements are ready on VIBE TRIBE. Tap{' '}
+            <strong className="text-white">Update Now</strong> to load the newest version right inside your app —{' '}
+            <span className="text-emerald-300 font-medium">no uninstall, no cache clear, and you stay signed in</span>.
+          </p>
+        )}
 
-        <div className="flex items-center gap-3 pt-1">
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <button
             type="button"
             disabled={updating}
@@ -82,15 +108,31 @@ export function UpdateAvailableModal({
           >
             Later
           </button>
-          <button
-            type="button"
-            disabled={updating}
-            onClick={handleUpdateNow}
-            className="flex-1 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg whitespace-nowrap disabled:opacity-75"
-          >
-            <RefreshCw className={`w-4 h-4 ${updating ? 'animate-spin' : ''}`} />
-            {updating ? 'Updating App...' : 'Update Now'}
-          </button>
+          {isApkPrompt && (
+            <button
+              type="button"
+              onClick={handleDownloadApk}
+              className="flex-1 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              Download APK v{apkUpdate?.versionName}
+            </button>
+          )}
+          {hasWebUpdate && (
+            <button
+              type="button"
+              disabled={updating}
+              onClick={handleUpdateNow}
+              className={`${
+                isApkPrompt
+                  ? 'w-full min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-violet-100'
+                  : 'flex-1 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white shadow-lg'
+              } flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-75`}
+            >
+              <RefreshCw className={`w-4 h-4 ${updating ? 'animate-spin' : ''}`} />
+              {updating ? 'Updating App...' : isApkPrompt ? 'Refresh Web Features Only' : 'Update Now'}
+            </button>
+          )}
         </div>
       </div>
     </div>

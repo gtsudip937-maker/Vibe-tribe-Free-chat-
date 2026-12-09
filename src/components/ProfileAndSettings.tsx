@@ -506,14 +506,6 @@ export function ProfileAndSettings({
             >
               {t.signIn}
             </button>
-            <button
-              type="button"
-              onClick={() => onOpenAuth('owner')}
-              className="min-h-[44px] px-5 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-medium text-white flex items-center gap-2"
-            >
-              <Shield className="w-4 h-4 text-violet-300" />
-              {t.ownerDashboard}
-            </button>
           </div>
         </div>
       ) : (

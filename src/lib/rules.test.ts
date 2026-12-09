@@ -24,12 +24,21 @@ import {
 } from './notifications';
 import {
   buildCacheBustedReloadUrl,
+  parseClientApkVersionCode,
+  shouldPromptApkUpdate,
   shouldPromptAppUpdate,
 } from './appVersion';
 import {
   resolveBackNavigationAction,
   shouldAllowRootBackExit,
 } from './backNavigation';
+import {
+  buildRtcIceServers,
+  clearPendingIceCandidates,
+  drainPendingIceCandidates,
+  enqueuePendingIceCandidate,
+  formatCallMediaErrorMessage,
+} from './callSignaling';
 import type { AppNotification } from '../types/vibe';
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
@@ -866,4 +875,51 @@ test('back navigation closes top overlays, child sub-views, and returns to home 
   assert.equal(secondSlow.allowExit, false);
 });
 
+test('android APK version detection and upgrade prompt helpers identify v1.0 legacy APKs vs current builds', () => {
+  assert.equal(parseClientApkVersionCode('Mozilla/5.0 Chrome/130.0'), null);
+  assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.0'), 1);
+  assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.1.0 VibeTribeCode/2'), 2);
+
+  assert.equal(
+    shouldPromptApkUpdate({
+      clientApkVersionCode: 1,
+      serverApkVersionCode: 2,
+      apkDownloadReady: true,
+    }),
+    true
+  );
+  assert.equal(
+    shouldPromptApkUpdate({
+      clientApkVersionCode: 2,
+      serverApkVersionCode: 2,
+      apkDownloadReady: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldPromptApkUpdate({
+      clientApkVersionCode: 1,
+      serverApkVersionCode: 2,
+      apkDownloadReady: false,
+    }),
+    false
+  );
+});
+
+test('WebRTC call signaling helper buffers early ICE candidates, returns STUN servers, and formats permission errors', () => {
+  clearPendingIceCandidates();
+  enqueuePendingIceCandidate('call_1', { candidate: 'candidate:1 1 udp 2122 1.2.3.4 5000 typ host' });
+  enqueuePendingIceCandidate('call_1', { candidate: 'candidate:2 1 udp 2122 5.6.7.8 5001 typ srflx' });
+
+  const drained = drainPendingIceCandidates('call_1');
+  assert.equal(drained.length, 2);
+  assert.equal(drainPendingIceCandidates('call_1').length, 0);
+
+  const iceServers = buildRtcIceServers();
+  assert.ok(iceServers.length >= 2);
+
+  assert.ok(
+    formatCallMediaErrorMessage({ name: 'NotAllowedError' }, 'video').includes('Camera & Microphone')
+  );
+});
 

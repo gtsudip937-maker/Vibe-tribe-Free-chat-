@@ -194,11 +194,23 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    const cfg = getServerDeploymentConfig();
+    const hasBundledApk = fs.existsSync(path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk'));
+    const apkDownloadReady = Boolean(cfg.apkDownloadUrl || hasBundledApk);
     res.json({
       buildId: serverBuildInfo.buildId,
       builtAt: serverBuildInfo.builtAt,
       mode: isProd ? 'production' : 'development',
+      apkVersionCode: 2,
+      apkVersionName: '1.1.0',
+      apkDownloadReady,
+      apkDownloadUrl: apkDownloadReady ? '/download-apk' : '',
     });
+  });
+
+  app.get('/api/ping', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({ ok: true, ts: Date.now() });
   });
 
   app.get('/api/health', (_req, res) => {
@@ -293,11 +305,44 @@ async function startServer() {
     }
   });
 
+  let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
   httpServer.listen(port, host, () => {
     console.log(`VIBE TRIBE standalone server [${isProd ? 'production' : 'development'}] listening on http://${host}:${port}`);
+
+    if (isProd) {
+      const cfg = getServerDeploymentConfig();
+      const rawKeepAliveUrl = (process.env.RENDER_EXTERNAL_URL || cfg.publicUrl || '').trim();
+      try {
+        if (rawKeepAliveUrl) {
+          const parsedUrl = new URL(rawKeepAliveUrl);
+          const h = parsedUrl.hostname.toLowerCase();
+          const isPublicHttps =
+            parsedUrl.protocol === 'https:' &&
+            h !== 'localhost' &&
+            h !== '127.0.0.1' &&
+            !h.startsWith('10.') &&
+            !h.startsWith('192.168.') &&
+            !h.endsWith('.local');
+          if (isPublicHttps) {
+            const pingTarget = `${parsedUrl.origin}/api/ping`;
+            keepAliveTimer = setInterval(() => {
+              fetch(pingTarget, { method: 'GET', headers: { 'Cache-Control': 'no-cache' } }).catch(() => {});
+            }, 9 * 60 * 1000);
+            keepAliveTimer.unref();
+          }
+        }
+      } catch {
+        // Ignore invalid keep-alive URL
+      }
+    }
   });
 
   const shutdown = () => {
+    if (keepAliveTimer) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
     httpServer.close(async () => {
       try {
         await shutdownRemotePersistence(db, DB_FILE_PATH);

@@ -448,14 +448,8 @@ export function AuthModal({
               {emailOtpConfigured === false && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-[11px] text-amber-100 leading-relaxed space-y-2">
                   <p>
-                    <strong>
-                      {resendSandboxOnly
-                        ? 'Resend Sandbox Active (Owner email only):'
-                        : 'Email OTP setup needed for external users:'}
-                    </strong>{' '}
-                    Owner can save a free <strong>Brevo HTTPS API Key</strong> or{' '}
-                    <strong>Gmail HTTPS Relay</strong> inside Owner Dashboard → Email &amp; SMTP (no custom domain needed). Meanwhile, you can sign up directly right now in the{' '}
-                    <strong>Account</strong> tab.
+                    <strong>Email OTP temporarily unavailable:</strong> Sign up or log in directly
+                    right now using the <strong>Account</strong> tab.
                   </p>
                   <button
                     type="button"

@@ -35,6 +35,8 @@ import {
 } from './lib/apkDistribution';
 import {
   getClientBuildId,
+  parseClientApkVersionCode,
+  shouldPromptApkUpdate,
   shouldPromptAppUpdate,
   type AppVersionManifest,
 } from './lib/appVersion';
@@ -47,6 +49,10 @@ import {
   runRegisteredChildBackHandlers,
   shouldAllowRootBackExit,
 } from './lib/backNavigation';
+import {
+  clearPendingIceCandidates,
+  enqueuePendingIceCandidate,
+} from './lib/callSignaling';
 import {
   playCallRingtoneBurst,
   playMessageAlertSound,
@@ -73,7 +79,7 @@ import { ShareSheetModal } from './components/ShareSheetModal';
 import { VerifiedBlueBadge } from './components/VerifiedBlueBadge';
 import { NotificationsPanel } from './components/NotificationsPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { UpdateAvailableModal } from './components/UpdateAvailableModal';
+import { UpdateAvailableModal, type PendingApkUpdateInfo } from './components/UpdateAvailableModal';
 import { PromoVideoModal } from './components/PromoVideoModal';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
@@ -231,6 +237,9 @@ export default function App() {
   const [isInsideApkOrApp, setIsInsideApkOrApp] = useState<boolean>(true);
   const [pendingUpdate, setPendingUpdate] = useState<{ buildId: string; builtAt: number } | null>(null);
   const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(null);
+  const [pendingApkUpdate, setPendingApkUpdate] = useState<PendingApkUpdateInfo | null>(null);
+  const [dismissedApkVersion, setDismissedApkVersion] = useState<number | null>(null);
+  const [wsReconnectTick, setWsReconnectTick] = useState(0);
   const [promoVideoOpen, setPromoVideoOpen] = useState(false);
   const [activityBubbleOpen, setActivityBubbleOpen] = useState(false);
   const [chatBubbleOpen, setChatBubbleOpen] = useState(false);
@@ -389,19 +398,38 @@ export default function App() {
       if (!resp.ok) return;
       const manifest = (await resp.json()) as AppVersionManifest;
       const clientBuildId = getClientBuildId();
-      if (
-        shouldPromptAppUpdate({
-          clientBuildId,
-          serverBuildId: manifest.buildId,
-          dismissedBuildId: manual ? null : dismissedBuildId,
-        })
-      ) {
+      const hasWebUpdate = shouldPromptAppUpdate({
+        clientBuildId,
+        serverBuildId: manifest.buildId,
+        dismissedBuildId: manual ? null : dismissedBuildId,
+      });
+
+      const clientApkVersionCode = parseClientApkVersionCode(navigator.userAgent || '');
+      const hasApkUpdate = shouldPromptApkUpdate({
+        clientApkVersionCode,
+        serverApkVersionCode: manifest.apkVersionCode,
+        apkDownloadReady: manifest.apkDownloadReady,
+        dismissedApkVersion: manual ? null : dismissedApkVersion,
+      });
+
+      if (hasWebUpdate) {
         if (manual) setDismissedBuildId(null);
         setPendingUpdate({
           buildId: manifest.buildId,
           builtAt: manifest.builtAt || Date.now(),
         });
-      } else if (manual) {
+      }
+
+      if (hasApkUpdate && manifest.apkVersionCode && manifest.apkDownloadUrl) {
+        if (manual) setDismissedApkVersion(null);
+        setPendingApkUpdate({
+          versionCode: manifest.apkVersionCode,
+          versionName: manifest.apkVersionName || '1.1.0',
+          downloadUrl: manifest.apkDownloadUrl,
+        });
+      }
+
+      if (!hasWebUpdate && !hasApkUpdate && manual) {
         notify('You are already on the latest VIBE TRIBE update!');
       }
     } catch {
@@ -496,7 +524,7 @@ export default function App() {
 
     const action = resolveBackNavigationAction({
       activeView: activeViewRef.current,
-      hasPendingUpdate: Boolean(pendingUpdate),
+      hasPendingUpdate: Boolean(pendingUpdate || pendingApkUpdate),
       hasPromoVideoOpen: promoVideoOpen,
       hasSupportOpen: supportOpen,
       hasShareSheet: Boolean(shareSheetPost),
@@ -511,7 +539,9 @@ export default function App() {
     switch (action) {
       case 'close_update_modal':
         if (pendingUpdate) setDismissedBuildId(pendingUpdate.buildId);
+        if (pendingApkUpdate) setDismissedApkVersion(pendingApkUpdate.versionCode);
         setPendingUpdate(null);
+        setPendingApkUpdate(null);
         return true;
       case 'close_promo_video':
         setPromoVideoOpen(false);
@@ -844,7 +874,7 @@ export default function App() {
     }
   }, [authSessionKey]);
 
-  // Real-time WebSocket Lifecycle (authenticates via in-memory token or HttpOnly session cookie)
+  // Real-time WebSocket Lifecycle with automatic reconnect + keepalive heartbeat
   useEffect(() => {
     if (!authSessionKey) {
       if (wsRef.current) {
@@ -855,6 +885,10 @@ export default function App() {
       return;
     }
 
+    let intentionallyClosed = false;
+    let reconnectTimer: number | null = null;
+    let pingInterval: number | null = null;
+
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const wsUrl = token
       ? `${proto}://${window.location.host}/ws?token=${encodeURIComponent(token)}`
@@ -863,12 +897,39 @@ export default function App() {
     wsRef.current = socket;
     setWsState(socket);
 
+    socket.onopen = () => {
+      pingInterval = window.setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.send(JSON.stringify({ event: 'ws:ping', payload: {} }));
+          } catch {
+            // Ignore transient send error
+          }
+        }
+      }, 25_000);
+    };
+
+    socket.onclose = () => {
+      if (pingInterval !== null) {
+        window.clearInterval(pingInterval);
+        pingInterval = null;
+      }
+      if (!intentionallyClosed) {
+        reconnectTimer = window.setTimeout(() => {
+          setWsReconnectTick((t) => t + 1);
+        }, 2000);
+      }
+    };
+
     socket.onmessage = (ev) => {
       try {
         const { event, payload } = JSON.parse(ev.data) as {
           event: string;
           payload: Record<string, unknown>;
         };
+        if (event === 'ws:pong') {
+          return;
+        }
         if (event === 'notification:new') {
           const item = payload as unknown as AppNotification;
           seenNotifIdsRef.current.add(item.id);
@@ -924,8 +985,10 @@ export default function App() {
         } else if (event === 'call:offer') {
           const callerName = String(payload.fromName || 'Caller');
           const callType = payload.callType === 'video' ? 'video' : 'voice';
+          const callId = String(payload.callId);
+          clearPendingIceCandidates(callId);
           setIncomingCall({
-            callId: String(payload.callId),
+            callId,
             callType,
             fromUserId: String(payload.fromUserId),
             fromName: callerName,
@@ -938,13 +1001,24 @@ export default function App() {
             `${callerName} is calling you on VIBE TRIBE`,
             () => setActiveView('chats'),
             {
-              tag: `call-${String(payload.callId)}`,
+              tag: `call-${callId}`,
               category: 'call',
               url: `/?view=chats&peer=${encodeURIComponent(String(payload.fromUserId || ''))}`,
               requireInteraction: true,
             }
           );
           setActiveView('chats');
+        } else if (event === 'call:ice' && payload.candidate) {
+          const cid = String(payload.callId || '');
+          if (cid) {
+            enqueuePendingIceCandidate(cid, payload.candidate as RTCIceCandidateInit);
+          }
+        } else if (event === 'call:reject' || event === 'call:end') {
+          const cid = String(payload.callId || '');
+          if (cid) clearPendingIceCandidates(cid);
+          setIncomingCall((prev) => (prev && (!cid || prev.callId === cid) ? null : prev));
+        } else if (event === 'call:error') {
+          notify(String(payload.error || 'Call could not be connected.'));
         } else if (event === 'chat:message' && activeViewRef.current === 'chats') {
           playMessageAlertSound();
         } else if (event === 'chat:read') {
@@ -970,11 +1044,14 @@ export default function App() {
     };
 
     return () => {
+      intentionallyClosed = true;
+      if (pingInterval !== null) window.clearInterval(pingInterval);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       socket.close();
       wsRef.current = null;
       setWsState(null);
     };
-  }, [authSessionKey]);
+  }, [authSessionKey, wsReconnectTick]);
 
   function handleIntroDone() {
     try {
@@ -1838,20 +1915,15 @@ export default function App() {
           >
             <Headphones className="w-3.5 h-3.5" /> Support
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (currentUser?.role === 'owner') setActiveView('owner');
-              else {
-                setAuthModalTab('password');
-                setAuthModalMode('login');
-                setAuthModalOpen(true);
-              }
-            }}
-            className="hover:text-white flex items-center gap-1"
-          >
-            <Shield className="w-3.5 h-3.5" /> {t.ownerDashboard}
-          </button>
+          {currentUser?.role === 'owner' && (
+            <button
+              type="button"
+              onClick={() => setActiveView('owner')}
+              className="hover:text-white flex items-center gap-1"
+            >
+              <Shield className="w-3.5 h-3.5" /> {t.ownerDashboard}
+            </button>
+          )}
           <span className="text-[11px] text-slate-400/90">© Sudip Dutta</span>
         </div>
       </footer>
@@ -2026,14 +2098,19 @@ export default function App() {
       />
 
       <UpdateAvailableModal
-        open={Boolean(pendingUpdate)}
+        open={Boolean(pendingUpdate || pendingApkUpdate)}
         serverBuildId={pendingUpdate?.buildId || ''}
         builtAt={pendingUpdate?.builtAt || 0}
+        apkUpdate={pendingApkUpdate}
         onDismiss={() => {
           if (pendingUpdate) {
             setDismissedBuildId(pendingUpdate.buildId);
           }
+          if (pendingApkUpdate) {
+            setDismissedApkVersion(pendingApkUpdate.versionCode);
+          }
           setPendingUpdate(null);
+          setPendingApkUpdate(null);
         }}
       />
 
