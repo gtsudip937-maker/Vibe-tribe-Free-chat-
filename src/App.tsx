@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Home,
   Film,
@@ -59,6 +59,7 @@ import {
 import {
   clearPendingIceCandidates,
   enqueuePendingIceCandidate,
+  type IncomingCallOffer,
 } from './lib/callSignaling';
 import {
   playCallRingtoneBurst,
@@ -67,6 +68,8 @@ import {
   syncWebPushSubscription,
   triggerBrowserNotification,
 } from './utils/soundAlerts';
+import { useGlobalCall } from './hooks/useGlobalCall';
+import { GlobalCallOverlay } from './components/GlobalCallOverlay';
 import { IntroSplash } from './components/IntroSplash';
 import { AuthModal } from './components/AuthModal';
 import { HomeFeed } from './components/HomeFeed';
@@ -203,14 +206,8 @@ export default function App() {
   const [openCreateGroupShortcut, setOpenCreateGroupShortcut] = useState(false);
   const [cameraFullscreen, setCameraFullscreen] = useState(false);
   const [reelsFullscreen, setReelsFullscreen] = useState(true);
-  const [incomingCall, setIncomingCall] = useState<{
-    callId: string;
-    callType: 'voice' | 'video';
-    fromUserId: string;
-    fromName: string;
-    fromAvatar: string;
-    sdp: RTCSessionDescriptionInit;
-  } | null>(null);
+  const [incomingCall, setIncomingCall] = useState<IncomingCallOffer | null>(null);
+  const [callHistoryRefreshKey, setCallHistoryRefreshKey] = useState(0);
 
   const [toast, setToast] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -392,9 +389,48 @@ export default function App() {
     }
   }
 
-  function notify(msg: string) {
+  const notify = useCallback((msg: string) => {
     setToast(msg);
-  }
+  }, []);
+
+  const handleClearIncomingCall = useCallback(() => {
+    setIncomingCall(null);
+  }, []);
+
+  const handleRequireAuthForCall = useCallback(() => {
+    setAuthModalTab('password');
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleUnlockForCall = useCallback(() => {
+    setActiveView('store');
+  }, []);
+
+  const handleWsReconnectRequest = useCallback(() => {
+    setWsReconnectTick((t) => t + 1);
+  }, []);
+
+  const handleCallEndedRefresh = useCallback(() => {
+    setCallHistoryRefreshKey((k) => k + 1);
+  }, []);
+
+  const globalCall = useGlobalCall({
+    currentUser,
+    ws: wsState,
+    incomingCall,
+    onClearIncomingCall: handleClearIncomingCall,
+    onRequireAuth: handleRequireAuthForCall,
+    onUnlockClick: handleUnlockForCall,
+    onNotify: notify,
+    onRequestWsReconnect: handleWsReconnectRequest,
+    onCallEnded: handleCallEndedRefresh,
+  });
+
+  useEffect(() => {
+    if (globalCall.activeCall && !globalCall.callMinimized) {
+      globalCall.setCallMinimized(true);
+    }
+  }, [activeView]);
 
   async function checkForLiveAppUpdate(manual = false) {
     try {
@@ -1044,7 +1080,6 @@ export default function App() {
               requireInteraction: true,
             }
           );
-          setActiveView('chats');
         } else if (event === 'call:ice' && payload.candidate) {
           const cid = String(payload.callId || '');
           if (cid) {
@@ -1662,8 +1697,8 @@ export default function App() {
           initialTab={chatInitialTab}
           openCreateGroupOnMount={openCreateGroupShortcut}
           onConsumeGroupShortcut={() => setOpenCreateGroupShortcut(false)}
-          incomingCall={incomingCall}
-          onClearIncomingCall={() => setIncomingCall(null)}
+          onStartCall={globalCall.startWebRtcCall}
+          callHistoryRefreshKey={callHistoryRefreshKey}
           onUnlockClick={() => setActiveView('store')}
           onNotify={notify}
           onRequireAuth={() => {
@@ -2158,6 +2193,30 @@ export default function App() {
           setPendingUpdate(null);
           setPendingApkUpdate(null);
         }}
+      />
+
+      <GlobalCallOverlay
+        incomingCall={incomingCall}
+        activeCall={globalCall.activeCall}
+        callMinimized={globalCall.callMinimized}
+        callSec={globalCall.callSec}
+        micMuted={globalCall.micMuted}
+        camOff={globalCall.camOff}
+        speakerOn={globalCall.speakerOn}
+        facingMode={globalCall.facingMode}
+        hasBottomNav={!hideOuterChrome}
+        localVideoRef={globalCall.localVideoRef}
+        remoteVideoRef={globalCall.remoteVideoRef}
+        remoteAudioRef={globalCall.remoteAudioRef}
+        onAcceptIncoming={globalCall.acceptIncomingCall}
+        onRejectIncoming={globalCall.rejectIncomingCall}
+        onMinimizeCall={() => globalCall.setCallMinimized(true)}
+        onExpandCall={() => globalCall.setCallMinimized(false)}
+        onEndCall={globalCall.endActiveCall}
+        onToggleMic={globalCall.toggleMic}
+        onToggleCam={globalCall.toggleCam}
+        onSwitchCamera={globalCall.switchCamera}
+        onToggleSpeaker={globalCall.toggleSpeaker}
       />
 
       {toast && (

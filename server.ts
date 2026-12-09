@@ -194,6 +194,36 @@ async function startServer() {
   app.get('/download-apk', handleApkDownload);
   app.get('/api/apk/download', handleApkDownload);
 
+  const handlePromoVideoDownload = (_req: express.Request, res: express.Response) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'public', 'vibe-tribe-promo-55s.mp4'),
+      path.resolve(process.cwd(), 'dist', 'vibe-tribe-promo-55s.mp4'),
+    ];
+    const mp4Path = candidates.find((p) => fs.existsSync(p));
+    if (mp4Path) {
+      res.download(mp4Path, 'VIBE-TRIBE-Pro-Promo-55s.mp4');
+      return;
+    }
+    res.status(404).json({ error: 'Promo video file not found.' });
+  };
+  app.get('/download-promo-video', handlePromoVideoDownload);
+  app.get('/api/promo-video/download', handlePromoVideoDownload);
+
+  const handlePromoVideo2Download = (_req: express.Request, res: express.Response) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'public', 'vibe-tribe-promo-2-50s.mp4'),
+      path.resolve(process.cwd(), 'dist', 'vibe-tribe-promo-2-50s.mp4'),
+    ];
+    const mp4Path = candidates.find((p) => fs.existsSync(p));
+    if (mp4Path) {
+      res.download(mp4Path, 'VIBE-TRIBE-Creator-Reel-2-50s.mp4');
+      return;
+    }
+    res.status(404).json({ error: 'Promo video 2 file not found.' });
+  };
+  app.get('/download-promo-video-2', handlePromoVideo2Download);
+  app.get('/api/promo-video/download-2', handlePromoVideo2Download);
+
   app.get('/api/app-version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');

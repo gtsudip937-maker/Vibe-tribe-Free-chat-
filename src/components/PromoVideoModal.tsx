@@ -24,11 +24,59 @@ interface PromoVideoModalProps {
   onNotify: (msg: string) => void;
 }
 
+type ReelVariant = 1 | 2;
+
 const WIDTH = 1080;
 const HEIGHT = 1920;
-const SCENE_COUNT = 9;
-const SCENE_MS = 5000;
-const DURATION_MS = SCENE_COUNT * SCENE_MS; // 45 seconds
+
+const REEL_1_STARTS_MS = [0, 7391, 13983, 21183, 28065, 33482, 38728, 43839, 49107, 55548];
+const REEL_1_DURATION_MS = 55548; // ~55.5 seconds synced with male studio voiceover
+const REEL_1_CAPTIONS = [
+  'India’s Next-Gen Social Creator Platform · VIBE TRIBE',
+  'Share Photos, Tags, Mentions & Live Creator Profiles',
+  'Nonstop Short Reels & 24-Hour Stories at Full Speed',
+  'Pro Snap Studio · Live Cinema Filters, AR Frames & Stickers',
+  'Real-Time Private Chats, Voice Notes & Group Communities',
+  'Crystal-Clear HD Voice & Live Video Calls · Zero Lag',
+  'Verified Blue Tick, Creator Store & 22 Indian Languages',
+  'Built-In App Lock PIN, Fast OTP & Android APK v1.2.0',
+  'Join Now · vibe-tribe-3or6.onrender.com/download-apk',
+];
+
+const REEL_2_STARTS_MS = [0, 4976, 13425, 20948, 28089, 34091, 42568, 49848];
+const REEL_2_DURATION_MS = 49848; // ~49.8 seconds synced with female creator voiceover
+const REEL_2_CAPTIONS = [
+  'Tired of Boring Feeds? Meet VIBE TRIBE — Fresh & Fast!',
+  'Snap Studio: 100+ Cinema Filters & Smart Color Grading',
+  'Viral Short Reels, 24h Stories & Trending Vibes Daily',
+  'Free HD Voice & Video Calls With Zero Extra Charges',
+  'Instant Voice Notes, Reply Threads & Emoji Reactions',
+  'VIP Verified Blue Tick & Profile Visitors · From ₹19',
+  'Download Free Android APK · Link in Bio @vibetribefoundation',
+];
+
+function getReelDuration(variant: ReelVariant): number {
+  return variant === 1 ? REEL_1_DURATION_MS : REEL_2_DURATION_MS;
+}
+
+function getSceneTiming(
+  safeElapsed: number,
+  startsMs: number[]
+): { sceneIndex: number; sceneLocal: number } {
+  const count = startsMs.length - 1;
+  for (let i = 0; i < count; i++) {
+    const start = startsMs[i];
+    const end = startsMs[i + 1];
+    if (safeElapsed < end || i === count - 1) {
+      const span = Math.max(1, end - start);
+      return {
+        sceneIndex: i,
+        sceneLocal: Math.max(0, Math.min(1, (safeElapsed - start) / span)),
+      };
+    }
+  }
+  return { sceneIndex: 0, sceneLocal: 0 };
+}
 
 interface LoadedPromoAssets {
   logo: HTMLImageElement | null;
@@ -144,14 +192,20 @@ function renderPromoFrame(
   ctx: CanvasRenderingContext2D,
   elapsedMs: number,
   assets: LoadedPromoAssets,
-  downloadHost: string
+  downloadHost: string,
+  variant: ReelVariant = 1
 ) {
+  if (variant === 2) {
+    renderPromoReel2Frame(ctx, elapsedMs, assets, downloadHost);
+    return;
+  }
+  const SCENE_COUNT = REEL_1_STARTS_MS.length - 1;
+  const DURATION_MS = REEL_1_DURATION_MS;
   const safeElapsed = Math.max(0, elapsedMs % DURATION_MS);
   const t = safeElapsed / DURATION_MS;
-  const sceneIndex = Math.min(SCENE_COUNT - 1, Math.floor(safeElapsed / SCENE_MS));
-  const sceneLocal = (safeElapsed % SCENE_MS) / SCENE_MS;
-  const enter = easeOutCubic(Math.min(1, sceneLocal / 0.28));
-  const exitFade = sceneLocal > 0.88 ? Math.max(0, (1 - sceneLocal) / 0.12) : 1;
+  const { sceneIndex, sceneLocal } = getSceneTiming(safeElapsed, REEL_1_STARTS_MS);
+  const enter = easeOutCubic(Math.min(1, sceneLocal / 0.22));
+  const exitFade = sceneLocal > 0.9 ? Math.max(0, (1 - sceneLocal) / 0.1) : 1;
   const alpha = sceneIndex === 0 && sceneLocal < 0.3 ? 1 : enter * exitFade;
 
   // Dynamic deep midnight gradient per chapter
@@ -192,13 +246,14 @@ function renderPromoFrame(
   ctx.fillStyle = radial2;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-  // Top Header + 9 Story Progress Segments (45s)
+  // Top Header + 9 Story Progress Segments (55s)
   ctx.save();
   ctx.fillStyle = 'rgba(255,255,255,0.82)';
   ctx.font = '700 28px sans-serif';
   ctx.textAlign = 'center';
   const secNum = String(Math.floor(safeElapsed / 1000) + 1).padStart(2, '0');
-  ctx.fillText(`VIBE TRIBE · OFFICIAL REEL · 0:${secNum} / 0:45`, WIDTH / 2, 118);
+  const totalSec = String(Math.round(DURATION_MS / 1000)).padStart(2, '0');
+  ctx.fillText(`VIBE TRIBE · OFFICIAL REEL · 0:${secNum} / 0:${totalSec}`, WIDTH / 2, 118);
 
   const barWidth = 96;
   const barGap = 12;
@@ -569,11 +624,420 @@ function renderPromoFrame(
   }
   ctx.restore();
 
-  // Persistent Bottom Watermark Strip
+  // Broadcast Voiceover Caption Pill + Equalizer Waveform + Watermark Strip
+  ctx.save();
+  const caption = REEL_1_CAPTIONS[sceneIndex] || REEL_1_CAPTIONS[0];
+  ctx.fillStyle = 'rgba(10, 8, 24, 0.72)';
+  drawRoundedRect(ctx, 84, HEIGHT - 285, WIDTH - 168, 76, 38);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 72, 153, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.textAlign = 'center';
+  ctx.font = '700 27px sans-serif';
+  ctx.fillText(caption, WIDTH / 2, HEIGHT - 238);
+
+  // Subtle voiceover equalizer bars
+  const barCount = 18;
+  const eqGap = 10;
+  const eqW = 8;
+  const eqStart = (WIDTH - (barCount * eqW + (barCount - 1) * eqGap)) / 2;
+  for (let b = 0; b < barCount; b++) {
+    const wave =
+      0.35 +
+      0.65 * Math.abs(Math.sin((safeElapsed / 140) + b * 0.65) * Math.cos((safeElapsed / 230) - b * 0.3));
+    const bh = 10 + wave * 28;
+    const bx = eqStart + b * (eqW + eqGap);
+    const by = HEIGHT - 154 - bh / 2;
+    const eqGrad = ctx.createLinearGradient(0, by, 0, by + bh);
+    eqGrad.addColorStop(0, '#EC4899');
+    eqGrad.addColorStop(1, '#8B5CF6');
+    ctx.fillStyle = eqGrad;
+    drawRoundedRect(ctx, bx, by, eqW, bh, 4);
+    ctx.fill();
+  }
+
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
   ctx.textAlign = 'center';
   ctx.font = '600 28px sans-serif';
-  ctx.fillText(`${downloadHost} · Your World, Your People`, WIDTH / 2, HEIGHT - 96);
+  ctx.fillText(`${downloadHost} · Your World, Your People`, WIDTH / 2, HEIGHT - 84);
+  ctx.restore();
+}
+
+function renderPromoReel2Frame(
+  ctx: CanvasRenderingContext2D,
+  elapsedMs: number,
+  assets: LoadedPromoAssets,
+  downloadHost: string
+) {
+  const SCENE_COUNT = REEL_2_STARTS_MS.length - 1;
+  const DURATION_MS = REEL_2_DURATION_MS;
+  const safeElapsed = Math.max(0, elapsedMs % DURATION_MS);
+  const t = safeElapsed / DURATION_MS;
+  const { sceneIndex, sceneLocal } = getSceneTiming(safeElapsed, REEL_2_STARTS_MS);
+  const enter = easeOutCubic(Math.min(1, sceneLocal / 0.2));
+  const exitFade = sceneLocal > 0.9 ? Math.max(0, (1 - sceneLocal) / 0.1) : 1;
+  const alpha = sceneIndex === 0 && sceneLocal < 0.25 ? 1 : enter * exitFade;
+
+  // Reel #2: Sunset Magenta / Electric Cyan / Royal Amber aesthetic
+  const palettes: Array<[string, string, string]> = [
+    ['#0D0417', '#350B42', '#10041C'],
+    ['#041321', '#0F294D', '#060A18'],
+    ['#1A0521', '#450E3F', '#0B0415'],
+    ['#04171A', '#0A3B3D', '#050C14'],
+    ['#120829', '#2C1354', '#080518'],
+    ['#1A1004', '#3E2208', '#0C0806'],
+    ['#100521', '#380C4A', '#080414'],
+  ];
+  const pal = palettes[sceneIndex] || palettes[0];
+  const bg = ctx.createLinearGradient(0, 0, WIDTH, HEIGHT);
+  bg.addColorStop(0, pal[0]);
+  bg.addColorStop(0.55, pal[1]);
+  bg.addColorStop(1, pal[2]);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  // Diagonal kinetic neon aura beams
+  ctx.save();
+  const beam1 = ctx.createRadialGradient(
+    WIDTH * (0.2 + 0.6 * Math.abs(Math.sin(t * Math.PI * 3))),
+    HEIGHT * 0.22,
+    20,
+    WIDTH * 0.5,
+    HEIGHT * 0.35,
+    620
+  );
+  beam1.addColorStop(0, 'rgba(6, 182, 212, 0.28)');
+  beam1.addColorStop(1, 'rgba(6, 182, 212, 0)');
+  ctx.fillStyle = beam1;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  const beam2 = ctx.createRadialGradient(
+    WIDTH * (0.8 - 0.5 * Math.cos(t * Math.PI * 2)),
+    HEIGHT * 0.74,
+    20,
+    WIDTH * 0.5,
+    HEIGHT * 0.72,
+    580
+  );
+  beam2.addColorStop(0, 'rgba(244, 63, 94, 0.28)');
+  beam2.addColorStop(1, 'rgba(244, 63, 94, 0)');
+  ctx.fillStyle = beam2;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.restore();
+
+  // Top Header + 7 Segmented Reel Progress Bars
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.font = '700 28px sans-serif';
+  ctx.textAlign = 'center';
+  const secNum = String(Math.floor(safeElapsed / 1000) + 1).padStart(2, '0');
+  const totalSec = String(Math.round(DURATION_MS / 1000)).padStart(2, '0');
+  ctx.fillText(`VIBE TRIBE · CREATOR EDITION · 0:${secNum} / 0:${totalSec}`, WIDTH / 2, 118);
+
+  const barWidth = 124;
+  const barGap = 14;
+  const startX = (WIDTH - (barWidth * SCENE_COUNT + barGap * (SCENE_COUNT - 1))) / 2;
+  for (let i = 0; i < SCENE_COUNT; i++) {
+    const bx = startX + i * (barWidth + barGap);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    drawRoundedRect(ctx, bx, 152, barWidth, 9, 4.5);
+    ctx.fill();
+    const fillRatio = i < sceneIndex ? 1 : i === sceneIndex ? sceneLocal : 0;
+    if (fillRatio > 0) {
+      const segGrad = ctx.createLinearGradient(bx, 0, bx + barWidth, 0);
+      segGrad.addColorStop(0, '#06B6D4');
+      segGrad.addColorStop(0.5, '#EC4899');
+      segGrad.addColorStop(1, '#F59E0B');
+      ctx.fillStyle = segGrad;
+      drawRoundedRect(ctx, bx, 152, barWidth * fillRatio, 9, 4.5);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const ySlide = (1 - enter) * 42;
+
+  if (sceneIndex === 0) {
+    // Bold Viral Hook
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
+    drawRoundedRect(ctx, 210, 275 + ySlide, WIDTH - 420, 74, 37);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 113, 133, 0.7)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.fillStyle = '#FDA4AF';
+    ctx.font = '800 32px sans-serif';
+    ctx.fillText('🔥 TIRED OF BORING SOCIAL APPS?', WIDTH / 2, 323 + ySlide);
+
+    const cx = WIDTH / 2;
+    const cy = 670 + ySlide;
+    for (let r = 0; r < 3; r++) {
+      const pulse = (sceneLocal * 1.8 + r * 0.33) % 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 175 + pulse * 195, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(6, 182, 212, ${(1 - pulse) * 0.55})`;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+    }
+    drawCoverImage(ctx, assets.logo, cx - 165, cy - 165, 330, 330, 78, 1 + 0.05 * sceneLocal);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 104px sans-serif';
+    ctx.fillText('SWITCH TO', WIDTH / 2, 1020 + ySlide);
+
+    const titleGrad = ctx.createLinearGradient(240, 1040, WIDTH - 240, 1140);
+    titleGrad.addColorStop(0, '#22D3EE');
+    titleGrad.addColorStop(0.5, '#F472B6');
+    titleGrad.addColorStop(1, '#FBBF24');
+    ctx.fillStyle = titleGrad;
+    ctx.font = '900 116px sans-serif';
+    ctx.fillText('VIBE TRIBE', WIDTH / 2, 1145 + ySlide);
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '600 36px sans-serif';
+    ctx.fillText('India’s Fresh Creator Hub · Built for Real Vibes', WIDTH / 2, 1255 + ySlide);
+  } else if (sceneIndex === 1) {
+    // 100+ Filters & AI Snap Studio
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#22D3EE';
+    ctx.font = '800 44px sans-serif';
+    ctx.fillText('✨ SNAP STUDIO PRO', WIDTH / 2, 300 + ySlide);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 78px sans-serif';
+    ctx.fillText('100+ Live Filters', WIDTH / 2, 390 + ySlide);
+
+    drawCoverImage(ctx, assets.studio, 110, 465 + ySlide, WIDTH - 220, 740, 48, 1.02 + sceneLocal * 0.08);
+
+    // Floating Preset Chips Row
+    const presets = ['Velvet Noir', 'Tokyo Neon', 'Golden Glow', 'Cine Teal'];
+    presets.forEach((p, idx) => {
+      const px = 115 + idx * 218;
+      const active = Math.floor(sceneLocal * presets.length) === idx;
+      ctx.fillStyle = active ? '#06B6D4' : '#131C38';
+      drawRoundedRect(ctx, px, 1255 + ySlide, 202, 74, 37);
+      ctx.fill();
+      ctx.fillStyle = active ? '#04121F' : '#E2E8F0';
+      ctx.font = '800 25px sans-serif';
+      ctx.fillText(p, px + 101, 1301 + ySlide);
+    });
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('Smart AI Color Grading · Zero Extra Apps Needed', WIDTH / 2, 1415 + ySlide);
+  } else if (sceneIndex === 2) {
+    // Viral Short Reels & Stories
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#F472B6';
+    ctx.font = '800 44px sans-serif';
+    ctx.fillText('🎬 NONSTOP ENTERTAINMENT', WIDTH / 2, 300 + ySlide);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 76px sans-serif';
+    ctx.fillText('Short Reels & Stories', WIDTH / 2, 390 + ySlide);
+
+    const cards = [
+      { card: assets.skyline, av: assets.ananya, handle: '@ananya.sen', x: 90, yOff: 30 },
+      { card: assets.hero, av: assets.kabir, handle: '@kabir_vibes', x: 385, yOff: 0 },
+      { card: assets.studio, av: assets.aarav, handle: '@aarav.lens', x: 680, yOff: 30 },
+    ];
+    cards.forEach((c) => {
+      const cy = 485 + c.yOff + ySlide;
+      drawCoverImage(ctx, c.card, c.x, cy, 310, 680, 38, 1.04 + sceneLocal * 0.05);
+      drawCircularAvatar(ctx, c.av, c.x + 155, cy + 560, 44, true);
+      ctx.fillStyle = 'rgba(10, 8, 24, 0.85)';
+      drawRoundedRect(ctx, c.x + 35, cy + 615, 240, 46, 23);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 24px sans-serif';
+      ctx.fillText(c.handle, c.x + 155, cy + 646);
+    });
+
+    ctx.fillStyle = '#FDE68A';
+    ctx.font = '700 36px sans-serif';
+    ctx.fillText('Share 24h Stories · Trending Music · Discover Creators', WIDTH / 2, 1345 + ySlide);
+  } else if (sceneIndex === 3) {
+    // Free Crystal-Clear HD Calls
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#34D399';
+    ctx.font = '800 44px sans-serif';
+    ctx.fillText('📞 ZERO EXTRA CHARGES', WIDTH / 2, 300 + ySlide);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 76px sans-serif';
+    ctx.fillText('HD Voice & Video Calls', WIDTH / 2, 390 + ySlide);
+
+    drawCoverImage(ctx, assets.ananya, 110, 495 + ySlide, 415, 650, 44, 1.03);
+    drawCoverImage(ctx, assets.aarav, 555, 495 + ySlide, 415, 650, 44, 1.03);
+
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.25)';
+    drawRoundedRect(ctx, 210, 1210 + ySlide, WIDTH - 420, 86, 43);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#6EE7B7';
+    ctx.font = '800 34px monospace';
+    ctx.fillText('● ENCRYPTED HD VIDEO · 60 FPS', WIDTH / 2, 1265 + ySlide);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('Live Incoming Ringtone Even Outside App', WIDTH / 2, 1390 + ySlide);
+  } else if (sceneIndex === 4) {
+    // Smart Chat, Voice Notes & Emoji Reactions
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#A78BFA';
+    ctx.font = '800 44px sans-serif';
+    ctx.fillText('💬 REAL-TIME MESSAGING', WIDTH / 2, 300 + ySlide);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 76px sans-serif';
+    ctx.fillText('Voice Notes & Reactions', WIDTH / 2, 390 + ySlide);
+
+    const msgs = [
+      { left: true, av: assets.kabir, text: 'Bro new Reel filter is insane! 🔥😍', y: 530 },
+      { left: false, av: assets.ananya, text: '🎙 Voice Note · 0:14  ılıllıılllı', y: 710 },
+      { left: true, av: assets.kabir, text: '❤️ 😂 🔥  Reacted instantly!', y: 890 },
+      { left: false, av: assets.ananya, text: 'Group call at 9 PM on VIBE TRIBE!', y: 1070 },
+    ];
+    msgs.forEach((m, idx) => {
+      const appear = easeOutCubic(Math.max(0, Math.min(1, (sceneLocal - idx * 0.14) / 0.24)));
+      ctx.save();
+      ctx.globalAlpha = appear * alpha;
+      const bw = 720;
+      const bh = 128;
+      const bx = m.left ? 185 : WIDTH - 185 - bw;
+      drawCircularAvatar(ctx, m.av, m.left ? 115 : WIDTH - 115, m.y + 64 + ySlide, 44, false);
+      ctx.fillStyle = m.left ? '#1D183C' : '#BE185D';
+      drawRoundedRect(ctx, bx, m.y + ySlide, bw, bh, 36);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 32px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(m.text, bx + 36, m.y + 76 + ySlide);
+      ctx.restore();
+    });
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '600 34px sans-serif';
+    ctx.fillText('Reply Threads · GIFs · Live Read Receipts', WIDTH / 2, 1345 + ySlide);
+  } else if (sceneIndex === 5) {
+    // VIP Blue Tick & Profile Visitors From ₹19
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = '800 44px sans-serif';
+    ctx.fillText('👑 STAND OUT LIKE A STAR', WIDTH / 2, 300 + ySlide);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 76px sans-serif';
+    ctx.fillText('VIP Blue Tick · From ₹19', WIDTH / 2, 390 + ySlide);
+
+    const cx = 120;
+    const cy = 500 + ySlide;
+    ctx.fillStyle = '#18102A';
+    drawRoundedRect(ctx, cx, cy, WIDTH - 240, 740, 48);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    drawCircularAvatar(ctx, assets.ananya, WIDTH / 2, cy + 140, 84, true);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = '800 42px sans-serif';
+    ctx.fillText('✓ VERIFIED VIP CREATOR', WIDTH / 2, cy + 285);
+
+    const perks = [
+      '✓ Official Blue Badge Across Profile & Reels',
+      '✓ See Exactly Who Viewed Your Profile',
+      '✓ Custom Neon Profile Frames & Themes',
+      '✓ Plans Starting At Just ₹19 Only',
+    ];
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '600 32px sans-serif';
+    perks.forEach((p, i) => {
+      ctx.fillText(p, cx + 64, cy + 385 + i * 82);
+    });
+  } else {
+    // Viral Download CTA
+    ctx.textAlign = 'center';
+    drawCoverImage(ctx, assets.logo, WIDTH / 2 - 135, 320 + ySlide, 270, 270, 64, 1 + 0.05 * sceneLocal);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 88px sans-serif';
+    ctx.fillText('JOIN VIBE TRIBE', WIDTH / 2, 710 + ySlide);
+
+    ctx.fillStyle = '#22D3EE';
+    ctx.font = '700 44px sans-serif';
+    ctx.fillText('Download Free Android APK Today!', WIDTH / 2, 795 + ySlide);
+
+    drawCircularAvatar(ctx, assets.ananya, WIDTH / 2 - 140, 935 + ySlide, 54);
+    drawCircularAvatar(ctx, assets.kabir, WIDTH / 2, 935 + ySlide, 54);
+    drawCircularAvatar(ctx, assets.aarav, WIDTH / 2 + 140, 935 + ySlide, 54);
+
+    const btnGrad = ctx.createLinearGradient(130, 1065, WIDTH - 130, 1235);
+    btnGrad.addColorStop(0, '#06B6D4');
+    btnGrad.addColorStop(0.5, '#EC4899');
+    btnGrad.addColorStop(1, '#F59E0B');
+    ctx.fillStyle = btnGrad;
+    drawRoundedRect(ctx, 130, 1065 + ySlide, WIDTH - 260, 166, 44);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 44px sans-serif';
+    ctx.fillText('⬇  GET FREE APK IN BIO', WIDTH / 2, 1165 + ySlide);
+
+    ctx.fillStyle = '#FDE68A';
+    ctx.font = '700 32px monospace';
+    ctx.fillText(`${downloadHost}/download-apk`, WIDTH / 2, 1335 + ySlide);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '600 32px sans-serif';
+    ctx.fillText('Follow @vibetribefoundation · Built by Sudip Dutta', WIDTH / 2, 1420 + ySlide);
+  }
+  ctx.restore();
+
+  // Caption + Equalizer + Footer
+  ctx.save();
+  const caption = REEL_2_CAPTIONS[sceneIndex] || REEL_2_CAPTIONS[0];
+  ctx.fillStyle = 'rgba(8, 12, 28, 0.78)';
+  drawRoundedRect(ctx, 84, HEIGHT - 285, WIDTH - 168, 76, 38);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.textAlign = 'center';
+  ctx.font = '700 27px sans-serif';
+  ctx.fillText(caption, WIDTH / 2, HEIGHT - 238);
+
+  const barCount = 18;
+  const eqGap = 10;
+  const eqW = 8;
+  const eqStart = (WIDTH - (barCount * eqW + (barCount - 1) * eqGap)) / 2;
+  for (let b = 0; b < barCount; b++) {
+    const wave =
+      0.35 +
+      0.65 * Math.abs(Math.sin((safeElapsed / 120) + b * 0.7) * Math.cos((safeElapsed / 195) - b * 0.35));
+    const bh = 10 + wave * 30;
+    const bx = eqStart + b * (eqW + eqGap);
+    const by = HEIGHT - 154 - bh / 2;
+    const eqGrad = ctx.createLinearGradient(0, by, 0, by + bh);
+    eqGrad.addColorStop(0, '#22D3EE');
+    eqGrad.addColorStop(1, '#F472B6');
+    ctx.fillStyle = eqGrad;
+    drawRoundedRect(ctx, bx, by, eqW, bh, 4);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = 'rgba(255,255,255,0.76)';
+  ctx.textAlign = 'center';
+  ctx.font = '600 28px sans-serif';
+  ctx.fillText(`${downloadHost} · Your World, Your People`, WIDTH / 2, HEIGHT - 84);
+  ctx.restore();
 }
 
 export function PromoVideoModal({
@@ -596,12 +1060,15 @@ export function PromoVideoModal({
   const lastFrameTimeRef = useRef<number>(0);
   const elapsedRef = useRef<number>(0);
 
+  const [reelVariant, setReelVariant] = useState<ReelVariant>(1);
   const [playing, setPlaying] = useState(true);
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [progressPct, setProgressPct] = useState(0);
   const [recording, setRecording] = useState(false);
   const [recordProgressPct, setRecordProgressPct] = useState(0);
   const [exportedVideo, setExportedVideo] = useState<{ blob: Blob; url: string } | null>(null);
+
+  const activeDurationMs = getReelDuration(reelVariant);
 
   const cleanHost = (() => {
     try {
@@ -653,54 +1120,73 @@ export function PromoVideoModal({
     };
   }, [exportedVideo]);
 
-  // Subtle synth chord loop while playing (if user has music enabled)
+  // Live preview voiceover + subtle background chord loop
   useEffect(() => {
     if (!open || !playing || !musicEnabled || recording) return;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+
+    const voiceSrcUrl = reelVariant === 1 ? '/promo-voiceover.mp3' : '/promo-voiceover-2.mp3';
+    const voiceAudio = new Audio(voiceSrcUrl);
+    voiceAudio.volume = 0.95;
+    voiceAudio.currentTime = Math.max(
+      0,
+      Math.min(Math.floor(activeDurationMs / 1000) - 1, elapsedRef.current / 1000)
+    );
+    voiceAudio.play().catch(() => {});
 
     let ctx: AudioContext | null = null;
-    try {
-      ctx = new AudioCtx();
-    } catch {
-      return;
+    let timer: number | null = null;
+    if (AudioCtx) {
+      try {
+        ctx = new AudioCtx();
+        const notes =
+          reelVariant === 1
+            ? [261.63, 329.63, 392.0, 493.88, 392.0, 329.63, 293.66, 349.23, 440.0, 523.25]
+            : [174.61, 207.65, 261.63, 311.13, 392.0, 311.13, 261.63, 207.65];
+        let step = 0;
+        timer = window.setInterval(() => {
+          if (!ctx || ctx.state === 'closed') return;
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+          try {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.value = notes[step % notes.length];
+            step += 1;
+            const now = ctx.currentTime;
+            gain.gain.setValueAtTime(0.0005, now);
+            gain.gain.exponentialRampToValueAtTime(0.025, now + 0.04);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.44);
+          } catch {
+            // Ignore audio policy blocks
+          }
+        }, 500);
+      } catch {
+        ctx = null;
+      }
     }
 
-    const notes = [261.63, 329.63, 392.0, 493.88, 392.0, 329.63, 293.66, 349.23, 440.0, 523.25];
-    let step = 0;
-    const timer = window.setInterval(() => {
-      if (!ctx || ctx.state === 'closed') return;
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      try {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.value = notes[step % notes.length];
-        step += 1;
-        const now = ctx.currentTime;
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.exponentialRampToValueAtTime(0.05, now + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.44);
-      } catch {
-        // Ignore audio policy blocks
-      }
-    }, 500);
-
     return () => {
-      window.clearInterval(timer);
+      try {
+        voiceAudio.pause();
+        voiceAudio.src = '';
+      } catch {
+        // Ignore cleanup
+      }
+      if (timer !== null) window.clearInterval(timer);
       ctx?.close().catch(() => {});
     };
-  }, [open, playing, musicEnabled, recording]);
+  }, [open, playing, musicEnabled, recording, reelVariant, activeDurationMs]);
 
-  // Animation render loop
+  // Animation render loop + deterministic frame hook for lossless high-FPS export
   useEffect(() => {
     if (!open || recording) return;
     const canvas = canvasRef.current;
@@ -708,29 +1194,50 @@ export function PromoVideoModal({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    renderPromoFrame(ctx, elapsedRef.current, assetsRef.current, cleanHost);
-    if (!playing) return;
+    const w = window as unknown as {
+      __vibeRenderPromoAtMs?: (ms: number, variantOverride?: ReelVariant) => string;
+    };
+    w.__vibeRenderPromoAtMs = (ms: number, variantOverride?: ReelVariant) => {
+      const targetVariant = variantOverride ?? reelVariant;
+      renderPromoFrame(ctx, ms, assetsRef.current, cleanHost, targetVariant);
+      return canvas.toDataURL('image/jpeg', 0.92);
+    };
+
+    renderPromoFrame(ctx, elapsedRef.current, assetsRef.current, cleanHost, reelVariant);
+    if (!playing) {
+      return () => {
+        delete w.__vibeRenderPromoAtMs;
+      };
+    }
 
     lastFrameTimeRef.current = performance.now();
     const tick = (now: number) => {
       const dt = Math.min(100, now - lastFrameTimeRef.current);
       lastFrameTimeRef.current = now;
-      elapsedRef.current = (elapsedRef.current + dt) % DURATION_MS;
-      renderPromoFrame(ctx, elapsedRef.current, assetsRef.current, cleanHost);
-      setProgressPct(Math.round((elapsedRef.current / DURATION_MS) * 100));
+      elapsedRef.current = (elapsedRef.current + dt) % activeDurationMs;
+      renderPromoFrame(ctx, elapsedRef.current, assetsRef.current, cleanHost, reelVariant);
+      setProgressPct(Math.round((elapsedRef.current / activeDurationMs) * 100));
       rafRef.current = window.requestAnimationFrame(tick);
     };
 
     rafRef.current = window.requestAnimationFrame(tick);
     return () => {
+      delete w.__vibeRenderPromoAtMs;
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
     };
-  }, [open, playing, recording, cleanHost]);
+  }, [open, playing, recording, cleanHost, reelVariant, activeDurationMs]);
 
   if (!open) return null;
+
+  function switchReel(next: ReelVariant) {
+    if (recording || next === reelVariant) return;
+    elapsedRef.current = 0;
+    setProgressPct(0);
+    setReelVariant(next);
+  }
 
   async function handleExportVideo() {
     if (recording) return;
@@ -749,6 +1256,9 @@ export function PromoVideoModal({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const targetVariant = reelVariant;
+    const targetDuration = getReelDuration(targetVariant);
+
     setRecording(true);
     setRecordProgressPct(0);
 
@@ -760,15 +1270,37 @@ export function PromoVideoModal({
       if (musicEnabled && window.AudioContext) {
         exportAudioCtx = new AudioContext();
         const dest = exportAudioCtx.createMediaStreamDestination();
-        const beatNotes = [261.63, 329.63, 392.0, 493.88, 392.0, 329.63, 293.66, 349.23, 440.0, 523.25];
-        for (let idx = 0; idx < 90; idx++) {
+
+        try {
+          const voiceUrl = targetVariant === 1 ? '/promo-voiceover.mp3' : '/promo-voiceover-2.mp3';
+          const voiceResp = await fetch(voiceUrl);
+          if (voiceResp.ok) {
+            const voiceBuf = await exportAudioCtx.decodeAudioData(await voiceResp.arrayBuffer());
+            const voiceSrc = exportAudioCtx.createBufferSource();
+            voiceSrc.buffer = voiceBuf;
+            const voiceGain = exportAudioCtx.createGain();
+            voiceGain.gain.value = 1.0;
+            voiceSrc.connect(voiceGain);
+            voiceGain.connect(dest);
+            voiceSrc.start(exportAudioCtx.currentTime);
+          }
+        } catch {
+          // Proceed with synth beat if voice fetch fails
+        }
+
+        const beatNotes =
+          targetVariant === 1
+            ? [261.63, 329.63, 392.0, 493.88, 392.0, 329.63, 293.66, 349.23, 440.0, 523.25]
+            : [174.61, 207.65, 261.63, 311.13, 392.0, 311.13, 261.63, 207.65];
+        const totalSteps = Math.ceil(targetDuration / 500);
+        for (let idx = 0; idx < totalSteps; idx++) {
           const tSec = idx * 0.5;
           const osc = exportAudioCtx.createOscillator();
           const gain = exportAudioCtx.createGain();
           osc.type = 'triangle';
           osc.frequency.value = beatNotes[idx % beatNotes.length];
           gain.gain.setValueAtTime(0.0001, exportAudioCtx.currentTime + tSec);
-          gain.gain.exponentialRampToValueAtTime(0.06, exportAudioCtx.currentTime + tSec + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.025, exportAudioCtx.currentTime + tSec + 0.04);
           gain.gain.exponentialRampToValueAtTime(0.0001, exportAudioCtx.currentTime + tSec + 0.44);
           osc.connect(gain);
           gain.connect(dest);
@@ -789,7 +1321,7 @@ export function PromoVideoModal({
     const chunks: BlobPart[] = [];
     const recorder = new MediaRecorder(combinedStream, {
       mimeType,
-      videoBitsPerSecond: 3_500_000,
+      videoBitsPerSecond: 4_000_000,
     });
 
     recorder.ondataavailable = (ev) => {
@@ -807,12 +1339,12 @@ export function PromoVideoModal({
 
     const stepRecord = (now: number) => {
       const elapsed = now - startAt;
-      renderPromoFrame(ctx, Math.min(elapsed, DURATION_MS - 1), assetsRef.current, cleanHost);
-      const pct = Math.min(100, Math.round((elapsed / DURATION_MS) * 100));
+      renderPromoFrame(ctx, Math.min(elapsed, targetDuration - 1), assetsRef.current, cleanHost, targetVariant);
+      const pct = Math.min(100, Math.round((elapsed / targetDuration) * 100));
       setRecordProgressPct(pct);
       setProgressPct(pct);
 
-      if (elapsed < DURATION_MS) {
+      if (elapsed < targetDuration) {
         window.requestAnimationFrame(stepRecord);
       } else {
         recorder.stop();
@@ -831,19 +1363,26 @@ export function PromoVideoModal({
 
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'VIBE-TRIBE-Instagram-Promo-45s.webm';
+    a.download =
+      targetVariant === 1
+        ? 'VIBE-TRIBE-Instagram-Promo-55s-Voice.webm'
+        : 'VIBE-TRIBE-Creator-Reel-2-50s-Voice.webm';
     document.body.appendChild(a);
     a.click();
     a.remove();
 
     setRecording(false);
     elapsedRef.current = 0;
-    onNotify('45s VIBE-TRIBE-Instagram-Promo-45s.webm downloaded! Ready for Instagram Reels.');
+    onNotify(`Reel #${targetVariant} downloaded! Ready for Instagram Reels.`);
   }
 
   async function handleShareExportedVideo() {
     if (!exportedVideo) return;
-    const file = new File([exportedVideo.blob], 'VIBE-TRIBE-Instagram-Promo-45s.webm', {
+    const filename =
+      reelVariant === 1
+        ? 'VIBE-TRIBE-Instagram-Promo-55s-Voice.webm'
+        : 'VIBE-TRIBE-Creator-Reel-2-50s-Voice.webm';
+    const file = new File([exportedVideo.blob], filename, {
       type: 'video/webm',
     });
     try {
@@ -866,7 +1405,7 @@ export function PromoVideoModal({
     } catch {
       // User dismissed or unsupported
     }
-    onNotify('45s Promo video saved — select it in Instagram Reels, Shorts, or WhatsApp!');
+    onNotify('Promo video saved — select it in Instagram Reels, Shorts, or WhatsApp!');
   }
 
   return (
@@ -877,7 +1416,7 @@ export function PromoVideoModal({
       data-testid="promo-video-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-2xl rounded-3xl bg-[#141028] border border-white/15 shadow-2xl p-5 sm:p-6 text-white space-y-5 my-auto">
+      <div className="w-full max-w-2xl rounded-3xl bg-[#141028] border border-white/15 shadow-2xl p-5 sm:p-6 text-white space-y-4 my-auto">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#8B5CF6] to-[#EC4899] flex items-center justify-center shrink-0">
@@ -885,10 +1424,10 @@ export function PromoVideoModal({
             </span>
             <div className="min-w-0">
               <h3 className="font-display text-lg font-bold text-white truncate">
-                Official VIBE TRIBE Instagram Promo
+                Official VIBE TRIBE Instagram Reels (2 Videos)
               </h3>
               <p className="text-xs text-slate-400 truncate">
-                1080×1920 Vertical HD Reel (45s) · Logo + Showcase Photos · Reels &amp; Shorts
+                1080×1920 Full HD Reels · Studio Male &amp; Female Voiceovers · Ready to Post
               </p>
             </div>
           </div>
@@ -900,6 +1439,34 @@ export function PromoVideoModal({
             className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-center shrink-0 disabled:opacity-40"
           >
             <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 2-Reel Switcher */}
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#0B0918] border border-white/10">
+          <button
+            type="button"
+            disabled={recording}
+            onClick={() => switchReel(1)}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition-all ${
+              reelVariant === 1
+                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white shadow'
+                : 'text-slate-300 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            Reel #1 · Full Showcase (55s)
+          </button>
+          <button
+            type="button"
+            disabled={recording}
+            onClick={() => switchReel(2)}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition-all ${
+              reelVariant === 2
+                ? 'bg-gradient-to-r from-[#06B6D4] via-[#EC4899] to-[#F59E0B] text-white shadow'
+                : 'text-slate-300 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            Reel #2 · Creator &amp; VIP (50s)
           </button>
         </div>
 
@@ -917,7 +1484,9 @@ export function PromoVideoModal({
           <div className="space-y-4">
             <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3">
               <div className="flex items-center justify-between text-xs text-slate-300">
-                <span>45s Instagram Reel Playback</span>
+                <span>
+                  {reelVariant === 1 ? 'Reel #1 (55s · Male Voice)' : 'Reel #2 (50s · Female Voice)'}
+                </span>
                 <span className="font-mono tabular-nums text-violet-300">{progressPct}%</span>
               </div>
               <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -955,7 +1524,7 @@ export function PromoVideoModal({
                   type="button"
                   disabled={recording}
                   onClick={() => setMusicEnabled((m) => !m)}
-                  aria-label={musicEnabled ? 'Mute promo music' : 'Enable promo music'}
+                  aria-label={musicEnabled ? 'Mute promo voice & music' : 'Enable promo voice & music'}
                   className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/15 text-violet-200 flex items-center justify-center disabled:opacity-50"
                 >
                   {musicEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
@@ -963,32 +1532,52 @@ export function PromoVideoModal({
               </div>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2">
+              <a
+                href="/download-promo-video"
+                download="VIBE-TRIBE-Pro-Promo-55s.mp4"
+                onClick={() => onNotify('Downloading Reel #1 (55s HD Studio MP4)...')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg"
+              >
+                <Download className="w-4 h-4" />
+                Download Reel #1 · 55s Showcase (MP4)
+              </a>
+
+              <a
+                href="/download-promo-video-2"
+                download="VIBE-TRIBE-Creator-Reel-2-50s.mp4"
+                onClick={() => onNotify('Downloading Reel #2 (50s Creator & VIP HD MP4)...')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#06B6D4] via-[#EC4899] to-[#F59E0B] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg"
+              >
+                <Download className="w-4 h-4" />
+                Download Reel #2 · 50s Creator VIP (MP4)
+              </a>
+
               <button
                 type="button"
                 disabled={recording}
                 onClick={handleExportVideo}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg disabled:opacity-70"
+                className="w-full min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-70"
               >
-                <Download className="w-4 h-4" />
+                <Film className="w-4 h-4" />
                 {recording
-                  ? `Rendering 45s HD Reel (${recordProgressPct}%)...`
-                  : 'Record & Download 45s Promo Video'}
+                  ? `Rendering Reel #${reelVariant} (${recordProgressPct}%)...`
+                  : `Re-Record Reel #${reelVariant} Live WebM`}
               </button>
 
               {exportedVideo && (
                 <button
                   type="button"
                   onClick={handleShareExportedVideo}
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs font-semibold text-emerald-200 flex items-center justify-center gap-2"
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs font-semibold text-emerald-200 flex items-center justify-center gap-2"
                 >
                   <Share2 className="w-4 h-4" />
-                  Share 45s Video to Instagram / WhatsApp
+                  Share Video to Instagram / WhatsApp
                 </button>
               )}
 
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                9-scene 45-second Instagram Reel featuring your VIBE TRIBE logo, creator portraits, Reels studio, HD calls, and live APK link (<span className="text-slate-200 font-mono">{cleanHost}/download-apk</span>).
+                Both 1080×1920 30fps HD Reels include synced Hindi-English studio voiceovers, upbeat music &amp; APK link (<span className="text-slate-200 font-mono">{cleanHost}/download-apk</span>).
               </p>
             </div>
           </div>

@@ -35,9 +35,13 @@ import {
 import {
   buildRtcIceServers,
   clearPendingIceCandidates,
+  computeIncomingCallBannerTopPx,
   drainPendingIceCandidates,
   enqueuePendingIceCandidate,
   formatCallMediaErrorMessage,
+  resolveCallBackAction,
+  shouldPreserveCallOnVisibilityChange,
+  shouldTriggerIceRestart,
 } from './callSignaling';
 import type { AppNotification } from '../types/vibe';
 import {
@@ -948,4 +952,68 @@ test('WebRTC call signaling helper buffers early ICE candidates, returns STUN se
     formatCallMediaErrorMessage({ name: 'NotAllowedError' }, 'video').includes('Camera & Microphone')
   );
 });
+
+test('calling overlay clears mobile status bar, minimizes on back instead of cutting, and recovers on disconnect', () => {
+  // Mobile with 0px reported inset still stays well below the 42px status bar + 22px gap
+  const mobileZeroInset = computeIncomingCallBannerTopPx({
+    safeTopPx: 0,
+    viewportWidth: 390,
+  });
+  assert.ok(mobileZeroInset >= 64);
+
+  // Android APK with 50px status bar fallback adds 22px clearance cleanly
+  assert.equal(
+    computeIncomingCallBannerTopPx({ safeTopPx: 50, viewportWidth: 390 }),
+    72
+  );
+
+  // Desktop leaves compact 18px top spacing
+  assert.equal(
+    computeIncomingCallBannerTopPx({ safeTopPx: 0, viewportWidth: 1280 }),
+    18
+  );
+
+  // Back button minimizes expanded active call instead of disconnecting; minimized call passes navigation through
+  assert.equal(
+    resolveCallBackAction({ hasActiveCall: true, isMinimized: false }),
+    'minimize_call'
+  );
+  assert.equal(
+    resolveCallBackAction({ hasActiveCall: true, isMinimized: true }),
+    'pass_through'
+  );
+  assert.equal(
+    resolveCallBackAction({ hasActiveCall: false, isMinimized: false }),
+    'pass_through'
+  );
+
+  // Screen lock / background visibility changes preserve active call and trigger ICE recovery on transient drop
+  assert.equal(shouldPreserveCallOnVisibilityChange({ callId: 'call_42' }), true);
+  assert.equal(shouldPreserveCallOnVisibilityChange(null), false);
+  assert.equal(
+    shouldTriggerIceRestart({
+      hasActiveCall: true,
+      iceConnectionState: 'disconnected',
+      connectionState: 'disconnected',
+    }),
+    true
+  );
+  assert.equal(
+    shouldTriggerIceRestart({
+      hasActiveCall: true,
+      iceConnectionState: 'connected',
+      connectionState: 'connected',
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerIceRestart({
+      hasActiveCall: true,
+      iceConnectionState: 'failed',
+      hasPendingRestart: true,
+    }),
+    false
+  );
+});
+
 

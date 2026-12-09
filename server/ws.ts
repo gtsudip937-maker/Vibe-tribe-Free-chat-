@@ -291,6 +291,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
         if (
           event === 'call:offer' ||
           event === 'call:answer' ||
+          event === 'call:renegotiate' ||
           event === 'call:ice' ||
           event === 'call:reject' ||
           event === 'call:end'
@@ -368,6 +369,16 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             sendToUser(peerId, 'call:answer', {
               callId,
               fromUserId: userId,
+              sdp: payload.sdp,
+            });
+            return;
+          }
+
+          if (event === 'call:renegotiate') {
+            sendToUser(peerId, 'call:renegotiate', {
+              callId: String(payload.callId || ''),
+              fromUserId: userId,
+              kind: payload.kind === 'answer' ? 'answer' : 'offer',
               sdp: payload.sdp,
             });
             return;

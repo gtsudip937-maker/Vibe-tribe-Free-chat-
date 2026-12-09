@@ -9,12 +9,14 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.View
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -50,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressedMs = 0L
     @Volatile
     private var isDestroyedFlag = false
+    @Volatile
+    private var isCallActive = false
 
     companion object {
         private const val CHANNEL_CALLS = "vibetribe_calls"
@@ -95,6 +99,47 @@ class MainActivity : AppCompatActivity() {
                     // Ignore WebView cache cleanup race
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun setCallActive(active: Boolean, isVideo: Boolean) {
+            runOnUiThread {
+                updateNativeCallState(active, isVideo)
+            }
+        }
+    }
+
+    private fun updateNativeCallState(active: Boolean, isVideo: Boolean) {
+        isCallActive = active
+        try {
+            val audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+            audioManager.mode = if (active) {
+                AudioManager.MODE_IN_COMMUNICATION
+            } else {
+                AudioManager.MODE_NORMAL
+            }
+        } catch (_: Exception) {
+            // Ignore audio routing restriction
+        }
+
+        if (active && isVideo) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        try {
+            val serviceIntent = Intent(this, CallKeepAliveService::class.java).apply {
+                action = if (active) CallKeepAliveService.ACTION_START else CallKeepAliveService.ACTION_STOP
+                putExtra(CallKeepAliveService.EXTRA_IS_VIDEO, isVideo)
+            }
+            if (active) {
+                ContextCompat.startForegroundService(this, serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+        } catch (_: Exception) {
+            // Ignore service start/stop race if backgrounded
         }
     }
 
@@ -636,8 +681,24 @@ class MainActivity : AppCompatActivity() {
         warmUpAndLoad(resolveLaunchUrl(intent))
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (isCallActive && ::webView.isInitialized) {
+            // Keep WebView timers and WebRTC sockets alive when screen locks during an ongoing call
+            webView.resumeTimers()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.resumeTimers()
+        }
+    }
+
     override fun onDestroy() {
         isDestroyedFlag = true
+        updateNativeCallState(false, false)
         super.onDestroy()
     }
 

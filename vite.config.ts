@@ -59,7 +59,7 @@ export default defineConfig(({ command }) => {
           importScripts: ['/sw-push.js'],
           globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
           navigateFallback: null,
-          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/download-apk/],
+          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/download-apk/, /^\/download-promo-video/, /\.mp4$/],
         },
         devOptions: {
           enabled: false,

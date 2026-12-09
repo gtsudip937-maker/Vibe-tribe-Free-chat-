@@ -4,6 +4,26 @@ export interface QueuedIceCandidate {
   queuedAt: number;
 }
 
+export interface ActiveCallSession {
+  callId: string;
+  peerId: string;
+  peerName: string;
+  peerAvatar?: string;
+  callType: 'voice' | 'video';
+  status: 'calling' | 'connected';
+  startedAt: number;
+  isCaller?: boolean;
+}
+
+export interface IncomingCallOffer {
+  callId: string;
+  callType: 'voice' | 'video';
+  fromUserId: string;
+  fromName: string;
+  fromAvatar: string;
+  sdp: RTCSessionDescriptionInit;
+}
+
 const pendingIceByCallId = new Map<string, QueuedIceCandidate[]>();
 
 export function enqueuePendingIceCandidate(
@@ -45,6 +65,65 @@ export function buildRtcIceServers(): RTCIceServer[] {
   ];
 }
 
+export function computeIncomingCallBannerTopPx(input: {
+  safeTopPx: number;
+  viewportWidth: number;
+  extraGapPx?: number;
+}): number {
+  const safeTop = Math.max(0, Math.round(input.safeTopPx || 0));
+  const extraGap = Math.max(8, Math.round(input.extraGapPx ?? 22));
+  if (input.viewportWidth < 768) {
+    // Always leave generous breathing room below the mobile/APK status bar & cutout
+    return Math.max(safeTop, 42) + extraGap;
+  }
+  return safeTop + 18;
+}
+
+export function resolveCallBackAction(input: {
+  hasActiveCall: boolean;
+  isMinimized: boolean;
+}): 'minimize_call' | 'pass_through' {
+  if (input.hasActiveCall && !input.isMinimized) {
+    return 'minimize_call';
+  }
+  return 'pass_through';
+}
+
+export function shouldPreserveCallOnVisibilityChange(
+  activeCall: Pick<ActiveCallSession, 'callId'> | null | undefined
+): boolean {
+  return Boolean(activeCall?.callId);
+}
+
+export function shouldTriggerIceRestart(input: {
+  hasActiveCall: boolean;
+  iceConnectionState?: string;
+  connectionState?: string;
+  hasPendingRestart?: boolean;
+}): boolean {
+  if (!input.hasActiveCall || input.hasPendingRestart) return false;
+  return (
+    input.iceConnectionState === 'disconnected' ||
+    input.iceConnectionState === 'failed' ||
+    input.connectionState === 'disconnected' ||
+    input.connectionState === 'failed'
+  );
+}
+
+export function syncNativeAndroidCallState(active: boolean, isVideo: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const win = window as {
+      VibeTribeAndroid?: {
+        setCallActive?: (active: boolean, isVideo: boolean) => void;
+      };
+    };
+    win.VibeTribeAndroid?.setCallActive?.(Boolean(active), Boolean(isVideo));
+  } catch {
+    // Ignore outside Android APK WebView
+  }
+}
+
 export function formatCallMediaErrorMessage(err: unknown, callType: 'voice' | 'video'): string {
   const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -64,3 +143,4 @@ export function formatCallMediaErrorMessage(err: unknown, callType: 'voice' | 'v
     ? 'Unable to access camera/microphone for video call.'
     : 'Unable to access microphone for voice call.';
 }
+
