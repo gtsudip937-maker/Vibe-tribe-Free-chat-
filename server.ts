@@ -21,6 +21,10 @@ import {
   buildAndroidAssetLinks,
   isOriginAllowedForRequest,
 } from './src/lib/standalone.ts';
+import {
+  LATEST_ANDROID_APK_VERSION_CODE,
+  LATEST_ANDROID_APK_VERSION_NAME,
+} from './src/lib/appVersion.ts';
 
 async function startServer() {
   const app = express();
@@ -201,8 +205,8 @@ async function startServer() {
       buildId: serverBuildInfo.buildId,
       builtAt: serverBuildInfo.builtAt,
       mode: isProd ? 'production' : 'development',
-      apkVersionCode: 2,
-      apkVersionName: '1.1.0',
+      apkVersionCode: LATEST_ANDROID_APK_VERSION_CODE,
+      apkVersionName: LATEST_ANDROID_APK_VERSION_NAME,
       apkDownloadReady,
       apkDownloadUrl: apkDownloadReady ? '/download-apk' : '',
     });

@@ -77,6 +77,25 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+
+        @JavascriptInterface
+        fun getApkVersionCode(): Int = BuildConfig.VERSION_CODE
+
+        @JavascriptInterface
+        fun getApkVersionName(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun clearWebViewCache() {
+            runOnUiThread {
+                try {
+                    if (::webView.isInitialized) {
+                        webView.clearCache(true)
+                    }
+                } catch (_: Exception) {
+                    // Ignore WebView cache cleanup race
+                }
+            }
+        }
     }
 
     private val fileChooserLauncher =

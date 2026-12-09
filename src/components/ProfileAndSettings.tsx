@@ -45,6 +45,11 @@ import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { formatSubscriptionDate, getRemainingDays } from '../lib/subscriptions';
 import { NICKNAME_DESIGNS } from '../lib/nicknames';
 import { buildAppSharePayload } from '../lib/apkDistribution';
+import {
+  LATEST_ANDROID_APK_VERSION_CODE,
+  LATEST_ANDROID_APK_VERSION_NAME,
+  resolveClientApkVersionCode,
+} from '../lib/appVersion';
 import { NicknameCreatorModal } from './NicknameCreatorModal';
 
 interface ProfileAndSettingsProps {
@@ -1507,12 +1512,31 @@ export function ProfileAndSettings({
 
         <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h4 className="font-display text-base font-bold text-white flex items-center gap-2">
+            <h4 className="font-display text-base font-bold text-white flex flex-wrap items-center gap-2">
               <Smartphone className="w-4 h-4 text-pink-400" />
-              Install VIBE TRIBE Mobile App / APK Guide
+              <span>Install VIBE TRIBE Mobile App / APK</span>
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-200">
+                v{LATEST_ANDROID_APK_VERSION_NAME}
+              </span>
             </h4>
             <p className="text-xs text-slate-400 mt-1">
-              Download the Android `.APK` directly or check for live app updates anytime without clearing cache.
+              {(() => {
+                const bridge =
+                  typeof window !== 'undefined'
+                    ? (window as { VibeTribeAndroid?: { getApkVersionCode?: () => number; getApkVersionName?: () => string } }).VibeTribeAndroid
+                    : undefined;
+                const installedCode =
+                  typeof navigator !== 'undefined'
+                    ? resolveClientApkVersionCode(navigator.userAgent || '', bridge?.getApkVersionCode?.())
+                    : null;
+                if (installedCode && installedCode < LATEST_ANDROID_APK_VERSION_CODE) {
+                  return `Installed APK build is older than v${LATEST_ANDROID_APK_VERSION_NAME}. Tap Download APK v${LATEST_ANDROID_APK_VERSION_NAME} to upgrade without losing chats or login.`;
+                }
+                if (installedCode && installedCode >= LATEST_ANDROID_APK_VERSION_CODE) {
+                  return `Running latest VIBE TRIBE Android APK v${LATEST_ANDROID_APK_VERSION_NAME}. Live updates install automatically without clearing cache.`;
+                }
+                return `Download Android .APK v${LATEST_ANDROID_APK_VERSION_NAME} directly or check for live app updates anytime without clearing cache.`;
+              })()}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1526,7 +1550,7 @@ export function ProfileAndSettings({
                 Check for Updates
               </button>
             )}
-            <PWAInstallButton apkDownloadReady={apkDownloadReady} />
+            <PWAInstallButton apkDownloadReady={apkDownloadReady} allowInInstalledMode />
           </div>
         </div>
       </section>

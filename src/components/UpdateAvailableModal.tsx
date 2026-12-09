@@ -13,6 +13,7 @@ interface UpdateAvailableModalProps {
   serverBuildId: string;
   builtAt: number;
   apkUpdate?: PendingApkUpdateInfo | null;
+  onApkDownloadStarted?: () => void;
   onDismiss: () => void;
 }
 
@@ -21,6 +22,7 @@ export function UpdateAvailableModal({
   serverBuildId,
   builtAt,
   apkUpdate = null,
+  onApkDownloadStarted,
   onDismiss,
 }: UpdateAvailableModalProps) {
   const [updating, setUpdating] = useState(false);
@@ -35,7 +37,9 @@ export function UpdateAvailableModal({
 
   function handleDownloadApk() {
     if (!apkUpdate?.downloadUrl) return;
-    window.location.href = apkUpdate.downloadUrl;
+    const targetUrl = apkUpdate.downloadUrl;
+    onApkDownloadStarted?.();
+    window.location.href = targetUrl;
   }
 
   const hasWebUpdate = Boolean(serverBuildId && serverBuildId !== 'dev');

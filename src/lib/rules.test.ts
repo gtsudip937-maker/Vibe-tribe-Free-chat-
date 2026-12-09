@@ -875,23 +875,32 @@ test('back navigation closes top overlays, child sub-views, and returns to home 
   assert.equal(secondSlow.allowExit, false);
 });
 
-test('android APK version detection and upgrade prompt helpers identify v1.0 legacy APKs vs current builds', () => {
+test('android APK version detection and update suppression prevent repeat post-update popups', async () => {
+  const {
+    LATEST_ANDROID_APK_VERSION_CODE,
+    resolveClientApkVersionCode,
+    shouldPromptAppUpdate,
+  } = await import('./appVersion');
+
+  assert.equal(LATEST_ANDROID_APK_VERSION_CODE, 3);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 Chrome/130.0'), null);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.0'), 1);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.1.0 VibeTribeCode/2'), 2);
+  assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.2.0 VibeTribeCode/3'), 3);
+  assert.equal(resolveClientApkVersionCode('Mozilla/5.0', 3), 3);
 
   assert.equal(
     shouldPromptApkUpdate({
       clientApkVersionCode: 1,
-      serverApkVersionCode: 2,
+      serverApkVersionCode: 3,
       apkDownloadReady: true,
     }),
     true
   );
   assert.equal(
     shouldPromptApkUpdate({
-      clientApkVersionCode: 2,
-      serverApkVersionCode: 2,
+      clientApkVersionCode: 3,
+      serverApkVersionCode: 3,
       apkDownloadReady: true,
     }),
     false
@@ -899,10 +908,27 @@ test('android APK version detection and upgrade prompt helpers identify v1.0 leg
   assert.equal(
     shouldPromptApkUpdate({
       clientApkVersionCode: 1,
-      serverApkVersionCode: 2,
-      apkDownloadReady: false,
+      serverApkVersionCode: 3,
+      apkDownloadReady: true,
+      dismissedApkVersion: 3,
     }),
     false
+  );
+  assert.equal(
+    shouldPromptAppUpdate({
+      clientBuildId: 'vt-100',
+      serverBuildId: 'vt-200',
+      appliedBuildId: 'vt-200',
+    }),
+    false
+  );
+  assert.equal(
+    shouldPromptAppUpdate({
+      clientBuildId: 'vt-200',
+      serverBuildId: 'vt-300',
+      appliedBuildId: 'vt-200',
+    }),
+    true
   );
 });
 

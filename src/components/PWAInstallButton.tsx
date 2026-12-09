@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { LATEST_ANDROID_APK_VERSION_NAME } from '../lib/appVersion';
 
 export function PWAInstallButton({
   compact = false,
   apkDownloadReady = false,
   autoOpenInstall = false,
+  allowInInstalledMode = false,
 }: {
   compact?: boolean;
   apkDownloadReady?: boolean;
   autoOpenInstall?: boolean;
+  allowInInstalledMode?: boolean;
 }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
@@ -20,7 +23,7 @@ export function PWAInstallButton({
     }
   }, [autoOpenInstall, isInstalled]);
 
-  if (isInstalled) {
+  if (isInstalled && !allowInInstalledMode) {
     return null;
   }
 
@@ -29,7 +32,7 @@ export function PWAInstallButton({
       {apkDownloadReady && !isIOS && (
         <a
           href="/download-apk"
-          download="VIBE-TRIBE.apk"
+          download={`VIBE-TRIBE-v${LATEST_ANDROID_APK_VERSION_NAME}.apk`}
           className={
             compact
               ? 'min-h-[36px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap'
@@ -37,11 +40,11 @@ export function PWAInstallButton({
           }
         >
           <Download className="w-3.5 h-3.5" />
-          Download APK
+          Download APK v{LATEST_ANDROID_APK_VERSION_NAME}
         </a>
       )}
 
-      {isInstallable ? (
+      {!isInstalled && (isInstallable ? (
         <button
           type="button"
           onClick={install}
@@ -67,9 +70,9 @@ export function PWAInstallButton({
           }
         >
           <Smartphone className="w-3.5 h-3.5 text-pink-300" />
-          {isIOS ? 'Install on iPhone' : 'Install Android App'}
+          {isIOS ? 'Install on iPhone' : `Install Android App (v${LATEST_ANDROID_APK_VERSION_NAME})`}
         </button>
-      )}
+      ))}
 
       {showGuide && (
         <div
@@ -87,7 +90,9 @@ export function PWAInstallButton({
                   className="w-10 h-10 rounded-xl object-cover ring-1 ring-white/15 shrink-0"
                 />
                 <div>
-                  <h3 className="font-display text-lg font-bold leading-tight">Install VIBE TRIBE App</h3>
+                  <h3 className="font-display text-lg font-bold leading-tight">
+                    Install VIBE TRIBE App (v{LATEST_ANDROID_APK_VERSION_NAME})
+                  </h3>
                   <p className="text-[11px] text-violet-300/80">Your World, Your People. · Standalone App</p>
                 </div>
               </div>
@@ -104,15 +109,15 @@ export function PWAInstallButton({
             {apkDownloadReady && !isIOS && (
               <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#8B5CF6]/20 to-[#EC4899]/20 border border-pink-400/35 space-y-2.5">
                 <p className="text-xs font-semibold text-white">
-                  Direct Android `.APK` Installer Ready
+                  Direct Android `.APK` v{LATEST_ANDROID_APK_VERSION_NAME} Installer Ready
                 </p>
                 <a
                   href="/download-apk"
-                  download="VIBE-TRIBE.apk"
+                  download={`VIBE-TRIBE-v${LATEST_ANDROID_APK_VERSION_NAME}.apk`}
                   className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2"
                 >
                   <Download className="w-4 h-4" />
-                  Download VIBE-TRIBE.apk
+                  Download VIBE-TRIBE v{LATEST_ANDROID_APK_VERSION_NAME}
                 </a>
               </div>
             )}

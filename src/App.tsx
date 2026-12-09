@@ -35,7 +35,14 @@ import {
 } from './lib/apkDistribution';
 import {
   getClientBuildId,
-  parseClientApkVersionCode,
+  LATEST_ANDROID_APK_VERSION_NAME,
+  persistAppliedBuildId,
+  persistDismissedApkVersion,
+  persistDismissedBuildId,
+  readAppliedBuildId,
+  readDismissedApkVersion,
+  readDismissedBuildId,
+  resolveClientApkVersionCode,
   shouldPromptApkUpdate,
   shouldPromptAppUpdate,
   type AppVersionManifest,
@@ -236,9 +243,9 @@ export default function App() {
   });
   const [isInsideApkOrApp, setIsInsideApkOrApp] = useState<boolean>(true);
   const [pendingUpdate, setPendingUpdate] = useState<{ buildId: string; builtAt: number } | null>(null);
-  const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(null);
+  const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(() => readDismissedBuildId());
   const [pendingApkUpdate, setPendingApkUpdate] = useState<PendingApkUpdateInfo | null>(null);
-  const [dismissedApkVersion, setDismissedApkVersion] = useState<number | null>(null);
+  const [dismissedApkVersion, setDismissedApkVersion] = useState<number | null>(() => readDismissedApkVersion());
   const [wsReconnectTick, setWsReconnectTick] = useState(0);
   const [promoVideoOpen, setPromoVideoOpen] = useState(false);
   const [activityBubbleOpen, setActivityBubbleOpen] = useState(false);
@@ -397,14 +404,36 @@ export default function App() {
       });
       if (!resp.ok) return;
       const manifest = (await resp.json()) as AppVersionManifest;
+
+      if (manual) {
+        persistAppliedBuildId(null);
+        persistDismissedBuildId(null);
+        persistDismissedApkVersion(null);
+        setDismissedBuildId(null);
+        setDismissedApkVersion(null);
+      }
+
       const clientBuildId = getClientBuildId();
+      const appliedBuildId = manual ? null : readAppliedBuildId();
       const hasWebUpdate = shouldPromptAppUpdate({
         clientBuildId,
         serverBuildId: manifest.buildId,
         dismissedBuildId: manual ? null : dismissedBuildId,
+        appliedBuildId,
       });
 
-      const clientApkVersionCode = parseClientApkVersionCode(navigator.userAgent || '');
+      const bridge = (window as { VibeTribeAndroid?: { getApkVersionCode?: () => number } }).VibeTribeAndroid;
+      let bridgeCode: number | null = null;
+      try {
+        const rawCode = bridge?.getApkVersionCode?.();
+        if (typeof rawCode === 'number' && Number.isFinite(rawCode) && rawCode > 0) {
+          bridgeCode = rawCode;
+        }
+      } catch {
+        // Ignore bridge access error
+      }
+
+      const clientApkVersionCode = resolveClientApkVersionCode(navigator.userAgent || '', bridgeCode);
       const hasApkUpdate = shouldPromptApkUpdate({
         clientApkVersionCode,
         serverApkVersionCode: manifest.apkVersionCode,
@@ -413,20 +442,22 @@ export default function App() {
       });
 
       if (hasWebUpdate) {
-        if (manual) setDismissedBuildId(null);
         setPendingUpdate({
           buildId: manifest.buildId,
           builtAt: manifest.builtAt || Date.now(),
         });
+      } else {
+        setPendingUpdate(null);
       }
 
       if (hasApkUpdate && manifest.apkVersionCode && manifest.apkDownloadUrl) {
-        if (manual) setDismissedApkVersion(null);
         setPendingApkUpdate({
           versionCode: manifest.apkVersionCode,
-          versionName: manifest.apkVersionName || '1.1.0',
+          versionName: manifest.apkVersionName || LATEST_ANDROID_APK_VERSION_NAME,
           downloadUrl: manifest.apkDownloadUrl,
         });
+      } else {
+        setPendingApkUpdate(null);
       }
 
       if (!hasWebUpdate && !hasApkUpdate && manual) {
@@ -454,7 +485,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.clearInterval(interval);
     };
-  }, [dismissedBuildId]);
+  }, [dismissedBuildId, dismissedApkVersion]);
 
   async function handleShareApp() {
     const payload = buildAppSharePayload({
@@ -538,8 +569,14 @@ export default function App() {
 
     switch (action) {
       case 'close_update_modal':
-        if (pendingUpdate) setDismissedBuildId(pendingUpdate.buildId);
-        if (pendingApkUpdate) setDismissedApkVersion(pendingApkUpdate.versionCode);
+        if (pendingUpdate) {
+          persistDismissedBuildId(pendingUpdate.buildId);
+          setDismissedBuildId(pendingUpdate.buildId);
+        }
+        if (pendingApkUpdate) {
+          persistDismissedApkVersion(pendingApkUpdate.versionCode);
+          setDismissedApkVersion(pendingApkUpdate.versionCode);
+        }
         setPendingUpdate(null);
         setPendingApkUpdate(null);
         return true;
@@ -2102,11 +2139,20 @@ export default function App() {
         serverBuildId={pendingUpdate?.buildId || ''}
         builtAt={pendingUpdate?.builtAt || 0}
         apkUpdate={pendingApkUpdate}
+        onApkDownloadStarted={() => {
+          if (pendingApkUpdate) {
+            persistDismissedApkVersion(pendingApkUpdate.versionCode);
+            setDismissedApkVersion(pendingApkUpdate.versionCode);
+          }
+          setPendingApkUpdate(null);
+        }}
         onDismiss={() => {
           if (pendingUpdate) {
+            persistDismissedBuildId(pendingUpdate.buildId);
             setDismissedBuildId(pendingUpdate.buildId);
           }
           if (pendingApkUpdate) {
+            persistDismissedApkVersion(pendingApkUpdate.versionCode);
             setDismissedApkVersion(pendingApkUpdate.versionCode);
           }
           setPendingUpdate(null);
