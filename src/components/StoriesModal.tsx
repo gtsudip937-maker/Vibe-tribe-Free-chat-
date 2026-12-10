@@ -704,7 +704,7 @@ export function CreateStoryModal({
               {pickedReel ? 'Share Reel to Story' : 'Add 24h Full-Screen Story'}
             </h3>
             <p className="text-[11px] text-slate-400">
-              Upload photo/video or pick an uploaded Reel &amp; @mention friends
+              Upload photo/video or pick an uploaded Reel &amp; @mention people
             </p>
           </div>
           <button
@@ -834,7 +834,7 @@ export function CreateStoryModal({
 
         {/* Mention People in Story */}
         <PeopleTagPicker
-          label="Mention Friends in Story (@)"
+          label="Mention People in Story (@)"
           selected={mentions}
           onChange={setMentions}
           placeholder="Search @username to mention..."
@@ -866,7 +866,7 @@ export function CreateStoryModal({
             type="text"
             value={caption}
             onChange={(e) => setCaption(e.target.value)}
-            placeholder="Share a moment, @mention friends, or insert GIF..."
+            placeholder="Share a moment, @mention people, or insert GIF..."
             className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
           />
         </div>
@@ -883,8 +883,8 @@ export function CreateStoryModal({
               className="w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
             >
               <option value="everyone">Everyone</option>
-              <option value="friends">Friends &amp; Following</option>
-              <option value="selected">Selected Friends</option>
+              <option value="friends">Followers &amp; Following</option>
+              <option value="selected">Selected People</option>
             </select>
           </div>
           <label className="flex items-center gap-2.5 pt-5 text-xs text-slate-200 cursor-pointer">

@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -38,7 +39,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
@@ -49,11 +56,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var startupStatusText: TextView
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingInstallApkFile: File? = null
+    private var pendingInstallTargetUrl: String? = null
     private var lastBackPressedMs = 0L
     @Volatile
     private var isDestroyedFlag = false
     @Volatile
     private var isCallActive = false
+    @Volatile
+    private var apkDownloadInProgress = false
 
     companion object {
         private const val CHANNEL_CALLS = "vibetribe_calls"
@@ -106,6 +117,281 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 updateNativeCallState(active, isVideo)
             }
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallApk(rawUrl: String?, _fileName: String? = null) {
+            startInAppApkDownloadAndInstall(rawUrl)
+        }
+
+        @JavascriptInterface
+        fun canRequestPackageInstalls(): Boolean {
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+        }
+    }
+
+    private fun emitApkInstallProgress(status: String, progress: Int, message: String) {
+        if (isDestroyedFlag) return
+        runOnUiThread {
+            if (!::webView.isInitialized) return@runOnUiThread
+            val js = "window.__vtApkInstallProgress && window.__vtApkInstallProgress(${JSONObject.quote(status)}, $progress, ${JSONObject.quote(message)});"
+            try {
+                webView.evaluateJavascript(js, null)
+            } catch (_: Exception) {
+                // Ignore WebView JS eval race
+            }
+        }
+    }
+
+    private fun resolveApkDownloadUrl(rawUrl: String?): String {
+        val trimmed = (rawUrl ?: "").trim()
+        val baseUrl = BuildConfig.VIBE_TRIBE_URL
+        val origin = try {
+            val baseUri = Uri.parse(baseUrl)
+            "${baseUri.scheme}://${baseUri.authority}"
+        } catch (_: Exception) {
+            ""
+        }
+        if (trimmed.isEmpty()) {
+            return if (origin.isNotEmpty()) "$origin/download-apk" else baseUrl
+        }
+        if (trimmed.startsWith("/")) {
+            return if (origin.isNotEmpty()) "$origin$trimmed" else trimmed
+        }
+        return trimmed
+    }
+
+    private fun extractGoogleDriveConfirmUrl(html: String, baseUrl: String): String? {
+        return try {
+            val formActionMatch = Regex("""<form[^>]+action=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+            val actionRaw = formActionMatch?.groupValues?.get(1)?.replace("&amp;", "&")
+            if (!actionRaw.isNullOrBlank()) {
+                val baseUri = Uri.parse(URL(URL(baseUrl), actionRaw).toString()).buildUpon()
+                val inputRegex = Regex("""<input[^>]+type=["']hidden["'][^>]*>""", RegexOption.IGNORE_CASE)
+                val nameRegex = Regex("""name=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                val valueRegex = Regex("""value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                inputRegex.findAll(html).forEach { tag ->
+                    val name = nameRegex.find(tag.value)?.groupValues?.get(1)
+                    val value = valueRegex.find(tag.value)?.groupValues?.get(1) ?: ""
+                    if (!name.isNullOrBlank()) {
+                        baseUri.appendQueryParameter(name, value)
+                    }
+                }
+                return baseUri.build().toString()
+            }
+            val hrefMatch = Regex("""href=["']([^"']*confirm=[^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+            val hrefRaw = hrefMatch?.groupValues?.get(1)?.replace("&amp;", "&")
+            if (!hrefRaw.isNullOrBlank()) {
+                URL(URL(baseUrl), hrefRaw).toString()
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startInAppApkDownloadAndInstall(rawUrl: String?) {
+        if (apkDownloadInProgress) return
+        val resolvedUrl = resolveApkDownloadUrl(rawUrl)
+        if (!resolvedUrl.startsWith("http://") && !resolvedUrl.startsWith("https://")) {
+            emitApkInstallProgress("error", 0, "Invalid update download URL.")
+            return
+        }
+
+        val existingPending = pendingInstallApkFile
+        if (existingPending != null && existingPending.exists() && existingPending.length() >= 50_000L && pendingInstallTargetUrl == resolvedUrl) {
+            emitApkInstallProgress("installing", 100, "Opening Android installer...")
+            runOnUiThread {
+                installDownloadedApk(existingPending)
+            }
+            return
+        }
+
+        apkDownloadInProgress = true
+        pendingInstallTargetUrl = resolvedUrl
+        emitApkInstallProgress("downloading", 1, "Connecting to update server...")
+
+        Thread {
+            var tempFile: File? = null
+            try {
+                var currentUrl = resolvedUrl
+                var conn: HttpURLConnection? = null
+                var redirects = 0
+
+                while (redirects < 10) {
+                    val urlObj = URL(currentUrl)
+                    conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 20_000
+                        readTimeout = 45_000
+                        requestMethod = "GET"
+                        setRequestProperty(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+                        )
+                        setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+                        val cookie = try {
+                            CookieManager.getInstance().getCookie(currentUrl)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (!cookie.isNullOrBlank()) {
+                            setRequestProperty("Cookie", cookie)
+                        }
+                    }
+
+                    val status = conn.responseCode
+                    if (status in setOf(301, 302, 303, 307, 308)) {
+                        val location = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        if (location.isNullOrBlank()) {
+                            throw IllegalStateException("Redirect target missing")
+                        }
+                        currentUrl = URL(urlObj, location).toString()
+                        redirects++
+                        continue
+                    }
+
+                    val contentType = (conn.contentType ?: "").lowercase()
+                    if (status in 200..299 && contentType.contains("text/html")) {
+                        val html = try {
+                            conn.inputStream.bufferedReader().use { it.readText().take(64_000) }
+                        } catch (_: Exception) {
+                            ""
+                        } finally {
+                            conn.disconnect()
+                        }
+                        val nextDriveUrl = extractGoogleDriveConfirmUrl(html, currentUrl)
+                        if (!nextDriveUrl.isNullOrBlank() && nextDriveUrl != currentUrl) {
+                            currentUrl = nextDriveUrl
+                            redirects++
+                            continue
+                        }
+                        throw IllegalStateException("Update file returned HTML instead of APK")
+                    }
+                    break
+                }
+
+                if (conn == null || conn.responseCode !in 200..299) {
+                    val code = conn?.responseCode ?: 0
+                    conn?.disconnect()
+                    throw IllegalStateException("Server returned HTTP $code")
+                }
+
+                val totalBytes = conn.contentLengthLong
+                val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                tempFile = File(updatesDir, "VIBE-TRIBE-update.apk.part")
+                val finalFile = File(updatesDir, "VIBE-TRIBE-update.apk")
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var downloaded = 0L
+                        var lastPct = -1
+                        var lastEmitAt = 0L
+                        while (!isDestroyedFlag) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+
+                            val pct = if (totalBytes > 0) {
+                                ((downloaded * 98L) / totalBytes).toInt().coerceIn(2, 98)
+                            } else {
+                                ((downloaded / 250_000L).toInt() * 5 + 10).coerceIn(10, 95)
+                            }
+                            val now = System.currentTimeMillis()
+                            if (pct != lastPct && (pct - lastPct >= 2 || now - lastEmitAt >= 180L)) {
+                                lastPct = pct
+                                lastEmitAt = now
+                                val mbDone = String.format(java.util.Locale.US, "%.1f", downloaded / (1024.0 * 1024.0))
+                                val statusLine = if (totalBytes > 0) {
+                                    val mbTotal = String.format(java.util.Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                                    "Downloading update ($mbDone / $mbTotal MB)..."
+                                } else {
+                                    "Downloading update ($mbDone MB)..."
+                                }
+                                emitApkInstallProgress("downloading", pct, statusLine)
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+
+                if (isDestroyedFlag) return@Thread
+
+                // Verify downloaded file is an actual APK (ZIP signature 'PK' and >= 50KB)
+                val header = ByteArray(2)
+                val validApk = tempFile.exists() && tempFile.length() >= 50_000L &&
+                    tempFile.inputStream().use { it.read(header) == 2 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte() }
+
+                if (!validApk) {
+                    tempFile.delete()
+                    emitApkInstallProgress("error", 0, "Invalid APK package received — tap Update Now to retry.")
+                    return@Thread
+                }
+
+                if (finalFile.exists()) finalFile.delete()
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                emitApkInstallProgress("installing", 100, "Download complete! Opening Android installer...")
+                runOnUiThread {
+                    installDownloadedApk(finalFile)
+                }
+            } catch (_: Exception) {
+                try {
+                    tempFile?.delete()
+                } catch (_: Exception) {
+                    // Ignore cleanup error
+                }
+                emitApkInstallProgress("error", 0, "Download paused — tap Update Now to retry.")
+            } finally {
+                apkDownloadInProgress = false
+            }
+        }.start()
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
+            emitApkInstallProgress(
+                "permission_needed",
+                100,
+                "Enable 'Allow from this source' once — installer opens automatically right after."
+            )
+            try {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+                unknownSourcesLauncher.launch(permIntent)
+            } catch (_: Exception) {
+                launchApkInstaller(apkFile)
+            }
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            emitApkInstallProgress("installer_opened", 100, "Tap Update / Install on Android prompt to finish.")
+        } catch (_: Exception) {
+            emitApkInstallProgress("error", 100, "Unable to launch installer. Check app install permissions.")
         }
     }
 
@@ -184,6 +470,23 @@ class MainActivity : AppCompatActivity() {
                     webReq.grant(grantedResources)
                 } else {
                     webReq.deny()
+                }
+            }
+        }
+
+    private val unknownSourcesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val apkFile = pendingInstallApkFile
+            if (apkFile != null && apkFile.exists()) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                    pendingInstallApkFile = null
+                    launchApkInstaller(apkFile)
+                } else {
+                    emitApkInstallProgress(
+                        "permission_needed",
+                        100,
+                        "Allow 'Install unknown apps' for VIBE TRIBE, then tap Allow & Install."
+                    )
                 }
             }
         }
@@ -635,6 +938,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            val lowerUrl = url.lowercase()
+            val lowerMime = (mimetype ?: "").lowercase()
+            val isApkTarget =
+                lowerUrl.endsWith(".apk") ||
+                    lowerUrl.contains("/download-apk") ||
+                    lowerMime == "application/vnd.android.package-archive"
+            if (isApkTarget) {
+                startInAppApkDownloadAndInstall(url)
+                return@setDownloadListener
+            }
+
             try {
                 val request = DownloadManager.Request(Uri.parse(url)).apply {
                     setMimeType(mimetype)

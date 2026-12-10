@@ -8,11 +8,13 @@ export function PWAInstallButton({
   apkDownloadReady = false,
   autoOpenInstall = false,
   allowInInstalledMode = false,
+  onGuideClose,
 }: {
   compact?: boolean;
   apkDownloadReady?: boolean;
   autoOpenInstall?: boolean;
   allowInInstalledMode?: boolean;
+  onGuideClose?: () => void;
 }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
@@ -70,7 +72,7 @@ export function PWAInstallButton({
           }
         >
           <Smartphone className="w-3.5 h-3.5 text-pink-300" />
-          {isIOS ? 'Install on iPhone' : `Install Android App (v${LATEST_ANDROID_APK_VERSION_NAME})`}
+          {isIOS ? 'Install on iPhone' : `Get App (v${LATEST_ANDROID_APK_VERSION_NAME})`}
         </button>
       ))}
 
@@ -98,7 +100,10 @@ export function PWAInstallButton({
               </div>
               <button
                 type="button"
-                onClick={() => setShowGuide(false)}
+                onClick={() => {
+                  setShowGuide(false);
+                  onGuideClose?.();
+                }}
                 aria-label="Close install guide"
                 className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-300 hover:text-white"
               >
@@ -180,7 +185,10 @@ export function PWAInstallButton({
             )}
             <button
               type="button"
-              onClick={() => setShowGuide(false)}
+              onClick={() => {
+                setShowGuide(false);
+                onGuideClose?.();
+              }}
               className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
             >
               Got It

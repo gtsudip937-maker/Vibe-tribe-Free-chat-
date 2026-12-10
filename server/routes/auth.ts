@@ -20,9 +20,31 @@ import {
   clearSessionCookie,
   encryptSecret,
   decryptSecret,
+  getSessionSecret,
   type AuthedRequest,
   type AuthUser,
 } from '../authUtils.ts';
+import {
+  OTP_MAX_VERIFY_ATTEMPTS,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_RESEND_COOLDOWN_SEC,
+  OTP_TTL_MS,
+  OTP_TTL_SEC,
+  computeResendCooldownState,
+  generateNumericOtp,
+  hashOtpCode,
+  maskEmailAddress,
+  normalizeOtpPurpose,
+  verifyOtpCodeHash,
+  type OtpPurpose,
+} from '../../src/lib/otpPolicy.ts';
+import {
+  EmailDeliveryError,
+  InFlightOtpTracker,
+  sendBrevoTransactionalEmail,
+  verifyBrevoAccountCredentials,
+} from '../emailOtpService.ts';
+import { isApkWebViewRequestHeader } from '../../src/lib/apkDistribution.ts';
 import {
   normalizeE164,
   normalizeEmail,
@@ -222,6 +244,11 @@ function getResolvedEmailConfig(): ResolvedEmailConfig | null {
     ? decryptSecret(dbRow.smtp_pass_enc).trim()
     : '';
 
+  const envBrevoKey = (process.env.BREVO_API_KEY || '').trim();
+  const envBrevoSender =
+    (process.env.BREVO_SENDER_EMAIL || '').trim() ||
+    (envBrevoKey ? (process.env.OWNER_EMAIL || 'gtsudip937@gmail.com').trim() : '');
+
   return resolveEmailDeliveryConfig({
     ownerPanel: dbRow
       ? {
@@ -240,8 +267,8 @@ function getResolvedEmailConfig(): ResolvedEmailConfig | null {
         }
       : null,
     env: {
-      brevoApiKey: process.env.BREVO_API_KEY,
-      brevoSenderEmail: process.env.BREVO_SENDER_EMAIL,
+      brevoApiKey: envBrevoKey,
+      brevoSenderEmail: envBrevoSender,
       brevoSenderName: process.env.BREVO_SENDER_NAME,
       webhookUrl: process.env.EMAIL_WEBHOOK_URL,
       webhookSecret: process.env.EMAIL_WEBHOOK_SECRET,
@@ -366,29 +393,7 @@ export async function verifyCustomSmtpCredentials(
 }
 
 export async function verifyBrevoCredentials(apiKey: string): Promise<{ email?: string }> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  try {
-    const res = await fetch('https://api.brevo.com/v3/account', {
-      method: 'GET',
-      headers: {
-        'api-key': apiKey.trim(),
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      if (res.status === 401) {
-        throw new Error('Brevo rejected this API Key (401). Copy the v3 SMTP/Transactional API key (xkeysib-...) from Brevo > SMTP & API > API Keys.');
-      }
-      throw new Error(`Brevo API check failed (${res.status}): ${body.slice(0, 180)}`);
-    }
-    const data = (await res.json()) as { email?: string };
-    return { email: data.email };
-  } finally {
-    clearTimeout(timeout);
-  }
+  return verifyBrevoAccountCredentials(apiKey);
 }
 
 export function validateEmailWebhookUrl(rawUrl: string): { valid: boolean; cleanUrl: string; error?: string } {
@@ -463,7 +468,10 @@ export function getEmailDeliveryStatus() {
     savedAppPasswordInOwnerPanel,
     savedSmtpInOwnerPanel,
     hasBrevoApiKey: Boolean(dbBrevoKey || process.env.BREVO_API_KEY?.trim()),
-    brevoSenderEmail: dbRow?.brevo_sender_email || process.env.BREVO_SENDER_EMAIL || '',
+    brevoSenderEmail:
+      dbRow?.brevo_sender_email ||
+      process.env.BREVO_SENDER_EMAIL ||
+      (process.env.BREVO_API_KEY?.trim() ? process.env.OWNER_EMAIL || 'gtsudip937@gmail.com' : ''),
     webhookUrl: dbRow?.webhook_url || process.env.EMAIL_WEBHOOK_URL || '',
     hasWebhookSecret: Boolean(dbWebhookSecret || process.env.EMAIL_WEBHOOK_SECRET?.trim()),
     resendFrom: dbRow?.resend_from || process.env.RESEND_FROM || '',
@@ -626,33 +634,17 @@ export async function sendRealEmailOtp(toEmail: string, code: string, purpose: s
   }
 
   if (cfg.provider === 'brevo') {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    try {
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: {
-          'api-key': cfg.apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          sender: { name: cfg.senderName || 'VIBE TRIBE', email: cfg.senderEmail },
-          to: [{ email: toEmail }],
-          subject,
-          textContent: text,
-          htmlContent: html,
-        }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Brevo email delivery failed (${res.status}): ${errText}`);
-      }
-      return;
-    } finally {
-      clearTimeout(timeout);
-    }
+    await sendBrevoTransactionalEmail({
+      apiKey: cfg.apiKey,
+      senderEmail: cfg.senderEmail,
+      senderName: cfg.senderName || 'VIBE TRIBE',
+      toEmail,
+      subject,
+      textContent: text,
+      htmlContent: html,
+      tags: ['otp', purpose || 'login'],
+    });
+    return;
   }
 
   if (cfg.provider === 'webhook') {
@@ -727,12 +719,15 @@ export async function sendRealEmailOtp(toEmail: string, code: string, purpose: s
   }
 }
 
-authRouter.get('/providers', (_req, res) => {
+authRouter.get('/providers', (req, res) => {
   const status = getEmailDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
   const serverCfg = getServerDeploymentConfig();
   const hasBundledApk = fs.existsSync(path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk'));
   const apkDownloadReady = Boolean(serverCfg.apkDownloadUrl || hasBundledApk);
+  const xRequestedWith = typeof req.headers['x-requested-with'] === 'string' ? req.headers['x-requested-with'] : undefined;
+  const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+  const isApkWebView = isApkWebViewRequestHeader(xRequestedWith, userAgent);
   res.json({
     emailOtpConfigured: status.externalOtpReady,
     resendSandboxOnly: status.sandboxOnly,
@@ -740,6 +735,7 @@ authRouter.get('/providers', (_req, res) => {
     razorpayConfigured,
     apkDownloadReady,
     apkDownloadPath: apkDownloadReady ? '/download-apk' : '',
+    isApkWebView,
     directAccountSignupAvailable: true,
     hasGoogleSignIn: false,
     hasAutoFirebaseEmailVerify: false,
@@ -778,7 +774,113 @@ authRouter.get('/check-username', (req, res) => {
   res.json({ available: true, normalized: parsed.username });
 });
 
-// Real 6-digit Gmail OTP request (never fakes OTPs)
+const otpInFlightTracker = new InFlightOtpTracker(45_000);
+
+function normalizeRequestIp(rawIp: string | undefined): string {
+  return (rawIp || 'unknown').replace(/^::ffff:/, '');
+}
+
+function pruneExpiredOtpData(nowMs = Date.now()): void {
+  try {
+    // Keep recently expired OTPs for 60m so verification returns explicit OTP_EXPIRED before deleting
+    db.prepare('DELETE FROM email_otp_codes WHERE expires_at <= ?').run(nowMs - 60 * 60 * 1000);
+    db.prepare('DELETE FROM otp_rate_limits WHERE window_start < ?').run(nowMs - 24 * 60 * 60 * 1000);
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+function verifyAndConsumeEmailOtp(input: {
+  email: string;
+  otp: string;
+  allowedPurposes: OtpPurpose[];
+  ip: string;
+  failureEventType: string;
+}):
+  | { ok: true; purpose: string }
+  | { ok: false; status: number; code: string; error: string } {
+  const now = Date.now();
+  pruneExpiredOtpData(now);
+
+  const placeholders = input.allowedPurposes.map(() => '?').join(', ');
+  const row = db
+    .prepare(
+      `SELECT id, code_hash, purpose, attempts, expires_at
+       FROM email_otp_codes
+       WHERE email = ? AND purpose IN (${placeholders})
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(input.email, ...input.allowedPurposes) as
+    | { id: string; code_hash: string; purpose: string; attempts: number; expires_at: number }
+    | undefined;
+
+  if (!row) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'OTP_NOT_FOUND',
+      error: 'No active email verification OTP found. Request a fresh 6-digit code.',
+    };
+  }
+
+  if (isOtpExpired(row.expires_at, now)) {
+    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
+    return {
+      ok: false,
+      status: 400,
+      code: 'OTP_EXPIRED',
+      error: 'This email OTP has expired. Request a fresh 6-digit code.',
+    };
+  }
+
+  if (row.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
+    return {
+      ok: false,
+      status: 429,
+      code: 'TOO_MANY_OTP_ATTEMPTS',
+      error: 'Too many invalid verification attempts. Request a new OTP.',
+    };
+  }
+
+  const matched = verifyOtpCodeHash(input.otp, row.code_hash, getSessionSecret(), verifyPassword);
+  if (!matched) {
+    const nextAttempts = row.attempts + 1;
+    const masked = maskEmailAddress(input.email);
+    if (nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
+      recordSecurityEvent(null, input.failureEventType, input.ip, `OTP locked after max attempts for ${masked}`);
+      return {
+        ok: false,
+        status: 429,
+        code: 'TOO_MANY_OTP_ATTEMPTS',
+        error: 'Too many invalid verification attempts. Request a new OTP.',
+      };
+    }
+    db.prepare('UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+    recordSecurityEvent(null, input.failureEventType, input.ip, `Invalid OTP attempt for ${masked}`);
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_OTP',
+      error: 'Invalid 6-digit Gmail OTP code.',
+    };
+  }
+
+  const deleted = db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
+  if (deleted.changes !== 1) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'OTP_ALREADY_USED',
+      error: 'This OTP code was already used. Request a fresh code.',
+    };
+  }
+
+  return { ok: true, purpose: row.purpose };
+}
+
+// Real 6-digit Email OTP request (never fakes OTPs or reports sent before Brevo accepts)
 authRouter.post('/send-email-otp', async (req, res) => {
   const { email, purpose, username, phoneNumber, countryCode } = req.body as {
     email?: string;
@@ -794,7 +896,9 @@ authRouter.post('/send-email-otp', async (req, res) => {
     return;
   }
 
-  if (purpose === 'recovery') {
+  const normalizedPurpose = normalizeOtpPurpose(purpose);
+
+  if (normalizedPurpose === 'recovery') {
     const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || 'gtsudip937@gmail.com');
     let existingAccount = db
       .prepare('SELECT id FROM users WHERE lower(trim(email)) = ?')
@@ -810,7 +914,7 @@ authRouter.post('/send-email-otp', async (req, res) => {
     }
   }
 
-  if (purpose === 'signup') {
+  if (normalizedPurpose === 'signup') {
     if (username !== undefined) {
       const parsedUser = validateUsernameFormat(username);
       if (!parsedUser.valid) {
@@ -879,47 +983,86 @@ authRouter.post('/send-email-otp', async (req, res) => {
     return;
   }
 
-  const ip = req.ip || 'unknown';
-  if (
-    !checkRateLimit(`email_otp:${cleanEmail}`, 8, 15 * 60 * 1000) ||
-    !checkRateLimit(`email_otp_ip:${ip}`, 60, 15 * 60 * 1000)
-  ) {
-    res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes before retrying.' });
-    return;
-  }
-
-  const latest = db
-    .prepare('SELECT created_at FROM email_otp_codes WHERE email = ? ORDER BY created_at DESC LIMIT 1')
-    .get(cleanEmail) as { created_at: number } | undefined;
-  if (latest && Date.now() - latest.created_at < 43_000) {
-    const remaining = Math.ceil((45_000 - (Date.now() - latest.created_at)) / 1000);
-    res.status(429).json({ error: `Please wait ${remaining}s before resending OTP.`, retryAfterSec: remaining });
-    return;
-  }
-
-  const code = String(crypto.randomInt(100000, 1000000));
-  const codeHash = hashPassword(code);
+  const ip = normalizeRequestIp(req.ip);
   const now = Date.now();
-  const expiresAt = now + 5 * 60 * 1000;
-  const normalizedPurpose =
-    purpose === 'recovery' ? 'recovery' : purpose === 'signup' ? 'signup' : 'login';
+  pruneExpiredOtpData(now);
+
+  // Check duplicate in-flight & resend cooldown BEFORE incrementing send rate-limit counters
+  const latest = db
+    .prepare('SELECT created_at, expires_at FROM email_otp_codes WHERE email = ? ORDER BY created_at DESC LIMIT 1')
+    .get(cleanEmail) as { created_at: number; expires_at: number } | undefined;
+  const activeIssuedAt = latest && latest.expires_at > now ? latest.created_at : undefined;
+  const cooldown = computeResendCooldownState(activeIssuedAt, now, OTP_RESEND_COOLDOWN_MS);
+  if (!cooldown.allowed) {
+    res.status(429).json({
+      code: 'OTP_RESEND_COOLDOWN',
+      error: `Please wait ${cooldown.retryAfterSec}s before resending OTP.`,
+      retryAfterSec: cooldown.retryAfterSec,
+    });
+    return;
+  }
+
+  if (!otpInFlightTracker.tryAcquire(cleanEmail, now)) {
+    res.status(429).json({
+      code: 'DUPLICATE_OTP_REQUEST',
+      error: 'An OTP request is already in progress for this email. Please wait a moment.',
+    });
+    return;
+  }
 
   try {
+    if (
+      !checkRateLimit(`email_otp:${cleanEmail}`, 8, 15 * 60 * 1000) ||
+      !checkRateLimit(`email_otp_ip:${ip}`, 60, 15 * 60 * 1000)
+    ) {
+      res.status(429).json({
+        code: 'OTP_RATE_LIMITED',
+        error: 'Too many OTP requests. Please wait a few minutes before retrying.',
+      });
+      return;
+    }
+
+    const code = generateNumericOtp();
+    const codeHash = hashOtpCode(code, getSessionSecret());
+    const issuedAt = Date.now();
+    const expiresAt = issuedAt + OTP_TTL_MS;
+
     await sendRealEmailOtp(cleanEmail, code, normalizedPurpose);
-    db.prepare('DELETE FROM email_otp_codes WHERE email = ?').run(cleanEmail);
+
+    db.prepare('DELETE FROM email_otp_codes WHERE email = ? AND purpose = ?').run(cleanEmail, normalizedPurpose);
     db.prepare(
       'INSERT INTO email_otp_codes (id, email, code_hash, purpose, attempts, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
-    ).run(`eotp_${crypto.randomUUID()}`, cleanEmail, codeHash, normalizedPurpose, expiresAt, now);
+    ).run(`eotp_${crypto.randomUUID()}`, cleanEmail, codeHash, normalizedPurpose, expiresAt, issuedAt);
 
-    recordSecurityEvent(null, 'email_otp_sent', ip, `Sent Email OTP (${normalizedPurpose}) to ${cleanEmail}`);
-    res.json({ ok: true, email: cleanEmail, expiresInSec: 300, resendCooldownSec: 60 });
+    recordSecurityEvent(
+      null,
+      'email_otp_sent',
+      ip,
+      `Sent Email OTP (${normalizedPurpose}) to ${maskEmailAddress(cleanEmail)}`
+    );
+    res.json({
+      ok: true,
+      email: cleanEmail,
+      expiresInSec: OTP_TTL_SEC,
+      resendCooldownSec: OTP_RESEND_COOLDOWN_SEC,
+    });
   } catch (err) {
+    if (err instanceof EmailDeliveryError) {
+      res.status(err.httpStatus).json({
+        code: err.code,
+        retryable: err.retryable,
+        error: err.message,
+      });
+      return;
+    }
     const errMsg = err instanceof Error ? err.message : 'Failed to send Email OTP.';
     const isBlocked = /timeout|ETIMEDOUT|ECONNREFUSED|onboarding@resend\.dev|only send testing emails/i.test(errMsg);
     res.status(502).json({
       code: isBlocked ? 'EMAIL_DELIVERY_BLOCKED' : 'EMAIL_SEND_FAILED',
       error: errMsg,
     });
+  } finally {
+    otpInFlightTracker.release(cleanEmail);
   }
 });
 
@@ -931,6 +1074,7 @@ authRouter.post('/verify-email-otp', (req, res) => {
     username?: string;
   };
 
+  const ip = normalizeRequestIp(req.ip);
   const cleanEmail = normalizeEmail(email || '');
   const cleanOtp = (otp || '').replace(/\D/g, '');
   if (!cleanEmail || cleanOtp.length !== 6) {
@@ -938,37 +1082,25 @@ authRouter.post('/verify-email-otp', (req, res) => {
     return;
   }
 
-  const row = db
-    .prepare('SELECT * FROM email_otp_codes WHERE email = ? ORDER BY created_at DESC LIMIT 1')
-    .get(cleanEmail) as
-    | { id: string; code_hash: string; attempts: number; expires_at: number }
-    | undefined;
-
-  if (!row) {
-    res.status(400).json({ error: 'No active OTP found for this email. Request a new code.' });
+  if (
+    !checkRateLimit(`email_otp_verify:${cleanEmail}`, 15, 15 * 60 * 1000) ||
+    !checkRateLimit(`email_otp_verify_ip:${ip}`, 30, 15 * 60 * 1000)
+  ) {
+    res.status(429).json({ error: 'Too many OTP verification attempts. Please try again later.' });
     return;
   }
 
-  if (isOtpExpired(row.expires_at, Date.now())) {
-    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
-    res.status(400).json({ error: 'This Gmail OTP has expired. Request a fresh 6-digit code.' });
+  const verification = verifyAndConsumeEmailOtp({
+    email: cleanEmail,
+    otp: cleanOtp,
+    allowedPurposes: ['login', 'recovery'],
+    ip,
+    failureEventType: 'email_otp_failed',
+  });
+  if (!verification.ok) {
+    res.status(verification.status).json({ code: verification.code, error: verification.error });
     return;
   }
-
-  if (row.attempts >= 5) {
-    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
-    res.status(429).json({ error: 'Too many failed verification attempts. Request a new OTP.' });
-    return;
-  }
-
-  if (!verifyPassword(cleanOtp, row.code_hash)) {
-    db.prepare('UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
-    recordSecurityEvent(null, 'email_otp_failed', req.ip, `Failed Gmail OTP check for ${cleanEmail}`);
-    res.status(401).json({ error: 'Invalid 6-digit Gmail OTP code.' });
-    return;
-  }
-
-  db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
 
   let user = db
     .prepare('SELECT * FROM users WHERE lower(email) = ?')
@@ -1003,7 +1135,7 @@ authRouter.post('/verify-email-otp', (req, res) => {
 
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
-  recordSecurityEvent(user.id, 'email_otp_login', req.ip, `Verified Email OTP login for ${cleanEmail}`);
+  recordSecurityEvent(user.id, 'email_otp_login', ip, `Verified Email OTP login for ${maskEmailAddress(cleanEmail)}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
 
@@ -1079,12 +1211,7 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
     newPassword?: string;
   };
 
-  const ip = req.ip || 'unknown';
-  if (!checkRateLimit(`reset_ip:${ip}`, 12, 15 * 60 * 1000)) {
-    res.status(429).json({ error: 'Too many password reset attempts. Please try again later.' });
-    return;
-  }
-
+  const ip = normalizeRequestIp(req.ip);
   const cleanEmail = normalizeEmail(email || '');
   const cleanOtp = (otp || '').replace(/\D/g, '');
   if (!cleanEmail || cleanOtp.length !== 6) {
@@ -1092,41 +1219,17 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
     return;
   }
 
+  if (
+    !checkRateLimit(`reset_ip:${ip}`, 12, 15 * 60 * 1000) ||
+    !checkRateLimit(`email_otp_verify:${cleanEmail}`, 15, 15 * 60 * 1000)
+  ) {
+    res.status(429).json({ error: 'Too many password reset attempts. Please try again later.' });
+    return;
+  }
+
   const strength = validateResetPassword(newPassword || '');
   if (!strength.valid) {
     res.status(400).json({ error: strength.reason });
-    return;
-  }
-
-  const row = db
-    .prepare(
-      "SELECT * FROM email_otp_codes WHERE email = ? AND purpose = 'recovery' ORDER BY created_at DESC LIMIT 1"
-    )
-    .get(cleanEmail) as
-    | { id: string; code_hash: string; attempts: number; expires_at: number }
-    | undefined;
-
-  if (!row) {
-    res.status(400).json({ error: 'No active password reset OTP found. Request a fresh Gmail code.' });
-    return;
-  }
-
-  if (isOtpExpired(row.expires_at, Date.now())) {
-    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
-    res.status(400).json({ error: 'This password reset OTP has expired. Request a new code.' });
-    return;
-  }
-
-  if (row.attempts >= 5) {
-    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
-    res.status(429).json({ error: 'Too many failed verification attempts. Request a new OTP.' });
-    return;
-  }
-
-  if (!verifyPassword(cleanOtp, row.code_hash)) {
-    db.prepare('UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
-    recordSecurityEvent(null, 'password_reset_otp_failed', ip, `Failed recovery OTP check for ${cleanEmail}`);
-    res.status(401).json({ error: 'Invalid 6-digit Gmail OTP code.' });
     return;
   }
 
@@ -1144,7 +1247,18 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
     return;
   }
 
-  db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(row.id);
+  const verification = verifyAndConsumeEmailOtp({
+    email: cleanEmail,
+    otp: cleanOtp,
+    allowedPurposes: ['recovery'],
+    ip,
+    failureEventType: 'password_reset_otp_failed',
+  });
+  if (!verification.ok) {
+    res.status(verification.status).json({ code: verification.code, error: verification.error });
+    return;
+  }
+
   const newHash = hashPassword(newPassword!);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
   if (user.role === 'owner') {
@@ -1165,7 +1279,7 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
 
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
-  recordSecurityEvent(user.id, 'password_reset_email_otp', ip, `Password reset via Gmail OTP for ${cleanEmail}`);
+  recordSecurityEvent(user.id, 'password_reset_email_otp', ip, `Password reset via Gmail OTP for ${maskEmailAddress(cleanEmail)}`);
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
 
@@ -1269,42 +1383,29 @@ authRouter.post('/register', (req, res) => {
       return;
     }
 
-    const otpRow = db
-      .prepare(
-        "SELECT * FROM email_otp_codes WHERE email = ? AND purpose IN ('signup', 'login') ORDER BY created_at DESC LIMIT 1"
-      )
-      .get(cleanEmail) as
-      | { id: string; code_hash: string; attempts: number; expires_at: number }
-      | undefined;
-
-    if (!otpRow) {
-      res.status(400).json({
-        error: 'No active email verification OTP found. Tap "Send Verification OTP" first.',
+    if (!checkRateLimit(`email_otp_verify:${cleanEmail}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({
+        error: 'Too many invalid OTP attempts. Request a fresh OTP.',
         field: 'otp',
       });
       return;
     }
 
-    if (isOtpExpired(otpRow.expires_at, Date.now())) {
-      db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(otpRow.id);
-      res.status(400).json({ error: 'This email OTP has expired. Request a new 6-digit code.', field: 'otp' });
+    const verification = verifyAndConsumeEmailOtp({
+      email: cleanEmail,
+      otp: cleanOtp,
+      allowedPurposes: ['signup', 'login'],
+      ip: normalizeRequestIp(ip),
+      failureEventType: 'signup_email_otp_failed',
+    });
+    if (!verification.ok) {
+      res.status(verification.status).json({
+        code: verification.code,
+        error: verification.error,
+        field: 'otp',
+      });
       return;
     }
-
-    if (otpRow.attempts >= 5) {
-      db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(otpRow.id);
-      res.status(429).json({ error: 'Too many invalid OTP attempts. Request a fresh OTP.', field: 'otp' });
-      return;
-    }
-
-    if (!verifyPassword(cleanOtp, otpRow.code_hash)) {
-      db.prepare('UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = ?').run(otpRow.id);
-      recordSecurityEvent(null, 'signup_email_otp_failed', ip, `Failed signup Email OTP for ${cleanEmail}`);
-      res.status(401).json({ error: 'Invalid 6-digit email verification OTP.', field: 'otp' });
-      return;
-    }
-
-    db.prepare('DELETE FROM email_otp_codes WHERE id = ?').run(otpRow.id);
   }
 
   const id = `user_${crypto.randomUUID()}`;
@@ -1348,7 +1449,12 @@ authRouter.post('/register', (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
   const token = createSession(user.id);
   setSessionCookie(req, res, token);
-  recordSecurityEvent(user.id, 'signup_email_otp_verified', ip, `Signed up with verified Gmail ${cleanEmail}`);
+  recordSecurityEvent(
+    user.id,
+    'signup_email_otp_verified',
+    normalizeRequestIp(ip),
+    `Signed up with verified Gmail ${maskEmailAddress(cleanEmail)}`
+  );
   res.status(201).json({ token, user: sanitizeUserPublic(user, true) });
 });
 

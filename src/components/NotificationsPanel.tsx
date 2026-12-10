@@ -69,7 +69,7 @@ export function NotificationCategoryBadge({ type }: { type: string }) {
   if (kind === 'follow') {
     return (
       <span
-        title="Follow / Friend"
+        title="Follow"
         className="w-5 h-5 rounded-full bg-gradient-to-tr from-[#8B5CF6] to-[#EC4899] border-2 border-[#15112B] text-white flex items-center justify-center shadow"
       >
         <UserPlus className="w-2.5 h-2.5" />

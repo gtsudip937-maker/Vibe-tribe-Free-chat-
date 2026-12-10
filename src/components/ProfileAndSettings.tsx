@@ -59,6 +59,7 @@ interface ProfileAndSettingsProps {
   userPosts?: FeedPost[];
   language: string;
   apkDownloadReady?: boolean;
+  isInsideApkOrApp?: boolean;
   onChangeLanguage: (langCode: string) => void;
   onUserUpdated: (user: UserProfile) => void;
   onRefreshPosts?: () => void;
@@ -96,6 +97,7 @@ export function ProfileAndSettings({
   userPosts = [],
   language,
   apkDownloadReady = false,
+  isInsideApkOrApp = false,
   onChangeLanguage,
   onUserUpdated,
   onRefreshPosts,
@@ -976,7 +978,7 @@ export function ProfileAndSettings({
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Friends search you using <strong className="text-slate-200">@{currentUser.username}</strong>. Phone numbers stay completely private. Once changed, wait 15 days before changing again.
+                      People search you using <strong className="text-slate-200">@{currentUser.username}</strong>. Phone numbers stay completely private. Once changed, wait 15 days before changing again.
                     </p>
                     {usernameCheck.available === true && (
                       <p className="text-[11px] font-medium text-emerald-300">
@@ -1158,7 +1160,7 @@ export function ProfileAndSettings({
                   className="w-full h-11 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
                 >
                   <option value="public">Public (Visible in Explore)</option>
-                  <option value="friends">Friends Only</option>
+                  <option value="friends">Followers Only</option>
                   <option value="private">Private</option>
                 </select>
               </div>
@@ -1174,7 +1176,7 @@ export function ProfileAndSettings({
               </label>
 
               <label className="flex items-center justify-between p-3.5 rounded-2xl bg-[#0B0918] border border-white/5 cursor-pointer">
-                <span className="text-xs text-slate-200">Allow Friends to Download My Media</span>
+                <span className="text-xs text-slate-200">Allow Followers to Download My Media</span>
                 <input
                   type="checkbox"
                   checked={allowMediaSave}
@@ -1425,10 +1427,10 @@ export function ProfileAndSettings({
           <div>
             <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <Share2 className="w-5 h-5 text-violet-400" />
-              Share VIBE TRIBE with Friends
+              Share VIBE TRIBE App
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              Copy or share the app link directly on WhatsApp, Instagram, or Telegram so friends can join VIBE TRIBE.
+              Copy or share the app link directly on WhatsApp, Instagram, or Telegram so people can join VIBE TRIBE.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1481,22 +1483,24 @@ export function ProfileAndSettings({
               <Copy className="w-3.5 h-3.5" />
               Copy Web Link
             </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const apkUrl = `${window.location.origin}/download-apk`;
-                try {
-                  await navigator.clipboard.writeText(apkUrl);
-                  onNotify('Direct APK download link copied! Send it on WhatsApp or Telegram.');
-                } catch {
-                  onNotify(`APK link: ${apkUrl}`);
-                }
-              }}
-              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-200 flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Copy APK Link
-            </button>
+            {!isInsideApkOrApp && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const apkUrl = `${window.location.origin}/download-apk`;
+                  try {
+                    await navigator.clipboard.writeText(apkUrl);
+                    onNotify('Direct APK download link copied! Send it on WhatsApp or Telegram.');
+                  } catch {
+                    onNotify(`APK link: ${apkUrl}`);
+                  }
+                }}
+                className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-200 flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Copy APK Link
+              </button>
+            )}
             {onOpenPromoVideo && (
               <button
                 type="button"
@@ -1514,13 +1518,18 @@ export function ProfileAndSettings({
           <div>
             <h4 className="font-display text-base font-bold text-white flex flex-wrap items-center gap-2">
               <Smartphone className="w-4 h-4 text-pink-400" />
-              <span>Install VIBE TRIBE Mobile App / APK</span>
+              <span>
+                {isInsideApkOrApp ? 'VIBE TRIBE App Updates' : 'Install VIBE TRIBE Mobile App / APK'}
+              </span>
               <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-200">
                 v{LATEST_ANDROID_APK_VERSION_NAME}
               </span>
             </h4>
             <p className="text-xs text-slate-400 mt-1">
               {(() => {
+                if (isInsideApkOrApp) {
+                  return `Running VIBE TRIBE App. Tap Check for Updates anytime for instant updates without clearing cache.`;
+                }
                 const bridge =
                   typeof window !== 'undefined'
                     ? (window as { VibeTribeAndroid?: { getApkVersionCode?: () => number; getApkVersionName?: () => string } }).VibeTribeAndroid
@@ -1550,7 +1559,9 @@ export function ProfileAndSettings({
                 Check for Updates
               </button>
             )}
-            <PWAInstallButton apkDownloadReady={apkDownloadReady} allowInInstalledMode />
+            {!isInsideApkOrApp && (
+              <PWAInstallButton apkDownloadReady={apkDownloadReady} allowInInstalledMode />
+            )}
           </div>
         </div>
       </section>

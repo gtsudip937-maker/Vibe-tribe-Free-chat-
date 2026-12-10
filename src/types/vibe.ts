@@ -41,6 +41,8 @@ export interface UserProfile {
   createdAt: number;
   online?: boolean;
   isFollowing?: boolean;
+  followsMe?: boolean;
+  canMessage?: boolean;
   friendStatus?: 'none' | 'sent' | 'received' | 'friends';
 }
 
@@ -172,6 +174,9 @@ export interface ChatConversation {
     customNickname?: string;
     isPremium?: boolean;
     online: boolean;
+    isFollowing?: boolean;
+    followsMe?: boolean;
+    canMessage?: boolean;
   };
   lastMessage: {
     id: string;

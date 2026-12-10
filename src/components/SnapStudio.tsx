@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   RotateCw,
+  RotateCcw,
   Crop,
   Sliders,
   Sparkles,
@@ -24,6 +25,9 @@ import {
   Layers,
   LayoutTemplate,
   X,
+  ArrowRight,
+  ArrowLeft,
+  Check,
 } from 'lucide-react';
 import {
   ALL_CATALOG_FILTERS,
@@ -43,11 +47,21 @@ import {
   type StudioEffect,
   type EditableTemplate,
 } from '../lib/effectsAndTemplates';
+import {
+  DEFAULT_STUDIO_ADJUSTMENTS,
+  buildFilterThumbnailCss,
+  countActiveEdits,
+  hasCustomAdjustments,
+  type StudioEditorStep,
+  type StudioToolTab,
+} from '../lib/studioEditor';
 import type { TranslationKeys } from '../lib/i18n';
-import type { UserProfile } from '../types/vibe';
+import type { UserMentionTag, UserProfile } from '../types/vibe';
 import { apiFetch, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
 import { SongPicker, type SelectedSongValue } from './SongPicker';
 import { MediaLibraryPicker } from './MediaLibraryPicker';
+import { PeopleTagPicker } from './PeopleTagPicker';
+import { canMessageBetweenUsers } from '../lib/chatHelpers';
 import { vibeSongPlayer } from '../utils/audioPlayer';
 
 interface SnapStudioProps {
@@ -95,7 +109,8 @@ export function SnapStudio({
   const [sourceImageSrc, setSourceImageSrc] = useState<string>(
     '/src/assets/images/vibe_post_studio_1796239142815.jpg'
   );
-  const [studioTab, setStudioTab] = useState<'filters' | 'effects' | 'templates'>('filters');
+  const [editorStep, setEditorStep] = useState<StudioEditorStep>('edit');
+  const [studioTab, setStudioTab] = useState<StudioToolTab>('filters');
   const [selectedFilter, setSelectedFilter] = useState<PhotoFilter>(INITIAL_FILTERS[0]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [filterQuery, setFilterQuery] = useState('');
@@ -128,10 +143,10 @@ export function SnapStudio({
   const [tplTextColor, setTplTextColor] = useState('#FFFFFF');
   const [tplAccentColor, setTplAccentColor] = useState('#A855F7');
 
-  const [intensity, setIntensity] = useState(100);
-  const [brightness, setBrightness] = useState(100);
-  const [contrast, setContrast] = useState(100);
-  const [saturation, setSaturation] = useState(100);
+  const [intensity, setIntensity] = useState(DEFAULT_STUDIO_ADJUSTMENTS.intensity);
+  const [brightness, setBrightness] = useState(DEFAULT_STUDIO_ADJUSTMENTS.brightness);
+  const [contrast, setContrast] = useState(DEFAULT_STUDIO_ADJUSTMENTS.contrast);
+  const [saturation, setSaturation] = useState(DEFAULT_STUDIO_ADJUSTMENTS.saturation);
   const [rotation, setRotation] = useState(0);
   const [cropSquare, setCropSquare] = useState(false);
   const [compareBefore, setCompareBefore] = useState(false);
@@ -147,14 +162,15 @@ export function SnapStudio({
 
   // Send / Publish state
   const [caption, setCaption] = useState('');
-  const [publishFormat, setPublishFormat] = useState<'post' | 'story' | 'reel'>('reel');
+  const [taggedUsers, setTaggedUsers] = useState<UserMentionTag[]>([]);
+  const [publishFormat, setPublishFormat] = useState<'post' | 'story' | 'reel'>('post');
   const [snapSong, setSnapSong] = useState<SelectedSongValue>({
     songTitle: '',
     songArtist: '',
     songUrl: '',
   });
   const [sendTargetId, setSendTargetId] = useState('');
-  const [friendsList, setFriendsList] = useState<UserProfile[]>([]);
+  const [connections, setConnections] = useState<UserProfile[]>([]);
   const [busy, setBusy] = useState(false);
 
   const isPremium = Boolean(currentUser?.isPremium || currentUser?.role === 'owner');
@@ -176,8 +192,8 @@ export function SnapStudio({
   useEffect(() => {
     apiFetch<{ users: UserProfile[] }>('/api/social/users')
       .then((d) => {
-        const peers = d.users.filter((u) => u.id !== currentUser?.id);
-        setFriendsList(peers);
+        const peers = d.users.filter((u) => u.id !== currentUser?.id && canMessageBetweenUsers(u));
+        setConnections(peers);
         if (peers[0]) setSendTargetId(peers[0].id);
       })
       .catch(() => {});
@@ -369,10 +385,13 @@ export function SnapStudio({
     const url = URL.createObjectURL(file);
     if (file.type.startsWith('video/')) {
       setRecordedVideoUrl(url);
+      setPublishFormat('reel');
     } else {
       setRecordedVideoUrl('');
       setSourceImageSrc(url);
+      setPublishFormat('post');
     }
+    setEditorStep('edit');
     setMode('editor');
   }
 
@@ -536,16 +555,18 @@ export function SnapStudio({
             mediaType: uploaded.mediaType === 'video' ? 'video' : 'image',
             filterName: filterDesc,
             isReel: target === 'reel',
+            taggedUserIds: taggedUsers.map((u) => u.id),
             songTitle: snapSong.songTitle,
             songArtist: snapSong.songArtist,
             songUrl: snapSong.songUrl,
           }),
         });
         vibeSongPlayer.stop();
+        setTaggedUsers([]);
         onNotify(
           target === 'reel'
             ? 'Reel published to VIBE TRIBE Reels!'
-            : 'Snap posted to VIBE TRIBE feed!'
+            : 'Post published to VIBE TRIBE feed!'
         );
         onPublished();
       } else if (target === 'story') {
@@ -557,13 +578,15 @@ export function SnapStudio({
             caption,
             privacy: 'everyone',
             allowSave: true,
+            mentionIds: taggedUsers.map((u) => u.id),
             songTitle: snapSong.songTitle,
             songArtist: snapSong.songArtist,
             songUrl: snapSong.songUrl,
           }),
         });
         vibeSongPlayer.stop();
-        onNotify('Snap published to your 24h Story!');
+        setTaggedUsers([]);
+        onNotify('Published to your 24h Story!');
         onPublished();
       } else if (target === 'send' && sendTargetId) {
         await apiFetch(`/api/chat/messages/${sendTargetId}`, {
@@ -575,7 +598,7 @@ export function SnapStudio({
             fileName: uploaded.originalName,
           }),
         });
-        onNotify('Snap sent to friend!');
+        onNotify('Snap sent in chat!');
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Action failed.');
@@ -878,40 +901,275 @@ export function SnapStudio({
     );
   }
 
-  return (
-    <div className="space-y-6">
-      {/* Studio Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-[#131026] border border-white/10 p-4">
-        <div>
-          <h2 className="font-display text-xl font-bold text-white">Snap Camera &amp; Pro Studio</h2>
-          <p className="text-xs text-slate-400">
-            {ALL_CATALOG_FILTERS.length} Filters (20 Categories) · {EFFECTS_CATALOG.length} Trending Effects · {TEMPLATES_CATALOG.length} Editable Templates
-          </p>
-        </div>
+  const activeEditsCount = countActiveEdits({
+    filterId: selectedFilter.id,
+    defaultFilterId: INITIAL_FILTERS[0].id,
+    hasEffect: Boolean(selectedEffect),
+    hasTemplate: Boolean(selectedTemplate),
+    adjustments: { intensity, brightness, contrast, saturation },
+    rotation,
+    cropSquare,
+    hasOverlayText: Boolean(overlayText.trim()),
+    stickersCount: placedStickers.length,
+  });
 
-        <div className="flex items-center gap-2">
-          <div className="flex p-1 rounded-xl bg-[#0B0918] border border-white/10">
+  function renderPreviewStage(compactForPublish = false) {
+    return (
+      <div
+        style={
+          selectedTemplate
+            ? { background: selectedTemplate.bgGradient, borderColor: tplAccentColor }
+            : undefined
+        }
+        className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-[#070511] border border-white/15 transition-colors shadow-xl"
+      >
+        {recordedVideoUrl ? (
+          <div
+            className={`relative flex items-center justify-center bg-black ${
+              compactForPublish
+                ? 'h-48 sm:h-64'
+                : 'h-[27dvh] min-h-[175px] max-h-[245px] sm:h-[340px] lg:h-auto lg:min-h-[360px] lg:max-h-[480px]'
+            }`}
+          >
+            <video
+              src={recordedVideoUrl}
+              controls
+              playsInline
+              style={{ filter: combinedCssFilter }}
+              className="w-full h-full object-contain mx-auto"
+            />
+            {selectedEffect && (
+              <div
+                aria-hidden="true"
+                style={{
+                  background: selectedEffect.overlayGradient,
+                  mixBlendMode: selectedEffect.mixBlendMode,
+                }}
+                className="absolute inset-0 pointer-events-none"
+              />
+            )}
+          </div>
+        ) : (
+          <div
+            className={`relative flex items-center justify-center overflow-hidden bg-black ${
+              compactForPublish
+                ? 'h-52 sm:h-72'
+                : 'h-[27dvh] min-h-[175px] max-h-[245px] sm:h-[340px] lg:h-auto lg:min-h-[360px] lg:max-h-[480px]'
+            }`}
+          >
+            <img
+              src={sourceImageSrc}
+              alt="Edited photo preview"
+              style={{
+                filter: combinedCssFilter,
+                transform: `rotate(${rotation}deg)`,
+                aspectRatio: cropSquare ? '1 / 1' : undefined,
+              }}
+              className={`h-full w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
+            />
+
+            {compareBefore && (
+              <div
+                style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}
+                className="absolute inset-0 flex items-center justify-center pointer-events-none"
+              >
+                <img
+                  src={sourceImageSrc}
+                  alt="Original before comparison"
+                  style={{
+                    transform: `rotate(${rotation}deg)`,
+                    aspectRatio: cropSquare ? '1 / 1' : undefined,
+                  }}
+                  className={`h-full w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
+                />
+              </div>
+            )}
+
+            {selectedFilter.tint && (
+              <div
+                aria-hidden="true"
+                style={{ backgroundColor: selectedFilter.tint }}
+                className="absolute inset-0 pointer-events-none"
+              />
+            )}
+
+            {selectedEffect && (
+              <div
+                aria-hidden="true"
+                style={{
+                  background: selectedEffect.overlayGradient,
+                  mixBlendMode: selectedEffect.mixBlendMode,
+                }}
+                className="absolute inset-0 pointer-events-none"
+              />
+            )}
+
+            <canvas
+              ref={drawCanvasRef}
+              width={800}
+              height={600}
+              onPointerDown={startDraw}
+              onPointerMove={moveDraw}
+              onPointerUp={() => setIsDrawing(false)}
+              onPointerLeave={() => setIsDrawing(false)}
+              className={`absolute inset-0 w-full h-full ${drawMode ? 'cursor-crosshair' : 'pointer-events-none'}`}
+            />
+
+            {selectedTemplate && (tplHeadline.trim() || tplSubline.trim()) && (
+              <div
+                style={{ borderColor: `${tplAccentColor}88` }}
+                className="absolute bottom-3 inset-x-3 rounded-2xl bg-[#070913]/75 backdrop-blur-md border px-3 py-2 text-center pointer-events-none"
+              >
+                <p style={{ color: tplTextColor }} className="font-display text-sm sm:text-lg font-bold leading-tight">
+                  {tplHeadline}
+                </p>
+                <p style={{ color: tplAccentColor }} className="text-[11px] font-semibold mt-0.5">
+                  {tplSubline}
+                </p>
+              </div>
+            )}
+
+            {overlayText && !selectedTemplate && (
+              <div className="absolute bottom-4 inset-x-4 text-center pointer-events-none">
+                <span className="px-3 py-1 rounded-lg bg-black/55 text-white font-display text-base sm:text-xl font-bold">
+                  {overlayText}
+                </span>
+              </div>
+            )}
+
+            {placedStickers.map((s, idx) => (
+              <span
+                key={idx}
+                style={{ left: `${s.x}%`, top: `${s.y}%` }}
+                className="absolute text-2xl sm:text-3xl -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+              >
+                {s.emoji}
+              </span>
+            ))}
+
+            {/* Subtle Active Look Tag Overlay */}
+            <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
+              <span className="px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md text-[11px] font-medium text-white truncate max-w-[65%]">
+                {selectedFilter.name}
+                {selectedEffect ? ` + ${selectedEffect.name}` : ''}
+              </span>
+              {activeEditsCount > 0 && (
+                <span className="px-2 py-1 rounded-lg bg-violet-600/80 backdrop-blur-md text-[10px] font-semibold text-white tabular-nums">
+                  {activeEditsCount} edit{activeEditsCount > 1 ? 's' : ''}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Quick Studio Action Bar (Always Attached Under Preview) */}
+        {!compactForPublish && (
+          <>
+            <div className="flex items-center justify-between gap-1.5 px-2.5 py-2 bg-[#131026] border-t border-white/10 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRotation((r) => (r + 90) % 360)}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-[11px] font-medium text-white flex items-center gap-1 whitespace-nowrap"
+                >
+                  <RotateCw className="w-3.5 h-3.5" /> Rotate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCropSquare((c) => !c)}
+                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
+                    cropSquare ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40' : 'bg-white/5 text-white'
+                  }`}
+                >
+                  <Crop className="w-3.5 h-3.5" /> {cropSquare ? '1:1' : 'Original'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawMode((d) => !d)}
+                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
+                    drawMode ? 'bg-pink-500/30 text-pink-200 border border-pink-400/40' : 'bg-white/5 text-white'
+                  }`}
+                >
+                  <PenTool className="w-3.5 h-3.5" /> Draw
+                </button>
+                {drawMode && (
+                  <input
+                    type="color"
+                    value={drawColor}
+                    onChange={(e) => setDrawColor(e.target.value)}
+                    aria-label="Drawing ink color"
+                    className="w-7 h-7 rounded-lg bg-transparent cursor-pointer shrink-0"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCompareBefore((b) => !b)}
+                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
+                    compareBefore ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40' : 'bg-white/5 text-white'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" /> Compare
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAiGrade}
+                className="min-h-[34px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Auto Grade
+              </button>
+            </div>
+
+            {compareBefore && (
+              <div className="px-3 py-2 bg-[#0D0A1B] border-t border-white/5 flex items-center gap-3">
+                <span className="text-[11px] text-slate-400">Before</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={compareSplit}
+                  onChange={(e) => setCompareSplit(Number(e.target.value))}
+                  aria-label="Before and after split slider"
+                  className="flex-1 accent-violet-500"
+                />
+                <span className="text-[11px] text-slate-400">After</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div data-testid="pro-post-studio" className="space-y-3 sm:space-y-5">
+      {/* Compact Top Studio Navigation Bar (Instagram/CapCut 2-Step Header) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl sm:rounded-3xl bg-[#131026] border border-white/10 px-3 py-2.5 sm:px-4 sm:py-3">
+        <div className="flex items-center gap-2 min-w-0">
+          {editorStep === 'publish' ? (
+            <button
+              type="button"
+              onClick={() => setEditorStep('edit')}
+              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Edit Media
+            </button>
+          ) : (
             <button
               type="button"
               onClick={() => setMode('camera')}
-              className="min-h-[38px] px-3.5 rounded-lg text-xs font-medium flex items-center gap-1.5 text-slate-300 hover:text-white"
+              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
             >
-              <Camera className="w-4 h-4" />
+              <Camera className="w-4 h-4 text-pink-300" />
               Camera
             </button>
-            <button
-              type="button"
-              onClick={() => setMode('editor')}
-              className="min-h-[38px] px-3.5 rounded-lg text-xs font-medium flex items-center gap-1.5 bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white"
-            >
-              <Sliders className="w-4 h-4" />
-              Studio Editor
-            </button>
-          </div>
+          )}
 
-          <label className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer">
+          <label className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
             <ImagePlus className="w-4 h-4 text-violet-300" />
-            <span>Gallery / Files</span>
+            <span>Gallery</span>
             <input
               type="file"
               accept="image/*,video/*"
@@ -920,395 +1178,203 @@ export function SnapStudio({
             />
           </label>
         </div>
+
+        {/* Step Indicator Switch */}
+        <div className="hidden sm:flex items-center p-1 rounded-xl bg-[#0B0918] border border-white/10">
+          <button
+            type="button"
+            onClick={() => setEditorStep('edit')}
+            className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              editorStep === 'edit'
+                ? 'bg-white/15 text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            1. Edit &amp; Filters
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditorStep('publish')}
+            className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              editorStep === 'publish'
+                ? 'bg-white/15 text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            2. Caption &amp; Post
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {editorStep === 'edit' ? (
+            <button
+              type="button"
+              data-testid="studio-next-publish"
+              onClick={() => setEditorStep('publish')}
+              className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center gap-1.5 shadow-lg whitespace-nowrap"
+            >
+              <span>Next</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleAction(publishFormat)}
+              className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center gap-1.5 shadow-lg whitespace-nowrap disabled:opacity-60"
+            >
+              <Check className="w-4 h-4" />
+              <span>
+                {busy
+                  ? 'Sharing...'
+                  : publishFormat === 'reel'
+                    ? 'Share Reel'
+                    : publishFormat === 'story'
+                      ? 'Share Story'
+                      : 'Share Post'}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Viewport Column */}
-        <div className="lg:col-span-7 space-y-4">
+      {editorStep === 'edit' ? (
+        /* STEP 1: Split-Screen Pro Editor — Pinned Sticky Preview on Mobile + Instant Bottom Tool Dock */
+        <div className="flex flex-col lg:grid lg:grid-cols-12 gap-3 sm:gap-5 items-start">
+          {/* Pinned Live Preview Stage (stays visible right above Filters/Adjustments with ZERO scroll!) */}
           <div
-              style={
-                selectedTemplate
-                  ? { background: selectedTemplate.bgGradient, borderColor: tplAccentColor }
-                  : undefined
-              }
-              className="relative rounded-3xl overflow-hidden bg-[#0A0814] border-2 border-white/10 transition-colors"
-            >
-              {recordedVideoUrl ? (
-                <div className="relative">
-                  <video
-                    src={recordedVideoUrl}
-                    controls
-                    style={{ filter: combinedCssFilter }}
-                    className="w-full max-h-[460px] object-contain mx-auto"
-                  />
-                  {selectedEffect && (
-                    <div
-                      aria-hidden="true"
-                      style={{
-                        background: selectedEffect.overlayGradient,
-                        mixBlendMode: selectedEffect.mixBlendMode,
-                      }}
-                      className="absolute inset-0 pointer-events-none"
-                    />
-                  )}
-                </div>
-              ) : (
-                <div className="relative flex items-center justify-center overflow-hidden min-h-[340px] max-h-[480px]">
-                  <img
-                    src={sourceImageSrc}
-                    alt="Edited photo preview"
-                    style={{
-                      filter: combinedCssFilter,
-                      transform: `rotate(${rotation}deg)`,
-                      aspectRatio: cropSquare ? '1 / 1' : undefined,
-                    }}
-                    className={`max-h-[460px] w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
-                  />
+            data-testid="studio-sticky-preview"
+            className="w-full lg:col-span-7 sticky top-[calc(58px+var(--vt-safe-top))] lg:top-20 z-20 bg-[#0B0A1A] pb-1 lg:pb-0"
+          >
+            {renderPreviewStage(false)}
+          </div>
 
-                  {compareBefore && (
-                    <div
-                      style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}
-                      className="absolute inset-0 flex items-center justify-center pointer-events-none"
-                    >
-                      <img
-                        src={sourceImageSrc}
-                        alt="Original before comparison"
-                        style={{
-                          transform: `rotate(${rotation}deg)`,
-                          aspectRatio: cropSquare ? '1 / 1' : undefined,
-                        }}
-                        className={`max-h-[460px] w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
-                      />
-                    </div>
-                  )}
-
-                  {selectedFilter.tint && (
-                    <div
-                      aria-hidden="true"
-                      style={{ backgroundColor: selectedFilter.tint }}
-                      className="absolute inset-0 pointer-events-none"
-                    />
-                  )}
-
-                  {selectedEffect && (
-                    <div
-                      aria-hidden="true"
-                      style={{
-                        background: selectedEffect.overlayGradient,
-                        mixBlendMode: selectedEffect.mixBlendMode,
-                      }}
-                      className="absolute inset-0 pointer-events-none"
-                    />
-                  )}
-
-                  <canvas
-                    ref={drawCanvasRef}
-                    width={800}
-                    height={600}
-                    onPointerDown={startDraw}
-                    onPointerMove={moveDraw}
-                    onPointerUp={() => setIsDrawing(false)}
-                    onPointerLeave={() => setIsDrawing(false)}
-                    className={`absolute inset-0 w-full h-full ${drawMode ? 'cursor-crosshair' : 'pointer-events-none'}`}
-                  />
-
-                  {selectedTemplate && (tplHeadline.trim() || tplSubline.trim()) && (
-                    <div
-                      style={{ borderColor: `${tplAccentColor}88` }}
-                      className="absolute bottom-4 inset-x-4 rounded-2xl bg-[#070913]/75 backdrop-blur-md border px-4 py-2.5 text-center pointer-events-none"
-                    >
-                      <p style={{ color: tplTextColor }} className="font-display text-lg font-bold leading-tight">
-                        {tplHeadline}
-                      </p>
-                      <p style={{ color: tplAccentColor }} className="text-xs font-semibold mt-0.5">
-                        {tplSubline}
-                      </p>
-                    </div>
-                  )}
-
-                  {overlayText && !selectedTemplate && (
-                    <div className="absolute bottom-6 inset-x-4 text-center pointer-events-none">
-                      <span className="px-3 py-1 rounded-lg bg-black/45 text-white font-display text-xl font-bold">
-                        {overlayText}
-                      </span>
-                    </div>
-                  )}
-
-                  {placedStickers.map((s, idx) => (
-                    <span
-                      key={idx}
-                      style={{ left: `${s.x}%`, top: `${s.y}%` }}
-                      className="absolute text-3xl -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                    >
-                      {s.emoji}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* Quick Studio Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#131026] border-t border-white/10">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setRotation((r) => (r + 90) % 360)}
-                    className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-white flex items-center gap-1.5"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" /> Rotate
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCropSquare((c) => !c)}
-                    className={`min-h-[38px] px-3 rounded-xl text-xs flex items-center gap-1.5 ${
-                      cropSquare ? 'bg-violet-500/30 text-violet-200' : 'bg-white/5 text-white'
-                    }`}
-                  >
-                    <Crop className="w-3.5 h-3.5" /> {cropSquare ? '1:1 Crop' : 'Original'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDrawMode((d) => !d)}
-                    className={`min-h-[38px] px-3 rounded-xl text-xs flex items-center gap-1.5 ${
-                      drawMode ? 'bg-pink-500/30 text-pink-200' : 'bg-white/5 text-white'
-                    }`}
-                  >
-                    <PenTool className="w-3.5 h-3.5" /> Draw
-                  </button>
-                  {drawMode && (
-                    <input
-                      type="color"
-                      value={drawColor}
-                      onChange={(e) => setDrawColor(e.target.value)}
-                      aria-label="Drawing ink color"
-                      className="w-8 h-8 rounded-lg bg-transparent cursor-pointer"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setCompareBefore((b) => !b)}
-                    className={`min-h-[38px] px-3 rounded-xl text-xs flex items-center gap-1.5 ${
-                      compareBefore ? 'bg-violet-500/30 text-violet-200' : 'bg-white/5 text-white'
-                    }`}
-                  >
-                    <Eye className="w-3.5 h-3.5" /> Before/After
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleAiGrade}
-                  className="min-h-[38px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5"
-                >
-                  <Sparkles className="w-3.5 h-3.5" /> Smart Grade
-                </button>
-              </div>
-
-              {compareBefore && (
-                <div className="px-4 py-2 bg-[#0D0A1B] border-t border-white/5 flex items-center gap-3">
-                  <span className="text-xs text-slate-400">Before</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={compareSplit}
-                    onChange={(e) => setCompareSplit(Number(e.target.value))}
-                    aria-label="Before and after split slider"
-                    className="flex-1 accent-violet-500"
-                  />
-                  <span className="text-xs text-slate-400">After</span>
-                </div>
-              )}
-            </div>
-
-          {/* Save & Share Actions */}
-          <div className="rounded-3xl bg-[#131026] border border-white/10 p-4 space-y-3">
+          {/* Interactive Tool Dock directly under/beside the Preview */}
+          <div className="w-full lg:col-span-5 rounded-2xl sm:rounded-3xl bg-[#131026] border border-white/10 p-2.5 sm:p-5 space-y-2.5 sm:space-y-3.5">
+            {/* Pro Tool Category Tabs */}
             <div
               role="tablist"
-              aria-label="Creation format"
-              className="flex items-center justify-center gap-2 p-1.5 rounded-2xl bg-[#0B0918] border border-white/10"
+              aria-label="Studio editing tools"
+              className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-[#0B0918] border border-white/10"
             >
               {(
                 [
-                  ['post', 'POST'],
-                  ['story', 'STORY'],
-                  ['reel', 'REEL'],
+                  { id: 'filters', label: 'Filters', icon: Sliders },
+                  { id: 'effects', label: 'Effects', icon: Layers },
+                  { id: 'templates', label: 'Frames', icon: LayoutTemplate },
+                  { id: 'adjust', label: 'Adjust', icon: Sparkles },
+                  { id: 'overlay', label: 'Text', icon: TypeIcon },
                 ] as const
-              ).map(([fmt, label]) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  role="tab"
-                  aria-selected={publishFormat === fmt}
-                  onClick={() => setPublishFormat(fmt)}
-                  className={`flex-1 h-9 rounded-xl text-xs font-bold tracking-wider transition-colors ${
-                    publishFormat === fmt
-                      ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <input
-              type="text"
-              value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              placeholder={`Write a caption for your ${publishFormat.toUpperCase()}...`}
-              className="w-full h-11 px-4 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
-            />
-
-            <SongPicker
-              value={snapSong}
-              onChange={setSnapSong}
-              onNotify={onNotify}
-              compact
-            />
-            <p className="text-[11px] text-slate-400">
-              Captured photos &amp; videos stay private in Studio preview until you explicitly choose Save, Send in Chat, or Publish.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={handleSaveToDevice}
-                className="min-h-[42px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-4 h-4" />
-                {t.saveToDevice}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleAction('cloud')}
-                className="min-h-[42px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-              >
-                <CloudUpload className="w-4 h-4" />
-                {t.saveToCloud}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleAction(publishFormat)}
-                className="min-h-[42px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-              >
-                {busy
-                  ? 'Publishing...'
-                  : publishFormat === 'reel'
-                    ? 'Post Reel'
-                    : publishFormat === 'story'
-                      ? 'Share Story'
-                      : 'Post to Feed'}
-              </button>
-            </div>
-
-            {friendsList.length > 0 && (
-              <div className="flex items-center gap-2 pt-2 border-t border-white/10">
-                <select
-                  aria-label="Select friend to send snap"
-                  value={sendTargetId}
-                  onChange={(e) => setSendTargetId(e.target.value)}
-                  className="flex-1 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
-                >
-                  {friendsList.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      Send Snap to {f.displayName} (@{f.username})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleAction('send')}
-                  className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Send Snap
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Filters (220+), Effects (22), Templates (22) & Adjustments Panel */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-4">
-            {/* Sub-tool Switcher */}
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#0B0918] border border-white/10">
-              <button
-                type="button"
-                onClick={() => setStudioTab('filters')}
-                className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
-                  studioTab === 'filters'
-                    ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                    : 'text-slate-300'
-                }`}
-              >
-                <Sliders className="w-3.5 h-3.5" />
-                Filters ({ALL_CATALOG_FILTERS.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStudioTab('effects')}
-                className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
-                  studioTab === 'effects'
-                    ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                    : 'text-slate-300'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                Effects ({EFFECTS_CATALOG.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStudioTab('templates')}
-                className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
-                  studioTab === 'templates'
-                    ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                    : 'text-slate-300'
-                }`}
-              >
-                <LayoutTemplate className="w-3.5 h-3.5" />
-                Templates ({TEMPLATES_CATALOG.length})
-              </button>
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = studioTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setStudioTab(tab.id)}
+                    className={`min-h-[42px] px-1 rounded-xl text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {studioTab === 'filters' && (
               <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={filterQuery}
-                      onChange={(e) => setFilterQuery(e.target.value)}
-                      placeholder="Search 220 filters across 20 categories..."
-                      className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
-                    />
+                {/* Horizontal Live Visual Filter Preview Strip (Instagram-style instant preview strip!) */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-semibold text-slate-300">
+                      Live Filter Preview ({filteredCatalog.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFavFiltersOnly((v) => !v)}
+                      aria-label="Filter favourite presets"
+                      className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 border ${
+                        showFavFiltersOnly
+                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                          : 'bg-[#0B0918] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <Star className={`w-3 h-3 ${showFavFiltersOnly ? 'fill-amber-300 text-amber-300' : ''}`} />
+                      Saved ({favFilterIds.length})
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowFavFiltersOnly((v) => !v)}
-                    aria-label="Filter favourite presets"
-                    className={`h-9 px-2.5 rounded-xl text-xs font-medium flex items-center gap-1 border ${
-                      showFavFiltersOnly
-                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                        : 'bg-[#0B0918] border-white/10 text-slate-300'
-                    }`}
-                  >
-                    <Star className={`w-3.5 h-3.5 ${showFavFiltersOnly ? 'fill-amber-300 text-amber-300' : ''}`} />
-                    {favFilterIds.length}
-                  </button>
+
+                  <div className="flex items-stretch gap-2 overflow-x-auto pb-1.5">
+                    {filteredCatalog.slice(0, 36).map((filter) => {
+                      const locked = !canUseFilter(filter, isPremium);
+                      const active = selectedFilter.id === filter.id;
+                      const thumbFilter = buildFilterThumbnailCss(filter);
+                      return (
+                        <button
+                          key={`strip-${filter.id}`}
+                          type="button"
+                          onClick={() => handleSelectFilter(filter)}
+                          className={`w-[72px] shrink-0 rounded-xl p-1 border text-center transition-all ${
+                            active
+                              ? 'bg-violet-500/25 border-pink-400 ring-1 ring-pink-400/60'
+                              : 'bg-[#0D0A1B] border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="relative w-full h-14 rounded-lg overflow-hidden bg-black">
+                            {recordedVideoUrl ? (
+                              <div
+                                style={{ filter: thumbFilter }}
+                                className="w-full h-full bg-gradient-to-br from-violet-500 via-pink-500 to-amber-400"
+                              />
+                            ) : (
+                              <img
+                                src={sourceImageSrc}
+                                alt={filter.name}
+                                style={{ filter: thumbFilter }}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            {locked && (
+                              <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/75 flex items-center justify-center">
+                                <Lock className="w-2.5 h-2.5 text-pink-300" />
+                              </span>
+                            )}
+                          </div>
+                          <span className="block text-[10px] font-semibold text-white truncate mt-1">
+                            {filter.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {/* 20 Named Categories Strip */}
+                {/* Search + 20 Category Filter Bar */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={filterQuery}
+                    onChange={(e) => setFilterQuery(e.target.value)}
+                    placeholder={`Search ${ALL_CATALOG_FILTERS.length} filters across 20 styles...`}
+                    className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                  />
+                </div>
+
                 <div className="flex gap-1.5 overflow-x-auto pb-1">
                   {(['All', ...FILTER_CATEGORIES] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setSelectedCategory(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 ${
                         selectedCategory === cat
                           ? 'bg-violet-500/35 text-violet-100 border border-violet-400/50'
                           : 'bg-[#0B0918] text-slate-400 border border-white/5 hover:text-white'
@@ -1319,30 +1385,27 @@ export function SnapStudio({
                   ))}
                 </div>
 
-                {/* Recently Used Strip */}
                 {recentFilters.length > 0 && !filterQuery && (
-                  <div className="space-y-1">
-                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Recently Used</p>
-                    <div className="flex gap-1.5 overflow-x-auto pb-1">
-                      {recentFilters.map((rf) => (
-                        <button
-                          key={rf.id}
-                          type="button"
-                          onClick={() => handleSelectFilter(rf)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap border ${
-                            selectedFilter.id === rf.id
-                              ? 'bg-pink-500/25 border-pink-400 text-white'
-                              : 'bg-white/5 border-white/10 text-slate-300'
-                          }`}
-                        >
-                          {rf.name}
-                        </button>
-                      ))}
-                    </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    <span className="text-[10px] text-slate-400 shrink-0">Recent:</span>
+                    {recentFilters.map((rf) => (
+                      <button
+                        key={rf.id}
+                        type="button"
+                        onClick={() => handleSelectFilter(rf)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] whitespace-nowrap shrink-0 border ${
+                          selectedFilter.id === rf.id
+                            ? 'bg-pink-500/25 border-pink-400 text-white'
+                            : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {rf.name}
+                      </button>
+                    ))}
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
                   {filteredCatalog.map((filter) => {
                     const locked = !canUseFilter(filter, isPremium);
                     const active = selectedFilter.id === filter.id;
@@ -1387,7 +1450,7 @@ export function SnapStudio({
             {studioTab === 'effects' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <p className="text-xs text-slate-300 font-semibold">22 Trending Visual Effects</p>
+                  <p className="text-xs text-slate-300 font-semibold">{EFFECTS_CATALOG.length} Visual Effects</p>
                   {selectedEffect && (
                     <button
                       type="button"
@@ -1425,7 +1488,7 @@ export function SnapStudio({
                             {fx.badge}
                           </span>
                           <span className="text-[10px] text-slate-400">
-                            {fx.tier === 'free' ? 'Free' : 'Premium'}
+                            {fx.tier === 'free' ? 'Free' : 'Pro'}
                           </span>
                         </div>
                       </button>
@@ -1438,14 +1501,14 @@ export function SnapStudio({
             {studioTab === 'templates' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <p className="text-xs text-slate-300 font-semibold">22 Editable Story &amp; Frame Templates</p>
+                  <p className="text-xs text-slate-300 font-semibold">{TEMPLATES_CATALOG.length} Story &amp; Frame Templates</p>
                   {selectedTemplate && (
                     <button
                       type="button"
                       onClick={() => handleSelectTemplate(null)}
                       className="text-xs text-pink-300 hover:text-white"
                     >
-                      Remove Template
+                      Remove Frame
                     </button>
                   )}
                 </div>
@@ -1489,7 +1552,7 @@ export function SnapStudio({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                <div className="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
                   {TEMPLATES_CATALOG.map((tpl) => {
                     const locked = !canUseTemplate(tpl, isPremium);
                     const active = selectedTemplate?.id === tpl.id;
@@ -1519,87 +1582,260 @@ export function SnapStudio({
               </div>
             )}
 
-            {/* Sliders */}
-            <div className="space-y-2.5 pt-3 border-t border-white/10">
-              {[
-                { label: 'Filter & Effect Intensity', val: intensity, set: setIntensity, min: 0, max: 100 },
-                { label: 'Brightness', val: brightness, set: setBrightness, min: 50, max: 150 },
-                { label: 'Contrast', val: contrast, set: setContrast, min: 50, max: 150 },
-                { label: 'Saturation', val: saturation, set: setSaturation, min: 0, max: 200 },
-              ].map((s) => (
-                <div key={s.label} className="space-y-1">
-                  <div className="flex justify-between text-xs text-slate-300">
-                    <span>{s.label}</span>
-                    <span className="font-mono tabular-nums text-violet-300">{s.val}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={s.min}
-                    max={s.max}
-                    value={s.val}
-                    onChange={(e) => s.set(Number(e.target.value))}
-                    aria-label={s.label}
-                    className="w-full accent-violet-500"
-                  />
+            {studioTab === 'adjust' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-slate-200">Color &amp; Tone Adjustments</p>
+                  {hasCustomAdjustments({ intensity, brightness, contrast, saturation }) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIntensity(DEFAULT_STUDIO_ADJUSTMENTS.intensity);
+                        setBrightness(DEFAULT_STUDIO_ADJUSTMENTS.brightness);
+                        setContrast(DEFAULT_STUDIO_ADJUSTMENTS.contrast);
+                        setSaturation(DEFAULT_STUDIO_ADJUSTMENTS.saturation);
+                      }}
+                      className="text-xs text-pink-300 hover:text-white flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Reset
+                    </button>
+                  )}
                 </div>
+
+                {[
+                  { label: 'Filter & Effect Intensity', val: intensity, set: setIntensity, min: 0, max: 100 },
+                  { label: 'Brightness', val: brightness, set: setBrightness, min: 50, max: 150 },
+                  { label: 'Contrast', val: contrast, set: setContrast, min: 50, max: 150 },
+                  { label: 'Saturation', val: saturation, set: setSaturation, min: 0, max: 200 },
+                ].map((s) => (
+                  <div key={s.label} className="space-y-1">
+                    <div className="flex justify-between text-xs text-slate-300">
+                      <span>{s.label}</span>
+                      <span className="font-mono tabular-nums text-violet-300">{s.val}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={s.min}
+                      max={s.max}
+                      value={s.val}
+                      onChange={(e) => s.set(Number(e.target.value))}
+                      aria-label={s.label}
+                      className="w-full accent-violet-500"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {studioTab === 'overlay' && (
+              <div className="space-y-3.5">
+                <div>
+                  <label htmlFor="studio-overlay-text" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Overlay Text on Media
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <TypeIcon className="w-4 h-4 text-slate-400 shrink-0" />
+                    <input
+                      id="studio-overlay-text"
+                      type="text"
+                      value={overlayText}
+                      onChange={(e) => setOverlayText(e.target.value)}
+                      placeholder="Type text to place on photo..."
+                      className="flex-1 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <Smile className="w-4 h-4 text-pink-300" /> Stickers &amp; Emojis
+                    </span>
+                    {(placedStickers.length > 0 || drawMode || overlayText) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOverlayText('');
+                          setPlacedStickers([]);
+                          const c = drawCanvasRef.current;
+                          if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+                        }}
+                        className="text-xs text-rose-300 hover:text-white"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {STICKERS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() =>
+                          setPlacedStickers((prev) => [
+                            ...prev,
+                            { emoji: em, x: 25 + ((prev.length * 17) % 55), y: 30 + ((prev.length * 13) % 45) },
+                          ])
+                        }
+                        className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/15 text-base"
+                      >
+                        {em}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setStickerPickerOpen(true)}
+                      className="px-3 h-9 rounded-xl bg-violet-500/20 border border-violet-400/30 text-xs font-semibold text-violet-200 hover:bg-violet-500/35"
+                    >
+                      + 100+ Emojis
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* STEP 2: Clean Publish Screen (Caption, Music, Tag People, Format & Share) */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-5 space-y-3">
+            {renderPreviewStage(true)}
+            <div className="flex items-center justify-between px-1 text-xs text-slate-400">
+              <span>Filter: <strong className="text-slate-200">{selectedFilter.name}</strong></span>
+              <button
+                type="button"
+                onClick={() => setEditorStep('edit')}
+                className="text-violet-300 hover:text-white font-semibold"
+              >
+                Adjust Look
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 rounded-3xl bg-[#131026] border border-white/10 p-4 sm:p-6 space-y-4">
+            <div
+              role="tablist"
+              aria-label="Creation format"
+              className="flex items-center justify-center gap-2 p-1.5 rounded-2xl bg-[#0B0918] border border-white/10"
+            >
+              {(
+                [
+                  ['post', 'POST'],
+                  ['story', 'STORY'],
+                  ['reel', 'REEL'],
+                ] as const
+              ).map(([fmt, label]) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  role="tab"
+                  aria-selected={publishFormat === fmt}
+                  onClick={() => setPublishFormat(fmt)}
+                  className={`flex-1 h-9 rounded-xl text-xs font-bold tracking-wider transition-colors ${
+                    publishFormat === fmt
+                      ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
               ))}
             </div>
 
-            {/* Text & Stickers + Media Library */}
-            <div className="space-y-3 pt-3 border-t border-white/10">
-              <div className="flex items-center gap-2">
-                <TypeIcon className="w-4 h-4 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  value={overlayText}
-                  onChange={(e) => setOverlayText(e.target.value)}
-                  placeholder="Add overlay text..."
-                  className="flex-1 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
-                />
-              </div>
+            <div>
+              <label htmlFor="studio-caption" className="block text-xs text-slate-300 mb-1.5">
+                Caption &amp; Hashtags
+              </label>
+              <textarea
+                id="studio-caption"
+                rows={3}
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder={`Write a caption for your ${publishFormat.toUpperCase()}...`}
+                className="w-full p-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500 resize-none"
+              />
+            </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <Smile className="w-4 h-4 text-slate-400 mr-1" />
-                {STICKERS.map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() =>
-                      setPlacedStickers((prev) => [
-                        ...prev,
-                        { emoji: em, x: 25 + ((prev.length * 17) % 55), y: 30 + ((prev.length * 13) % 45) },
-                      ])
-                    }
-                    className="w-8 h-8 rounded-lg bg-white/5 hover:bg-white/15 text-base"
-                  >
-                    {em}
-                  </button>
-                ))}
+            <PeopleTagPicker
+              label="Tag People (@)"
+              selected={taggedUsers}
+              onChange={setTaggedUsers}
+              placeholder="Search @username to tag..."
+            />
+
+            <SongPicker
+              value={snapSong}
+              onChange={setSnapSong}
+              onNotify={onNotify}
+              compact
+            />
+
+            <p className="text-[11px] text-slate-400">
+              Captured photos &amp; videos stay private in Studio preview until you choose Save or Share.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={handleSaveToDevice}
+                className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-4 h-4" />
+                {t.saveToDevice}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleAction('cloud')}
+                className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+              >
+                <CloudUpload className="w-4 h-4" />
+                {t.saveToCloud}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleAction(publishFormat)}
+                className="min-h-[44px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center justify-center gap-1.5 shadow-lg"
+              >
+                {busy
+                  ? 'Publishing...'
+                  : publishFormat === 'reel'
+                    ? 'Post Reel'
+                    : publishFormat === 'story'
+                      ? 'Share Story'
+                      : 'Post to Feed'}
+              </button>
+            </div>
+
+            {connections.length > 0 && (
+              <div className="flex items-center gap-2 pt-3 border-t border-white/10">
+                <select
+                  aria-label="Select connection to send snap"
+                  value={sendTargetId}
+                  onChange={(e) => setSendTargetId(e.target.value)}
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                >
+                  {connections.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      Send in Chat to {f.displayName} (@{f.username})
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
-                  onClick={() => setStickerPickerOpen(true)}
-                  className="px-2.5 h-8 rounded-lg bg-violet-500/20 border border-violet-400/30 text-[11px] font-semibold text-violet-200 hover:bg-violet-500/35"
+                  disabled={busy}
+                  onClick={() => handleAction('send')}
+                  className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
                 >
-                  + 100+ Emojis
+                  <Send className="w-3.5 h-3.5" />
+                  Send
                 </button>
-                {(placedStickers.length > 0 || drawMode) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlacedStickers([]);
-                      const c = drawCanvasRef.current;
-                      if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
-                    }}
-                    className="ml-auto text-xs text-rose-300 hover:text-white"
-                  >
-                    Clear
-                  </button>
-                )}
               </div>
-            </div>
+            )}
           </div>
         </div>
-      </div>
+      )}
 
       <MediaLibraryPicker
         open={stickerPickerOpen}

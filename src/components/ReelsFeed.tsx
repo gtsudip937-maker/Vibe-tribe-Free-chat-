@@ -1153,6 +1153,65 @@ export function ReelsFeed({
                 )}
               </button>
 
+              {(reelPreview || recentPickedMedia?.url) && (
+                <div className="p-3 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-violet-300" /> Filter ({reelFilter})
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Filter category for Reel"
+                        value={reelFilterCat}
+                        onChange={(e) => setReelFilterCat(e.target.value)}
+                        className="h-7 px-2 rounded-lg bg-[#131026] border border-white/10 text-[11px] text-slate-200"
+                      >
+                        <option value="All">All 220 Filters</option>
+                        {FILTER_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>{cat}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={onOpenStudio}
+                        className="h-7 px-2 rounded-lg bg-violet-500/20 border border-violet-400/30 text-[11px] font-semibold text-violet-200 hover:text-white whitespace-nowrap"
+                      >
+                        Pro Studio
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5 overflow-x-auto pb-1">
+                    {ALL_CATALOG_FILTERS.filter(
+                      (f) => reelFilterCat === 'All' || f.category === reelFilterCat
+                    )
+                      .slice(0, 28)
+                      .map((flt) => {
+                        const locked = !canUseFilter(flt, isPremium);
+                        return (
+                          <button
+                            key={flt.id}
+                            type="button"
+                            onClick={() => {
+                              if (locked) {
+                                onNotify(`${flt.name} requires VIBE TRIBE Premium.`);
+                                return;
+                              }
+                              setReelFilter(flt.name);
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap ${
+                              reelFilter === flt.name
+                                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                                : 'bg-[#131026] border border-white/10 text-slate-300'
+                            }`}
+                          >
+                            {flt.name} {locked ? '🔒' : ''}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
               {recentLibrary.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-[11px] font-semibold text-slate-300">Recents from Your Gallery</p>
@@ -1207,7 +1266,7 @@ export function ReelsFeed({
                     rows={3}
                     value={reelCaption}
                     onChange={(e) => setReelCaption(e.target.value)}
-                    placeholder="Describe your Reel, mood, @mention friends, or #vibetribe tags..."
+                    placeholder="Describe your Reel, mood, @mention people, or #vibetribe tags..."
                     className="w-full p-3 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500 resize-none"
                   />
                 </div>
@@ -1218,54 +1277,6 @@ export function ReelsFeed({
                   onChange={setReelTaggedUsers}
                   placeholder="Search @username to tag in Reel..."
                 />
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-slate-300 flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-violet-300" /> Reels Filter ({reelFilter})
-                    </span>
-                    <select
-                      aria-label="Filter category for Reel"
-                      value={reelFilterCat}
-                      onChange={(e) => setReelFilterCat(e.target.value)}
-                      className="h-7 px-2 rounded-lg bg-[#0B0918] border border-white/10 text-[11px] text-slate-200"
-                    >
-                      <option value="All">All 220 Filters</option>
-                      {FILTER_CATEGORIES.map((cat) => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex gap-1.5 overflow-x-auto pb-1">
-                    {ALL_CATALOG_FILTERS.filter(
-                      (f) => reelFilterCat === 'All' || f.category === reelFilterCat
-                    )
-                      .slice(0, 24)
-                      .map((flt) => {
-                        const locked = !canUseFilter(flt, isPremium);
-                        return (
-                          <button
-                            key={flt.id}
-                            type="button"
-                            onClick={() => {
-                              if (locked) {
-                                onNotify(`${flt.name} requires VIBE TRIBE Premium.`);
-                                return;
-                              }
-                              setReelFilter(flt.name);
-                            }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap ${
-                              reelFilter === flt.name
-                                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
-                                : 'bg-[#0B0918] border border-white/10 text-slate-300'
-                            }`}
-                          >
-                            {flt.name} {locked ? '🔒' : ''}
-                          </button>
-                        );
-                      })}
-                  </div>
-                </div>
               </div>
 
               <button

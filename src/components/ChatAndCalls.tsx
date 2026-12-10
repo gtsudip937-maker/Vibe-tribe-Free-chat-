@@ -51,7 +51,11 @@ import {
   canEditGroupSettings,
   canUseGroupTheme,
 } from '../lib/groupThemes';
-import { QUICK_CHAT_REACTIONS, buildReplyPreview } from '../lib/chatHelpers';
+import {
+  QUICK_CHAT_REACTIONS,
+  buildReplyPreview,
+  filterMessageableUsers,
+} from '../lib/chatHelpers';
 import { registerChildBackHandler } from '../lib/backNavigation';
 
 interface ChatAndCallsProps {
@@ -228,8 +232,24 @@ export function ChatAndCalls({
   async function loadMessages(peerId: string) {
     if (!currentUser) return;
     try {
-      const data = await apiFetch<{ messages: ChatMessage[] }>(`/api/chat/messages/${peerId}`);
+      const data = await apiFetch<{
+        messages: ChatMessage[];
+        canMessage?: boolean;
+        isFollowing?: boolean;
+        followsMe?: boolean;
+      }>(`/api/chat/messages/${peerId}`);
       setMessages(data.messages);
+      if (typeof data.canMessage === 'boolean') {
+        const flags = {
+          canMessage: data.canMessage,
+          isFollowing: data.isFollowing,
+          followsMe: data.followsMe,
+        };
+        setConversations((prev) =>
+          prev.map((c) => (c.peer.id === peerId ? { ...c, peer: { ...c.peer, ...flags } } : c))
+        );
+        setFallbackPeer((prev) => (prev && prev.id === peerId ? { ...prev, ...flags } : prev));
+      }
     } catch {
       // Ignore
     }
@@ -347,6 +367,9 @@ export function ChatAndCalls({
                 profileFrame: res.user.profileFrame,
                 isPremium: res.user.isPremium,
                 online: Boolean(res.user.online),
+                isFollowing: res.user.isFollowing,
+                followsMe: res.user.followsMe,
+                canMessage: res.user.canMessage ?? Boolean(res.user.isFollowing || res.user.followsMe),
               });
             }
           })
@@ -564,6 +587,41 @@ export function ChatAndCalls({
     }, 40);
   }
 
+  async function handleFollowActivePeer() {
+    if (!currentUser || !activePeerId) return;
+    try {
+      const res = await apiFetch<{ following: boolean }>(`/api/social/users/${activePeerId}/follow`, {
+        method: 'POST',
+      });
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.peer.id === activePeerId
+            ? {
+                ...c,
+                peer: {
+                  ...c.peer,
+                  isFollowing: res.following,
+                  canMessage: res.following || Boolean(c.peer.followsMe),
+                },
+              }
+            : c
+        )
+      );
+      setFallbackPeer((prev) =>
+        prev && prev.id === activePeerId
+          ? {
+              ...prev,
+              isFollowing: res.following,
+              canMessage: res.following || Boolean(prev.followsMe),
+            }
+          : prev
+      );
+      onNotify(res.following ? 'Following user! You can message now.' : 'Unfollowed user.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update follow status');
+    }
+  }
+
   async function sendDirectText(outgoingText: string) {
     if (!currentUser) {
       onRequireAuth();
@@ -574,6 +632,10 @@ export function ChatAndCalls({
       return;
     }
     if (!activePeerId || !outgoingText.trim()) return;
+    if (activePeer?.canMessage === false) {
+      onNotify('Follow this user (or have them follow you) before sending a message.');
+      return;
+    }
 
     const replyToId = replyingTo?.scope === 'dm' ? replyingTo.id : undefined;
     try {
@@ -848,7 +910,7 @@ export function ChatAndCalls({
 
   const extraDirectoryPeople = useMemo(() => {
     const existingIds = new Set(conversations.map((c) => c.peer.id));
-    return directoryMatches.filter((u) => !existingIds.has(u.id));
+    return filterMessageableUsers(directoryMatches, existingIds, (u) => u.id);
   }, [directoryMatches, conversations]);
 
   function selectPeer(peerObj: ChatConversation['peer']) {
@@ -1305,7 +1367,7 @@ export function ChatAndCalls({
                 <div className="text-center py-12 px-4 space-y-2">
                   <p className="text-sm font-medium text-white">No chats yet</p>
                   <p className="text-xs text-slate-400">
-                    Search any friend by name or @username above to start messaging.
+                    Follow someone (or have them follow you) first — then search their @username or message them from their profile.
                   </p>
                 </div>
               ) : (
@@ -1387,6 +1449,9 @@ export function ChatAndCalls({
                               profileFrame: u.profileFrame,
                               isPremium: u.isPremium,
                               online: Boolean(u.online),
+                              isFollowing: u.isFollowing,
+                              followsMe: u.followsMe,
+                              canMessage: u.canMessage ?? Boolean(u.isFollowing || u.followsMe),
                             })
                           }
                           className="w-full px-3 py-2.5 rounded-2xl flex items-center justify-between gap-3 text-left hover:bg-white/5"
@@ -2117,7 +2182,32 @@ export function ChatAndCalls({
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Instagram-style Floating Pill Message Composer + 1-Tap Photo, Video, PDF/Doc, Location, Emoji, GIF Bar */}
+              {/* Instagram-style Floating Pill Message Composer (Follow-Gated) */}
+              {activePeer.canMessage === false ? (
+                <div className="px-4 sm:px-6 py-4 border-t border-white/10 bg-[#0E0C20] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-9 h-9 rounded-full bg-violet-500/20 border border-violet-400/30 text-violet-200 flex items-center justify-center shrink-0">
+                      <Lock className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white">
+                        Follow required to message @{activePeer.username}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Messaging unlocks when one of you follows the other.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleFollowActivePeer}
+                    className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Follow @{activePeer.username}
+                  </button>
+                </div>
+              ) : (
               <form
                 onSubmit={handleSendText}
                 className="px-3 sm:px-5 pt-2 pb-3 border-t border-white/10 bg-[#0B0A1A] space-y-2 shrink-0"
@@ -2265,6 +2355,7 @@ export function ChatAndCalls({
                   )}
                 </div>
               </form>
+              )}
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">

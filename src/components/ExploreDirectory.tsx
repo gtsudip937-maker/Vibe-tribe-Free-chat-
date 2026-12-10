@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   Search,
-  UserPlus,
-  Check,
   MessageCircle,
   Ban,
   Flag,
@@ -23,6 +21,7 @@ import { Avatar } from './Avatar';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { RichMediaTextRenderer } from './MediaLibraryPicker';
 import { registerChildBackHandler } from '../lib/backNavigation';
+import { canMessageBetweenUsers } from '../lib/chatHelpers';
 
 interface ExploreDirectoryProps {
   t: TranslationKeys;
@@ -125,36 +124,6 @@ export function ExploreDirectory({
     });
   }, [reportTarget, selectedProfile]);
 
-  async function handleFriendRequest(userId: string) {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      await apiFetch('/api/social/friends/request', {
-        method: 'POST',
-        body: JSON.stringify({ targetUserId: userId }),
-      });
-      onNotify('Friend request sent.');
-      loadDirectory();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Unable to send friend request');
-    }
-  }
-
-  async function handleAcceptFriend(userId: string) {
-    try {
-      await apiFetch('/api/social/friends/respond', {
-        method: 'POST',
-        body: JSON.stringify({ fromUserId: userId, action: 'accept' }),
-      });
-      onNotify('Friend request accepted!');
-      loadDirectory();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Action failed');
-    }
-  }
-
   async function handleFollow(userId: string) {
     if (!currentUser) {
       onRequireAuth();
@@ -165,11 +134,24 @@ export function ExploreDirectory({
         method: 'POST',
       });
       onNotify(res.following ? 'Following user' : 'Unfollowed user');
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === userId
+            ? {
+                ...u,
+                isFollowing: res.following,
+                canMessage: res.following || Boolean(u.followsMe),
+                followersCount: Math.max(0, u.followersCount + (res.following ? 1 : -1)),
+              }
+            : u
+        )
+      );
       setSelectedProfile((prev) =>
         prev && prev.id === userId
           ? {
               ...prev,
               isFollowing: res.following,
+              canMessage: res.following || Boolean(prev.followsMe),
               followersCount: Math.max(0, prev.followersCount + (res.following ? 1 : -1)),
             }
           : prev
@@ -470,42 +452,16 @@ export function ExploreDirectory({
                     >
                       Profile
                     </button>
-                    {person.friendStatus === 'received' ? (
+                    {currentUser && canMessageBetweenUsers(person) && (
                       <button
                         type="button"
-                        onClick={() => handleAcceptFriend(person.id)}
-                        className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/20 text-emerald-200 text-xs font-medium"
+                        onClick={() => onStartChat(person.id)}
+                        aria-label={`Message ${person.displayName}`}
+                        className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center"
                       >
-                        Accept
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleFriendRequest(person.id)}
-                        disabled={person.friendStatus !== 'none'}
-                        className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white disabled:opacity-50 flex items-center gap-1"
-                      >
-                        {person.friendStatus === 'friends' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" /> Friends
-                          </>
-                        ) : person.friendStatus === 'sent' ? (
-                          'Requested'
-                        ) : (
-                          <>
-                            <UserPlus className="w-3.5 h-3.5" /> Add
-                          </>
-                        )}
+                        <MessageCircle className="w-4 h-4" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => (currentUser ? onStartChat(person.id) : onRequireAuth())}
-                      aria-label={`Message ${person.displayName}`}
-                      className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                    </button>
                   </div>
                 )}
               </div>
@@ -565,17 +521,18 @@ export function ExploreDirectory({
                     >
                       {selectedProfile.isFollowing ? t.following : t.follow}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedProfile(null);
-                        if (currentUser) onStartChat(selectedProfile.id);
-                        else onRequireAuth();
-                      }}
-                      className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
-                    >
-                      Message
-                    </button>
+                    {currentUser && canMessageBetweenUsers(selectedProfile) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProfile(null);
+                          onStartChat(selectedProfile.id);
+                        }}
+                        className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                      >
+                        Message
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -592,7 +549,7 @@ export function ExploreDirectory({
                 </h3>
                 <p className="text-xs text-slate-400">
                   @{selectedProfile.username} ·{' '}
-                  {selectedProfile.profilePrivacy === 'friends' ? 'Friends Only' : 'Public Profile'}
+                  {selectedProfile.profilePrivacy === 'friends' ? 'Followers Only' : 'Public Profile'}
                 </p>
               </div>
 

@@ -28,10 +28,11 @@ import type {
 } from './types/vibe';
 import { apiFetch, setAuthToken } from './utils/api';
 import { shouldClearAuthSessionOnError } from './lib/session';
+import { canMessageBetweenUsers } from './lib/chatHelpers';
 import { computeMobileSafeAreaFallbacks } from './lib/safeArea';
 import {
   buildAppSharePayload,
-  isRunningInsideAndroidApkOrApp,
+  isRunningInsideVibeTribeApk,
 } from './lib/apkDistribution';
 import {
   getClientBuildId,
@@ -239,6 +240,7 @@ export default function App() {
     }
   });
   const [isInsideApkOrApp, setIsInsideApkOrApp] = useState<boolean>(true);
+  const [manualInstallGuideOpen, setManualInstallGuideOpen] = useState<boolean>(false);
   const [pendingUpdate, setPendingUpdate] = useState<{ buildId: string; builtAt: number } | null>(null);
   const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(() => readDismissedBuildId());
   const [pendingApkUpdate, setPendingApkUpdate] = useState<PendingApkUpdateInfo | null>(null);
@@ -256,6 +258,7 @@ export default function App() {
   const rtl = isRtlLanguage(language);
   const currentUserIdRef = useRef<string | null>(null);
   currentUserIdRef.current = currentUser?.id || null;
+  const serverDetectedApkRef = useRef<boolean>(false);
 
   // Measure OS safe-area insets and apply Android edge-to-edge fallback so the status bar never overlaps header icons
   useEffect(() => {
@@ -278,12 +281,30 @@ export default function App() {
         window.matchMedia('(display-mode: fullscreen)').matches ||
         Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
 
+      let isAutostartApp = false;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('autostart') === '1') {
+          sessionStorage.setItem('vibetribe_apk_launch', '1');
+          isAutostartApp = true;
+        } else if (sessionStorage.getItem('vibetribe_apk_launch') === '1') {
+          isAutostartApp = true;
+        }
+      } catch {
+        // Ignore storage access errors
+      }
+
       setIsInsideApkOrApp(
-        isRunningInsideAndroidApkOrApp({
-          isStandalone,
-          userAgent: navigator.userAgent || '',
-          referrer: document.referrer || '',
-        })
+        serverDetectedApkRef.current ||
+          isRunningInsideVibeTribeApk({
+            isStandalone,
+            userAgent: navigator.userAgent || '',
+            referrer: document.referrer || '',
+            hasAndroidBridge: Boolean(
+              (window as { VibeTribeAndroid?: unknown }).VibeTribeAndroid
+            ),
+            isAutostartApp,
+          })
       );
 
       const safe = computeMobileSafeAreaFallbacks({
@@ -380,7 +401,11 @@ export default function App() {
         method: 'POST',
       });
       setUserSearchResults((prev) =>
-        prev.map((u) => (u.id === targetId ? { ...u, isFollowing: res.following } : u))
+        prev.map((u) =>
+          u.id === targetId
+            ? { ...u, isFollowing: res.following, canMessage: res.following || Boolean(u.followsMe) }
+            : u
+        )
       );
       notify(res.following ? 'Followed user!' : 'Unfollowed user');
       refreshAll();
@@ -928,10 +953,16 @@ export default function App() {
 
   useEffect(() => {
     refreshAll();
-    apiFetch<{ emailOtpConfigured: boolean; apkDownloadReady?: boolean }>('/api/auth/providers')
+    apiFetch<{ emailOtpConfigured: boolean; apkDownloadReady?: boolean; isApkWebView?: boolean }>(
+      '/api/auth/providers'
+    )
       .then((d) => {
         setEmailOtpConfigured(d.emailOtpConfigured);
         setApkDownloadReady(Boolean(d.apkDownloadReady));
+        if (d.isApkWebView) {
+          serverDetectedApkRef.current = true;
+          setIsInsideApkOrApp(true);
+        }
       })
       .catch(() => setEmailOtpConfigured(null));
   }, [authSessionKey]);
@@ -1359,6 +1390,32 @@ export default function App() {
                 <Lock className="w-4 h-4" />
               </button>
             )}
+            {!isInsideApkOrApp &&
+              (apkDownloadReady ? (
+                <a
+                  href="/download-apk"
+                  download={`VIBE-TRIBE-v${LATEST_ANDROID_APK_VERSION_NAME}.apk`}
+                  data-testid="header-download-apk"
+                  aria-label={`Download VIBE TRIBE APK v${LATEST_ANDROID_APK_VERSION_NAME}`}
+                  title={`Download Android APK v${LATEST_ANDROID_APK_VERSION_NAME}`}
+                  className="h-8 w-8 sm:w-auto sm:min-h-[38px] sm:px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-bold text-white flex items-center justify-center gap-1 whitespace-nowrap shrink-0 shadow"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">APK</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="header-download-apk"
+                  onClick={() => setManualInstallGuideOpen(true)}
+                  aria-label="Download VIBE TRIBE App"
+                  title="Install VIBE TRIBE App / APK"
+                  className="h-8 w-8 sm:w-auto sm:min-h-[38px] sm:px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-bold text-white flex items-center justify-center gap-1 whitespace-nowrap shrink-0 shadow"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">App</span>
+                </button>
+              ))}
             <button
               type="button"
               onClick={() => setActiveView('store')}
@@ -1611,23 +1668,20 @@ export default function App() {
                           <UserPlus className="w-3 h-3" />
                           {u.isFollowing ? 'Following' : 'Follow'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUserSearchOpen(false);
-                            setMobileSearchOpen(false);
-                            if (!currentUser) {
-                              setAuthModalTab('password');
-                              setAuthModalOpen(true);
-                              return;
-                            }
-                            setChatPeerId(u.id);
-                            setActiveView('chats');
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white"
-                        >
-                          Chat
-                        </button>
+                        {currentUser && canMessageBetweenUsers(u) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUserSearchOpen(false);
+                              setMobileSearchOpen(false);
+                              setChatPeerId(u.id);
+                              setActiveView('chats');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white"
+                          >
+                            Chat
+                          </button>
+                        )}
                       </>
                     )}
                     {u.id === currentUser?.id && (
@@ -1759,8 +1813,11 @@ export default function App() {
           </div>
         )}
 
-        {!isInsideApkOrApp && !apkBannerDismissed && (apkDownloadReady || autoOpenInstallGuide) && (
-          <div className="mb-4 rounded-2xl bg-gradient-to-r from-[#1A1336] via-[#21133A] to-[#2B1233] border border-pink-400/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        {!isInsideApkOrApp && !apkBannerDismissed && activeView !== 'camera' && (
+          <div
+            data-testid="front-apk-banner"
+            className="mb-4 rounded-2xl bg-gradient-to-r from-[#1A1336] via-[#21133A] to-[#2B1233] border border-pink-400/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          >
             <div className="flex items-center gap-3 min-w-0">
               <img
                 src="/app-icon.png"
@@ -1771,8 +1828,8 @@ export default function App() {
                 <p className="text-xs font-bold text-white truncate">Get the VIBE TRIBE Android App</p>
                 <p className="text-[11px] text-slate-300 truncate">
                   {apkDownloadReady
-                    ? 'Download the .APK directly or install full-screen on your home screen.'
-                    : 'Tap Install App to add VIBE TRIBE full-screen to your phone.'}
+                    ? `Download Android .APK v${LATEST_ANDROID_APK_VERSION_NAME} directly from here — no digging in settings.`
+                    : 'Install VIBE TRIBE App directly on your phone for full-screen feed, Reels & calls.'}
                 </p>
               </div>
             </div>
@@ -1780,7 +1837,8 @@ export default function App() {
               <PWAInstallButton
                 compact
                 apkDownloadReady={apkDownloadReady}
-                autoOpenInstall={autoOpenInstallGuide}
+                autoOpenInstall={autoOpenInstallGuide || manualInstallGuideOpen}
+                onGuideClose={() => setManualInstallGuideOpen(false)}
               />
               <button
                 type="button"
@@ -1939,6 +1997,7 @@ export default function App() {
             userPosts={posts.filter((p) => p.userId === currentUser?.id)}
             language={language}
             apkDownloadReady={apkDownloadReady}
+            isInsideApkOrApp={isInsideApkOrApp}
             onChangeLanguage={handleChangeLanguage}
             onUserUpdated={(u) => setCurrentUser(u)}
             onRefreshPosts={refreshAll}
@@ -2093,6 +2152,8 @@ export default function App() {
         open={authModalOpen}
         initialTab={authModalTab}
         initialMode={authModalMode}
+        apkDownloadReady={apkDownloadReady}
+        hideApkPrompt={isInsideApkOrApp}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
       />

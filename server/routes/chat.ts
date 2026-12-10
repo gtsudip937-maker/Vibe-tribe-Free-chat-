@@ -3,9 +3,31 @@ import crypto from 'node:crypto';
 import { db } from '../db.ts';
 import { requireAuth, syncExpiredSubscriptions, type AuthedRequest } from '../authUtils.ts';
 import { createNotification, isUserOnline, sendToUser } from '../ws.ts';
-import { buildReplyPreview, parseReactionsMap, toggleReactionMap } from '../../src/lib/chatHelpers.ts';
+import {
+  buildReplyPreview,
+  canMessageBetweenUsers,
+  parseReactionsMap,
+  toggleReactionMap,
+} from '../../src/lib/chatHelpers.ts';
 
 export const chatRouter = Router();
+
+function getFollowMessagingStatus(userId: string, peerId: string) {
+  if (!userId || !peerId || userId === peerId) {
+    return { isFollowing: false, followsMe: false, canMessage: false };
+  }
+  const isFollowing = Boolean(
+    db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ? LIMIT 1').get(userId, peerId)
+  );
+  const followsMe = Boolean(
+    db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ? LIMIT 1').get(peerId, userId)
+  );
+  return {
+    isFollowing,
+    followsMe,
+    canMessage: canMessageBetweenUsers({ isFollowing, followsMe }),
+  };
+}
 
 interface RawMessageRow {
   id: string;
@@ -60,17 +82,11 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
 
   const peerIds = new Set(peers.map((p) => p.peer_id));
 
-  // Include active directory contacts so users can start a chat immediately
-  const otherUsers = db
-    .prepare("SELECT id FROM users WHERE id != ? AND status = 'active' LIMIT 20")
-    .all(userId) as Array<{ id: string }>;
-  for (const u of otherUsers) peerIds.add(u.id);
-
   const conversations = Array.from(peerIds)
     .map((peerId) => {
       const peer = db
         .prepare(
-          'SELECT id, username, display_name, avatar_url, vip_badge, profile_frame, is_premium, premium_expires_at FROM users WHERE id = ?'
+          "SELECT id, username, display_name, avatar_url, vip_badge, profile_frame, is_premium, premium_expires_at FROM users WHERE id = ? AND status = 'active'"
         )
         .get(peerId) as
         | {
@@ -118,6 +134,8 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
           .get(peerId, userId) as { c: number }
       ).c;
 
+      const followStatus = getFollowMessagingStatus(userId, peer.id);
+
       return {
         peer: {
           id: peer.id,
@@ -128,6 +146,9 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
           profileFrame: peer.profile_frame,
           isPremium: Boolean(peer.is_premium && (!peer.premium_expires_at || peer.premium_expires_at > Date.now())),
           online: isUserOnline(peer.id),
+          isFollowing: followStatus.isFollowing,
+          followsMe: followStatus.followsMe,
+          canMessage: followStatus.canMessage,
         },
         lastMessage: lastMsg
           ? {
@@ -168,8 +189,11 @@ chatRouter.get('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
 
   sendToUser(peerId, 'chat:read', { byUserId: userId });
 
+  const followStatus = getFollowMessagingStatus(userId, peerId);
+
   res.json({
     messages: rows.map(serializeDmMessage),
+    ...followStatus,
   });
 });
 
@@ -177,6 +201,19 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.user!;
 
   const peerId = String(req.params.peerId);
+  if (!peerId || peerId === user.id) {
+    res.status(400).json({ error: 'Valid recipient user is required.' });
+    return;
+  }
+
+  const peerUser = db
+    .prepare("SELECT id FROM users WHERE id = ? AND status = 'active'")
+    .get(peerId) as { id: string } | undefined;
+  if (!peerUser) {
+    res.status(404).json({ error: 'Recipient user not found.' });
+    return;
+  }
+
   const blocked = db
     .prepare(
       'SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)'
@@ -184,6 +221,15 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     .get(user.id, peerId, peerId, user.id);
   if (blocked) {
     res.status(403).json({ error: 'Cannot message a blocked user.' });
+    return;
+  }
+
+  const followStatus = getFollowMessagingStatus(user.id, peerId);
+  if (!followStatus.canMessage) {
+    res.status(403).json({
+      code: 'FOLLOW_REQUIRED_TO_MESSAGE',
+      error: 'Follow this user (or have them follow you) before sending a message.',
+    });
     return;
   }
 

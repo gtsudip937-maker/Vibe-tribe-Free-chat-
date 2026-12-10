@@ -127,7 +127,7 @@ export function PeopleTagPicker({
 
           <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
             {loading ? (
-              <p className="text-[11px] text-slate-400 py-2 text-center">Finding friends...</p>
+              <p className="text-[11px] text-slate-400 py-2 text-center">Finding people...</p>
             ) : candidates.length === 0 ? (
               <p className="text-[11px] text-slate-400 py-2 text-center">No matching people found.</p>
             ) : (

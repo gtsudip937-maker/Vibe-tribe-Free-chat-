@@ -277,11 +277,11 @@ mediaRouter.get('/file/:id', optionalAuth, async (req: AuthedRequest, res) => {
   }
 
   const viewerId = req.user?.id ?? null;
-  const isFriend = viewerId
+  const isConnectedFollower = viewerId
     ? Boolean(
         db
           .prepare(
-            "SELECT 1 FROM friendships WHERE status = 'accepted' AND ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))"
+            'SELECT 1 FROM follows WHERE (follower_id = ? AND following_id = ?) OR (follower_id = ? AND following_id = ?)'
           )
           .get(viewerId, row.user_id, row.user_id, viewerId)
       )
@@ -303,7 +303,7 @@ mediaRouter.get('/file/:id', optionalAuth, async (req: AuthedRequest, res) => {
       row.user_id,
       row.privacy,
       Boolean(row.allow_media_save),
-      isFriend,
+      isConnectedFollower,
       isBlocked
     );
     if (!canSave) {

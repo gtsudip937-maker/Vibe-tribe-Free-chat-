@@ -1,11 +1,25 @@
-import { useState } from 'react';
-import { Download, RefreshCw, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Download, RefreshCw, Sparkles, X } from 'lucide-react';
 import { clearAppCachesAndReload, formatReleaseTimestamp } from '../lib/appVersion';
 
 export interface PendingApkUpdateInfo {
   versionCode: number;
   versionName: string;
   downloadUrl: string;
+}
+
+type ApkInstallStage =
+  | 'idle'
+  | 'downloading'
+  | 'installing'
+  | 'permission_needed'
+  | 'installer_opened'
+  | 'error';
+
+declare global {
+  interface Window {
+    __vtApkInstallProgress?: (status: string, progress: number, message: string) => void;
+  }
 }
 
 interface UpdateAvailableModalProps {
@@ -26,8 +40,54 @@ export function UpdateAvailableModal({
   onDismiss,
 }: UpdateAvailableModalProps) {
   const [updating, setUpdating] = useState(false);
+  const [apkStage, setApkStage] = useState<ApkInstallStage>('idle');
+  const [apkProgress, setApkProgress] = useState(0);
+  const [apkStatusMsg, setApkStatusMsg] = useState('');
+
+  useEffect(() => {
+    if (!open) {
+      setApkStage('idle');
+      setApkProgress(0);
+      setApkStatusMsg('');
+      return;
+    }
+    window.__vtApkInstallProgress = (status, progress, message) => {
+      const normalized: ApkInstallStage =
+        status === 'downloading'
+          ? 'downloading'
+          : status === 'installing'
+            ? 'installing'
+            : status === 'permission_needed' || status === 'permission_required'
+              ? 'permission_needed'
+              : status === 'installer_opened'
+                ? 'installer_opened'
+                : status === 'error' || status === 'fallback'
+                  ? 'error'
+                  : 'idle';
+      setApkStage(normalized);
+      setApkProgress(Math.max(0, Math.min(100, Number.isFinite(progress) ? progress : 0)));
+      setApkStatusMsg(message || '');
+    };
+    return () => {
+      if (window.__vtApkInstallProgress) {
+        delete window.__vtApkInstallProgress;
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
+
+  const nativeBridge =
+    typeof window !== 'undefined'
+      ? (
+          window as {
+            VibeTribeAndroid?: {
+              downloadAndInstallApk?: (rawUrl: string, fileName?: string) => void;
+            };
+          }
+        ).VibeTribeAndroid
+      : undefined;
+  const hasInAppInstaller = Boolean(nativeBridge?.downloadAndInstallApk);
 
   async function handleUpdateNow() {
     if (updating) return;
@@ -38,12 +98,23 @@ export function UpdateAvailableModal({
   function handleDownloadApk() {
     if (!apkUpdate?.downloadUrl) return;
     const targetUrl = apkUpdate.downloadUrl;
+    if (hasInAppInstaller && nativeBridge?.downloadAndInstallApk) {
+      setApkStage('downloading');
+      setApkProgress(2);
+      setApkStatusMsg(`Downloading v${apkUpdate.versionName} inside app...`);
+      nativeBridge.downloadAndInstallApk(
+        targetUrl,
+        `VIBE-TRIBE-v${apkUpdate.versionName}.apk`
+      );
+      return;
+    }
     onApkDownloadStarted?.();
     window.location.href = targetUrl;
   }
 
   const hasWebUpdate = Boolean(serverBuildId && serverBuildId !== 'dev');
   const isApkPrompt = Boolean(apkUpdate);
+  const apkBusy = apkStage === 'downloading' || apkStage === 'installing';
 
   return (
     <div
@@ -72,12 +143,14 @@ export function UpdateAvailableModal({
               </h3>
               <p className="text-xs text-violet-200/90 mt-0.5 truncate">
                 {isApkPrompt
-                  ? 'Native Android APK Upgrade · Keep App Installed'
+                  ? hasInAppInstaller
+                    ? 'In-App Auto Download & Install · Stay Signed In'
+                    : 'Android App Upgrade · Keep App Installed'
                   : `Released ${formatReleaseTimestamp(builtAt)} · Live OTA Update`}
               </p>
             </div>
           </div>
-          {!updating && (
+          {!updating && !apkBusy && (
             <button
               type="button"
               onClick={onDismiss}
@@ -91,38 +164,68 @@ export function UpdateAvailableModal({
 
         {isApkPrompt ? (
           <p className="text-sm text-slate-200 leading-relaxed">
-            A newer VIBE TRIBE Android app (<strong className="text-white">v{apkUpdate?.versionName}</strong>) is ready with the Back-button navigation fix and native call/notification upgrades. Tap{' '}
-            <strong className="text-white">Download Update</strong> and install it directly over your current app —{' '}
-            <span className="text-emerald-300 font-medium">do not uninstall; your login and chats stay saved</span>.
+            A newer VIBE TRIBE Android app (<strong className="text-white">v{apkUpdate?.versionName}</strong>) is ready.{' '}
+            {hasInAppInstaller
+              ? 'Tap Update Now — the app will download automatically and open Android Install right here without leaving the app or opening Chrome.'
+              : 'Tap Update Now to download and install directly over your current app — your login and chats stay saved.'}
           </p>
         ) : (
           <p className="text-sm text-slate-200 leading-relaxed">
             Fresh features and improvements are ready on VIBE TRIBE. Tap{' '}
             <strong className="text-white">Update Now</strong> to load the newest version right inside your app —{' '}
-            <span className="text-emerald-300 font-medium">no uninstall, no cache clear, and you stay signed in</span>.
+            <span className="text-emerald-300 font-medium">no uninstall, no Chrome download, and you stay signed in</span>.
           </p>
+        )}
+
+        {isApkPrompt && apkStage !== 'idle' && (
+          <div className="p-3.5 rounded-2xl bg-[#0D0A1B] border border-white/10 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-white flex items-center gap-1.5">
+                {apkStage === 'installer_opened' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+                <span>{apkStatusMsg || 'Preparing update...'}</span>
+              </span>
+              <span className="font-mono text-pink-300 tabular-nums">{apkProgress}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] transition-all duration-200"
+                style={{ width: `${apkProgress}%` }}
+              />
+            </div>
+          </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <button
             type="button"
-            disabled={updating}
+            disabled={updating || apkBusy}
             onClick={onDismiss}
             className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-slate-200 whitespace-nowrap disabled:opacity-50"
           >
-            Later
+            {apkStage === 'installer_opened' ? 'Done' : 'Later'}
           </button>
           {isApkPrompt && (
             <button
               type="button"
+              disabled={apkBusy}
               onClick={handleDownloadApk}
-              className="flex-1 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg whitespace-nowrap"
+              className="flex-1 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg whitespace-nowrap disabled:opacity-70"
             >
-              <Download className="w-4 h-4" />
-              Download APK v{apkUpdate?.versionName}
+              <Download className={`w-4 h-4 ${apkBusy ? 'animate-bounce' : ''}`} />
+              {apkStage === 'downloading'
+                ? `Downloading ${apkProgress}%...`
+                : apkStage === 'installing'
+                  ? 'Opening Installer...'
+                  : apkStage === 'permission_needed'
+                    ? 'Allow & Install'
+                    : apkStage === 'installer_opened'
+                      ? 'Re-open Installer'
+                      : hasInAppInstaller
+                        ? `Update Now (v${apkUpdate?.versionName})`
+                        : `Download APK v${apkUpdate?.versionName}`}
             </button>
           )}
-          {hasWebUpdate && (
+          {hasWebUpdate && !apkBusy && (
             <button
               type="button"
               disabled={updating}

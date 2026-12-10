@@ -1,5 +1,5 @@
-export const LATEST_ANDROID_APK_VERSION_CODE = 3;
-export const LATEST_ANDROID_APK_VERSION_NAME = '1.2.0';
+export const LATEST_ANDROID_APK_VERSION_CODE = 4;
+export const LATEST_ANDROID_APK_VERSION_NAME = '1.3.0';
 
 const DISMISSED_BUILD_STORAGE_KEY = 'vt_dismissed_build_id';
 const APPLIED_BUILD_STORAGE_KEY = 'vt_applied_build_id';

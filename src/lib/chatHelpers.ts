@@ -71,3 +71,35 @@ export function buildReplyPreview(msg: {
   if ((msg.text || '').includes('[VIBE_MEDIA:')) return '✨ GIF / Sticker';
   return 'Message';
 }
+
+export interface FollowRelationFlags {
+  isFollowing?: boolean;
+  followsMe?: boolean;
+  canMessage?: boolean;
+}
+
+/**
+ * Direct messaging is allowed only when at least one of the two users follows the other
+ * (A follows B OR B follows A).
+ */
+export function canMessageBetweenUsers(flags: FollowRelationFlags | null | undefined): boolean {
+  if (!flags) return false;
+  if (typeof flags.canMessage === 'boolean') {
+    return flags.canMessage;
+  }
+  return Boolean(flags.isFollowing || flags.followsMe);
+}
+
+export function filterMessageableUsers<T extends FollowRelationFlags>(
+  users: readonly T[],
+  existingPeerIds?: ReadonlySet<string>,
+  getId?: (item: T) => string
+): T[] {
+  return users.filter((u) => {
+    if (existingPeerIds && getId && existingPeerIds.has(getId(u))) {
+      return false;
+    }
+    return canMessageBetweenUsers(u);
+  });
+}
+

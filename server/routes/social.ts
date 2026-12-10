@@ -28,12 +28,11 @@ function isUserCurrentlyPremium(isPremium: number | undefined, expiresAt?: numbe
   return Boolean(isPremium && (!expiresAt || expiresAt > Date.now()));
 }
 
-function areFriends(userA: string, userB: string): boolean {
+function hasFollowConnection(userA: string, userB: string): boolean {
   const row = db
     .prepare(
-      `SELECT id FROM friendships
-       WHERE status = 'accepted'
-         AND ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))`
+      `SELECT 1 FROM follows
+       WHERE (follower_id = ? AND following_id = ?) OR (follower_id = ? AND following_id = ?)`
     )
     .get(userA, userB, userB, userA);
   return Boolean(row);
@@ -228,6 +227,7 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
     .map((u) => ({
       ...sanitizeUserPublic(u, false),
       online: isUserOnline(u.id),
+      isFollowing: followingSet.has(u.id),
     }));
 
   res.json({
@@ -726,34 +726,25 @@ socialRouter.get('/users', optionalAuth, (req: AuthedRequest, res) => {
     .all() as unknown as AuthUser[];
 
   const followSet = new Set<string>();
-  const friendMap = new Map<string, string>();
+  const followerSet = new Set<string>();
   if (viewerId) {
     const fRows = db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(viewerId) as Array<{
       following_id: string;
     }>;
     for (const r of fRows) followSet.add(r.following_id);
 
-    const frRows = db
-      .prepare('SELECT requester_id, addressee_id, status FROM friendships WHERE requester_id = ? OR addressee_id = ?')
-      .all(viewerId, viewerId) as Array<{
-      requester_id: string;
-      addressee_id: string;
-      status: string;
+    const backRows = db.prepare('SELECT follower_id FROM follows WHERE following_id = ?').all(viewerId) as Array<{
+      follower_id: string;
     }>;
-    for (const r of frRows) {
-      const peer = r.requester_id === viewerId ? r.addressee_id : r.requester_id;
-      if (r.status === 'accepted') friendMap.set(peer, 'friends');
-      else if (r.requester_id === viewerId) friendMap.set(peer, 'sent');
-      else friendMap.set(peer, 'received');
-    }
+    for (const r of backRows) followerSet.add(r.follower_id);
   }
 
   const now = Date.now();
   const list = users
     .filter((u) => {
       if (viewerId && isBlockedBetween(viewerId, u.id)) return false;
-      const isFriend = viewerId ? areFriends(viewerId, u.id) : false;
-      if (!canViewUserProfile(viewerId, { id: u.id, profilePrivacy: u.profile_privacy, status: u.status }, isFriend, false)) {
+      const isConnectedFollower = viewerId ? followSet.has(u.id) || followerSet.has(u.id) : false;
+      if (!canViewUserProfile(viewerId, { id: u.id, profilePrivacy: u.profile_privacy, status: u.status }, isConnectedFollower, false)) {
         return u.profile_privacy !== 'private'; // private profiles still hidden unless owner/self
       }
       if (q) {
@@ -777,12 +768,18 @@ socialRouter.get('/users', optionalAuth, (req: AuthedRequest, res) => {
       const bExact = bu === q ? 0 : bu.startsWith(q) ? 1 : 2;
       return aExact - bExact;
     })
-    .map((u) => ({
-      ...sanitizeUserPublic(u, u.id === viewerId),
-      online: isUserOnline(u.id),
-      isFollowing: followSet.has(u.id),
-      friendStatus: friendMap.get(u.id) || 'none',
-    }));
+    .map((u) => {
+      const isFollowing = followSet.has(u.id);
+      const followsMe = followerSet.has(u.id);
+      return {
+        ...sanitizeUserPublic(u, u.id === viewerId),
+        online: isUserOnline(u.id),
+        isFollowing,
+        followsMe,
+        canMessage: isFollowing || followsMe,
+        friendStatus: 'none' as const,
+      };
+    });
 
   res.json({ users: list });
 });
@@ -800,7 +797,6 @@ socialRouter.get('/share-targets', optionalAuth, (req: AuthedRequest, res) => {
 
   const followingSet = new Set<string>();
   const followerSet = new Set<string>();
-  const friendSet = new Set<string>();
 
   if (viewerId) {
     const fRows = db
@@ -810,16 +806,9 @@ socialRouter.get('/share-targets', optionalAuth, (req: AuthedRequest, res) => {
       if (r.follower_id === viewerId) followingSet.add(r.following_id);
       else followerSet.add(r.follower_id);
     }
-
-    const frRows = db
-      .prepare(
-        "SELECT requester_id, addressee_id FROM friendships WHERE status = 'accepted' AND (requester_id = ? OR addressee_id = ?)"
-      )
-      .all(viewerId, viewerId) as Array<{ requester_id: string; addressee_id: string }>;
-    for (const r of frRows) {
-      friendSet.add(r.requester_id === viewerId ? r.addressee_id : r.requester_id);
-    }
   }
+
+  const dmOnly = req.query.dmOnly === '1' || req.query.dmOnly === 'true';
 
   const targets = users
     .filter((u) => {
@@ -836,9 +825,9 @@ socialRouter.get('/share-targets', optionalAuth, (req: AuthedRequest, res) => {
     .map((u) => {
       const isFollowing = followingSet.has(u.id);
       const followsMe = followerSet.has(u.id);
-      const isFriend = friendSet.has(u.id);
+      const canMessage = isFollowing || followsMe;
       const relation =
-        (isFollowing && followsMe) || isFriend
+        isFollowing && followsMe
           ? 'mutual'
           : isFollowing
             ? 'following'
@@ -851,10 +840,13 @@ socialRouter.get('/share-targets', optionalAuth, (req: AuthedRequest, res) => {
         ...sanitizeUserPublic(u, false),
         online: isUserOnline(u.id),
         isFollowing,
+        followsMe,
+        canMessage,
         relation,
         _rank: rank,
       };
     })
+    .filter((t) => (!dmOnly ? true : t.canMessage))
     .sort((a, b) => {
       if (a._rank !== b._rank) return a._rank - b._rank;
       if (a.online !== b.online) return a.online ? -1 : 1;
@@ -938,11 +930,11 @@ socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
   const refreshedTarget = (db.prepare('SELECT * FROM users WHERE id = ?').get(target.id) as AuthUser | undefined) || target;
 
   const blocked = viewerId ? isBlockedBetween(viewerId, refreshedTarget.id) : false;
-  const isFriend = viewerId ? areFriends(viewerId, refreshedTarget.id) : false;
+  const isConnected = viewerId ? hasFollowConnection(viewerId, refreshedTarget.id) : false;
   const allowed = canViewUserProfile(
     viewerId,
     { id: refreshedTarget.id, profilePrivacy: refreshedTarget.profile_privacy, status: refreshedTarget.status },
-    isFriend,
+    isConnected,
     blocked,
     req.user?.role === 'owner'
   );
@@ -970,23 +962,15 @@ socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
   }
 
   let isFollowing = false;
-  let friendStatus: 'none' | 'sent' | 'received' | 'friends' = 'none';
+  let followsMe = false;
+  const friendStatus = 'none' as const;
   if (viewerId && viewerId !== refreshedTarget.id) {
     isFollowing = Boolean(
       db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(viewerId, refreshedTarget.id)
     );
-    const fr = db
-      .prepare(
-        'SELECT requester_id, addressee_id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?) LIMIT 1'
-      )
-      .get(viewerId, refreshedTarget.id, refreshedTarget.id, viewerId) as
-      | { requester_id: string; addressee_id: string; status: string }
-      | undefined;
-    if (fr) {
-      if (fr.status === 'accepted') friendStatus = 'friends';
-      else if (fr.requester_id === viewerId) friendStatus = 'sent';
-      else friendStatus = 'received';
-    }
+    followsMe = Boolean(
+      db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(refreshedTarget.id, viewerId)
+    );
   }
 
   const rawPosts = db
@@ -1123,6 +1107,8 @@ socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
       ...sanitizeUserPublic(refreshedTarget, viewerId === refreshedTarget.id),
       online: isUserOnline(refreshedTarget.id),
       isFollowing,
+      followsMe,
+      canMessage: isFollowing || followsMe,
       friendStatus,
     },
     posts: userPosts,
@@ -1308,73 +1294,13 @@ socialRouter.patch('/username', requireAuth, (req: AuthedRequest, res) => {
   res.json({ user: sanitizeUserPublic(updated, true) });
 });
 
-// Friend Requests, Follow, Block, Report
-socialRouter.post('/friends/request', requireAuth, (req: AuthedRequest, res) => {
-  const requesterId = req.user!.id;
-  const { targetUserId } = req.body as { targetUserId?: string };
-  if (!targetUserId || targetUserId === requesterId) {
-    res.status(400).json({ error: 'Invalid target user.' });
-    return;
-  }
-
-  const existing = db
-    .prepare(
-      'SELECT id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)'
-    )
-    .get(requesterId, targetUserId, targetUserId, requesterId) as
-    | { id: string; status: string }
-    | undefined;
-
-  if (existing) {
-    res.json({ status: existing.status, id: existing.id });
-    return;
-  }
-
-  const id = `fr_${crypto.randomUUID()}`;
-  db.prepare(
-    "INSERT INTO friendships (id, requester_id, addressee_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)"
-  ).run(id, requesterId, targetUserId, Date.now());
-
-  createNotification(
-    targetUserId,
-    requesterId,
-    'friend_request',
-    'New friend request',
-    `@${req.user!.username} sent you a friend request`,
-    { userId: requesterId }
-  );
-
-  res.status(201).json({ id, status: 'pending' });
+// Follow, Block, Report (Add Friend replaced with Follow)
+socialRouter.post('/friends/request', requireAuth, (_req: AuthedRequest, res) => {
+  res.status(410).json({ error: 'Add Friend has been replaced with Follow.' });
 });
 
-socialRouter.post('/friends/respond', requireAuth, (req: AuthedRequest, res) => {
-  const userId = req.user!.id;
-  const { fromUserId, action } = req.body as { fromUserId?: string; action?: 'accept' | 'decline' };
-  if (!fromUserId) {
-    res.status(400).json({ error: 'fromUserId is required.' });
-    return;
-  }
-
-  if (action === 'accept') {
-    db.prepare(
-      "UPDATE friendships SET status = 'accepted' WHERE requester_id = ? AND addressee_id = ?"
-    ).run(fromUserId, userId);
-    createNotification(
-      fromUserId,
-      userId,
-      'friend_accept',
-      'Friend request accepted',
-      `@${req.user!.username} accepted your friend request`,
-      { userId }
-    );
-    res.json({ status: 'friends' });
-  } else {
-    db.prepare('DELETE FROM friendships WHERE requester_id = ? AND addressee_id = ?').run(
-      fromUserId,
-      userId
-    );
-    res.json({ status: 'none' });
-  }
+socialRouter.post('/friends/respond', requireAuth, (_req: AuthedRequest, res) => {
+  res.status(410).json({ error: 'Add Friend has been replaced with Follow.' });
 });
 
 socialRouter.post('/users/:id/follow', requireAuth, (req: AuthedRequest, res) => {

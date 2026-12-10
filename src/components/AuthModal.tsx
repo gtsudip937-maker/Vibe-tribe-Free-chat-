@@ -8,14 +8,18 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  Download,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
+import { LATEST_ANDROID_APK_VERSION_NAME } from '../lib/appVersion';
 import type { UserProfile } from '../types/vibe';
 
 interface AuthModalProps {
   open: boolean;
   initialTab?: 'otp' | 'password';
   initialMode?: 'login' | 'register';
+  apkDownloadReady?: boolean;
+  hideApkPrompt?: boolean;
   onClose: () => void;
   onAuthenticated: (token: string, user: UserProfile) => void;
 }
@@ -35,6 +39,8 @@ export function AuthModal({
   open,
   initialTab = 'password',
   initialMode = 'register',
+  apkDownloadReady = false,
+  hideApkPrompt = false,
   onClose,
   onAuthenticated,
 }: AuthModalProps) {
@@ -371,10 +377,10 @@ export function AuthModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
-      style={{ paddingTop: 'calc(1rem + var(--vt-safe-top))' }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto"
+      style={{ paddingTop: 'calc(0.75rem + var(--vt-safe-top))', paddingBottom: 'calc(0.75rem + var(--vt-safe-bottom))' }}
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-md rounded-3xl bg-[#141028] border border-white/10 shadow-2xl overflow-hidden text-white my-auto">
+      <div className="w-full max-w-md max-h-full overflow-y-auto rounded-3xl bg-[#141028] border border-white/10 shadow-2xl text-white sm:my-auto">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div className="flex items-center gap-3">
             <img
@@ -497,7 +503,7 @@ export function AuthModal({
                       required
                       value={emailAddress}
                       onChange={(e) => setEmailAddress(e.target.value)}
-                      placeholder="you@yourdomain.com"
+                      placeholder="Enter your email address"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                     />
                   </div>
@@ -511,7 +517,7 @@ export function AuthModal({
                       type="text"
                       value={emailDisplayName}
                       onChange={(e) => setEmailDisplayName(e.target.value)}
-                      placeholder="Your name"
+                      placeholder="Enter your full name"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                     />
                   </div>
@@ -629,8 +635,8 @@ export function AuthModal({
                       required
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="you@yourdomain.com"
-                      className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                      placeholder="Enter registered email address"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                     />
                   </div>
                   <button
@@ -684,7 +690,7 @@ export function AuthModal({
                         value={forgotNewPassword}
                         onChange={(e) => setForgotNewPassword(e.target.value)}
                         placeholder="Minimum 6 characters"
-                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                       />
                       <button
                         type="button"
@@ -783,8 +789,8 @@ export function AuthModal({
                             required
                             value={regDisplayName}
                             onChange={(e) => setRegDisplayName(e.target.value)}
-                            placeholder="Priya Sharma"
-                            className="w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                            placeholder="Enter full name"
+                            className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                           />
                         </div>
                         <div>
@@ -799,8 +805,8 @@ export function AuthModal({
                             onChange={(e) =>
                               setRegUsername(e.target.value.replace(/^@+/, '').toLowerCase())
                             }
-                            placeholder="priya.s"
-                            className="w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                            placeholder="Choose username"
+                            className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                           />
                         </div>
                       </div>
@@ -838,19 +844,19 @@ export function AuthModal({
                           required
                           value={regEmail}
                           onChange={(e) => setRegEmail(e.target.value)}
-                          placeholder="you@yourdomain.com"
-                          className="w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                          placeholder="Enter email address"
+                          className="w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                         />
                       </div>
                       <div>
                         <label htmlFor="reg-phone" className="block text-xs text-slate-300 mb-1">
                           Mobile Number (optional, protected &amp; hidden)
                         </label>
-                        <div className="flex gap-2">
+                        <div className="flex gap-2 min-w-0">
                           <select
                             value={countryCode}
                             onChange={(e) => setCountryCode(e.target.value)}
-                            className="h-11 px-2.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-xs text-white"
+                            className="h-11 px-2.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-xs text-white shrink-0"
                           >
                             {COUNTRY_CODES.map((c) => (
                               <option key={c.code} value={c.code}>
@@ -863,8 +869,8 @@ export function AuthModal({
                             type="tel"
                             value={regPhone}
                             onChange={(e) => setRegPhone(e.target.value)}
-                            placeholder="9876543210"
-                            className="flex-1 h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                            placeholder="Enter mobile number"
+                            className="flex-1 min-w-0 w-full h-11 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                           />
                         </div>
                       </div>
@@ -941,8 +947,8 @@ export function AuthModal({
                     required
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="@priya.s or you@yourdomain.com"
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                    placeholder="Enter username, email, or phone"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                   />
                 </div>
               )}
@@ -980,7 +986,7 @@ export function AuthModal({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Minimum 6 characters"
-                      className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white"
+                      className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
                     />
                     <button
                       type="button"
@@ -1010,6 +1016,28 @@ export function AuthModal({
                     : 'Sign In'}
               </button>
             </form>
+          )}
+
+          {!hideApkPrompt && (
+            <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white truncate">
+                  Android App (v{LATEST_ANDROID_APK_VERSION_NAME})
+                </p>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {apkDownloadReady
+                    ? 'Direct .APK installer for fast full-screen access.'
+                    : 'Install directly on your phone from front screen.'}
+                </p>
+              </div>
+              <a
+                href="/download-apk"
+                className="h-9 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-pink-400/30 text-xs font-semibold text-pink-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {apkDownloadReady ? 'Download APK' : 'Get App'}
+              </a>
+            </div>
           )}
 
         </div>

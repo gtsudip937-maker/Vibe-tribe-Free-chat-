@@ -49,23 +49,11 @@ storiesRouter.get('/', optionalAuth, (req: AuthedRequest, res) => {
       premium_expires_at: number | null;
     }>;
 
-  const friendIds = new Set<string>();
   const followingIds = new Set<string>();
   const followerIds = new Set<string>();
   const connectedIds = new Set<string>();
 
   if (viewerId) {
-    const fr = db
-      .prepare(
-        "SELECT requester_id, addressee_id FROM friendships WHERE status = 'accepted' AND (requester_id = ? OR addressee_id = ?)"
-      )
-      .all(viewerId, viewerId) as Array<{ requester_id: string; addressee_id: string }>;
-    for (const r of fr) {
-      const peerId = r.requester_id === viewerId ? r.addressee_id : r.requester_id;
-      friendIds.add(peerId);
-      connectedIds.add(peerId);
-    }
-
     const flRows = db
       .prepare('SELECT follower_id, following_id FROM follows WHERE follower_id = ? OR following_id = ?')
       .all(viewerId, viewerId) as Array<{ follower_id: string; following_id: string }>;
@@ -105,13 +93,11 @@ storiesRouter.get('/', optionalAuth, (req: AuthedRequest, res) => {
     const isOwner = viewerId === s.user_id;
     const connectionRelation = isOwner
       ? 'you'
-      : friendIds.has(s.user_id)
-        ? 'friend'
-        : followingIds.has(s.user_id)
-          ? 'following'
-          : followerIds.has(s.user_id)
-            ? 'follower'
-            : 'public';
+      : followingIds.has(s.user_id)
+        ? 'following'
+        : followerIds.has(s.user_id)
+          ? 'follower'
+          : 'public';
 
     const viewers = isOwner
       ? (db

@@ -482,7 +482,13 @@ test('manual Paytm QR submission validation enforces exact amount, valid UTR, op
   assert.equal(badShot.valid, false);
 });
 
-import { parseReactionsMap, toggleReactionMap, buildReplyPreview } from './chatHelpers';
+import {
+  parseReactionsMap,
+  toggleReactionMap,
+  buildReplyPreview,
+  canMessageBetweenUsers,
+  filterMessageableUsers,
+} from './chatHelpers';
 
 test('chat reaction toggling and reply preview helpers persist reactions and format attachments', () => {
   const initial = parseReactionsMap('{"❤️":["u1"]}');
@@ -501,6 +507,28 @@ test('chat reaction toggling and reply preview helpers persist reactions and for
   assert.equal(buildReplyPreview({ text: 'Hey buddy! What up?' }), 'Hey buddy! What up?');
   assert.equal(buildReplyPreview({ text: '', mediaType: 'image' }), '📷 Photo');
   assert.equal(buildReplyPreview({ text: '', mediaType: 'file', fileName: 'notes.pdf' }), '📄 notes.pdf');
+});
+
+test('follow-gated chat helpers allow messaging only when either user follows the other', () => {
+  assert.equal(canMessageBetweenUsers(null), false);
+  assert.equal(canMessageBetweenUsers({ isFollowing: false, followsMe: false }), false);
+  assert.equal(canMessageBetweenUsers({ isFollowing: true, followsMe: false }), true);
+  assert.equal(canMessageBetweenUsers({ isFollowing: false, followsMe: true }), true);
+  assert.equal(canMessageBetweenUsers({ isFollowing: true, followsMe: true }), true);
+  assert.equal(canMessageBetweenUsers({ isFollowing: true, canMessage: false }), false);
+
+  const candidates = [
+    { id: 'u1', isFollowing: false, followsMe: false },
+    { id: 'u2', isFollowing: true, followsMe: false },
+    { id: 'u3', isFollowing: false, followsMe: true },
+    { id: 'u4', isFollowing: true, followsMe: true },
+  ];
+  const existing = new Set(['u2']);
+  const filtered = filterMessageableUsers(candidates, existing, (u) => u.id);
+  assert.deepEqual(
+    filtered.map((u) => u.id),
+    ['u3', 'u4']
+  );
 });
 
 test('local smart color-grading generates bounded mood presets independently without external AI keys', () => {
@@ -886,17 +914,18 @@ test('android APK version detection and update suppression prevent repeat post-u
     shouldPromptAppUpdate,
   } = await import('./appVersion');
 
-  assert.equal(LATEST_ANDROID_APK_VERSION_CODE, 3);
+  assert.equal(LATEST_ANDROID_APK_VERSION_CODE, 4);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 Chrome/130.0'), null);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.0'), 1);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.1.0 VibeTribeCode/2'), 2);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.2.0 VibeTribeCode/3'), 3);
-  assert.equal(resolveClientApkVersionCode('Mozilla/5.0', 3), 3);
+  assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.3.0 VibeTribeCode/4'), 4);
+  assert.equal(resolveClientApkVersionCode('Mozilla/5.0', 4), 4);
 
   assert.equal(
     shouldPromptApkUpdate({
       clientApkVersionCode: 1,
-      serverApkVersionCode: 3,
+      serverApkVersionCode: 4,
       apkDownloadReady: true,
     }),
     true

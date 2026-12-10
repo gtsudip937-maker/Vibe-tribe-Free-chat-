@@ -263,23 +263,6 @@ export function HomeFeed({
     }
   }
 
-  async function handleAddFriend(userId: string) {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      await apiFetch('/api/friends/request', {
-        method: 'POST',
-        body: JSON.stringify({ targetUserId: userId }),
-      });
-      onNotify('Friend request sent.');
-      onRefresh();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to send request');
-    }
-  }
-
   const filteredPosts =
     selectedInterest === 'All Vibes'
       ? posts
@@ -346,7 +329,6 @@ export function HomeFeed({
 
             {stories.map((story) => {
               const isConnected =
-                story.connectionRelation === 'friend' ||
                 story.connectionRelation === 'following' ||
                 story.connectionRelation === 'follower' ||
                 story.connectionRelation === 'you';
@@ -932,10 +914,14 @@ export function HomeFeed({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleAddFriend(person.id)}
-                  className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-violet-500/30 text-xs font-medium text-white shrink-0"
+                  onClick={() => handleFollowCreator(person.id)}
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold shrink-0 transition-colors ${
+                    person.isFollowing
+                      ? 'bg-white/10 hover:bg-white/15 text-slate-200'
+                      : 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                  }`}
                 >
-                  {t.addFriend}
+                  {person.isFollowing ? t.following : t.follow}
                 </button>
               </div>
             ))}
@@ -988,7 +974,7 @@ export function HomeFeed({
           <h3 className="font-display text-base font-semibold text-white">{t.recentActivity}</h3>
           {notifications.length === 0 ? (
             <p className="text-xs text-slate-400 leading-relaxed">
-              Sign in or interact with posts, stories, and friends to see live activity updates here.
+              Sign in or interact with posts, stories, and creators to see live activity updates here.
             </p>
           ) : (
             <div className="space-y-2.5">

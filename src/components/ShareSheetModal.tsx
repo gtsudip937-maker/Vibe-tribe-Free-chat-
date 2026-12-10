@@ -28,7 +28,7 @@ interface ShareSheetModalProps {
 
 const RELATION_LABELS: Record<ShareTargetUser['relation'], string> = {
   mutual: 'Mutual',
-  friend: 'Friend',
+  friend: 'Connected',
   following: 'Following',
   follower: 'Follows you',
   suggested: 'Tribe',
@@ -70,7 +70,7 @@ export function ShareSheetModal({
     setLoading(true);
     const timer = window.setTimeout(() => {
       apiFetch<{ targets: ShareTargetUser[] }>(
-        `/api/social/share-targets?q=${encodeURIComponent(query.trim())}`
+        `/api/social/share-targets?q=${encodeURIComponent(query.trim())}&dmOnly=1`
       )
         .then((res) => {
           if (active) setTargets(res.targets);
@@ -369,7 +369,7 @@ export function ShareSheetModal({
               <div className="flex items-center justify-between text-[11px] text-slate-400">
                 <span className="flex items-center gap-1 font-medium text-violet-300">
                   <Users className="w-3.5 h-3.5" />
-                  {query.trim() ? 'Search Results' : 'Following, Followers & Friends'}
+                  {query.trim() ? 'Search Results' : 'Following & Followers'}
                 </span>
                 {totalSelectedCount > 0 && (
                   <span className="text-pink-300 font-semibold">{totalSelectedCount} selected</span>
