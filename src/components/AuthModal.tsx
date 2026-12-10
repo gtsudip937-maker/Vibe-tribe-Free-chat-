@@ -89,12 +89,39 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  function resetAuthFormState() {
+    setEmailAddress('');
+    setEmailDisplayName('');
+    setEmailOtpSent(false);
+    setEmailOtpCode('');
+    setOtpPurpose('login');
+    setIdentifier('');
+    setRegUsername('');
+    setRegDisplayName('');
+    setRegEmail('');
+    setRegPhone('');
+    setCountryCode('+91');
+    setRegOtpSent(false);
+    setRegOtpCode('');
+    setUsernameStatus({ checking: false });
+    setPassword('');
+    setShowPassword(false);
+    setForgotEmail('');
+    setForgotOtpSent(false);
+    setForgotOtp('');
+    setForgotNewPassword('');
+    setShowForgotPassword(false);
+    setResendTimer(0);
+    setExpiryTimer(0);
+    setError(null);
+    setNotice(null);
+  }
+
   useEffect(() => {
+    resetAuthFormState();
     if (!open) return;
     setTab(initialTab);
     setAuthMode(initialMode);
-    setError(null);
-    setNotice(null);
     apiFetch<{ emailOtpConfigured: boolean; resendSandboxOnly?: boolean }>('/api/auth/providers')
       .then((d) => {
         setEmailOtpConfigured(d.emailOtpConfigured);
@@ -184,6 +211,7 @@ export function AuthModal({
         }),
       });
       onAuthenticated(data.token, data.user);
+      resetAuthFormState();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Email OTP verification failed.');
@@ -242,6 +270,7 @@ export function AuthModal({
         }),
       });
       onAuthenticated(data.token, data.user);
+      resetAuthFormState();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create account.');
@@ -273,6 +302,7 @@ export function AuthModal({
         }),
       });
       onAuthenticated(data.token, data.user);
+      resetAuthFormState();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -305,6 +335,7 @@ export function AuthModal({
         body: JSON.stringify({ identifier, password }),
       });
       onAuthenticated(data.token, data.user);
+      resetAuthFormState();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -358,12 +389,8 @@ export function AuthModal({
           }),
         }
       );
-      setIdentifier(forgotEmail.trim());
-      setPassword('');
-      setForgotOtpSent(false);
-      setForgotOtp('');
-      setForgotNewPassword('');
       onAuthenticated(data.token, data.user);
+      resetAuthFormState();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reset password.');
@@ -468,7 +495,7 @@ export function AuthModal({
               )}
 
               {!emailOtpSent ? (
-                <form onSubmit={handleSendEmailOtp} className="space-y-3">
+                <form onSubmit={handleSendEmailOtp} autoComplete="off" className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-300">
                     <span>Verification Mode</span>
                     <div className="flex gap-2">
@@ -499,7 +526,9 @@ export function AuthModal({
                     </label>
                     <input
                       id="otp-email"
+                      name="vt_otp_email"
                       type="email"
+                      autoComplete="off"
                       required
                       value={emailAddress}
                       onChange={(e) => setEmailAddress(e.target.value)}
@@ -514,7 +543,9 @@ export function AuthModal({
                     </label>
                     <input
                       id="otp-email-name"
+                      name="vt_otp_display_name"
                       type="text"
+                      autoComplete="off"
                       value={emailDisplayName}
                       onChange={(e) => setEmailDisplayName(e.target.value)}
                       placeholder="Enter your full name"
@@ -531,7 +562,7 @@ export function AuthModal({
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleVerifyEmailOtp} className="space-y-3">
+                <form onSubmit={handleVerifyEmailOtp} autoComplete="off" className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-300">
                     <span>
                       Sent to <strong className="text-white">{emailAddress}</strong>
@@ -624,14 +655,16 @@ export function AuthModal({
               </div>
 
               {!forgotOtpSent ? (
-                <form onSubmit={handleSendForgotOtp} className="space-y-3">
+                <form onSubmit={handleSendForgotOtp} autoComplete="off" className="space-y-3">
                   <div>
                     <label htmlFor="forgot-email" className="block text-xs text-slate-300 mb-1">
                       Registered Email Address
                     </label>
                     <input
                       id="forgot-email"
+                      name="vt_forgot_email"
                       type="email"
+                      autoComplete="off"
                       required
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
@@ -648,7 +681,7 @@ export function AuthModal({
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleResetPassword} className="space-y-3">
+                <form onSubmit={handleResetPassword} autoComplete="off" className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-300">
                     <span>
                       Sent to <strong className="text-white">{forgotEmail}</strong>
@@ -684,7 +717,9 @@ export function AuthModal({
                     <div className="relative">
                       <input
                         id="forgot-new-pass"
+                        name="vt_forgot_new_password"
                         type={showForgotPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
                         required
                         minLength={6}
                         value={forgotNewPassword}
@@ -738,7 +773,7 @@ export function AuthModal({
           )}
 
           {tab === 'password' && authMode !== 'forgot' && (
-            <form onSubmit={handlePasswordAuth} className="space-y-3">
+            <form onSubmit={handlePasswordAuth} autoComplete="off" className="space-y-3">
               <div className="flex gap-2 mb-1">
                 <button
                   type="button"
@@ -785,7 +820,9 @@ export function AuthModal({
                           </label>
                           <input
                             id="reg-display"
+                            name="vt_reg_display"
                             type="text"
+                            autoComplete="off"
                             required
                             value={regDisplayName}
                             onChange={(e) => setRegDisplayName(e.target.value)}
@@ -799,7 +836,9 @@ export function AuthModal({
                           </label>
                           <input
                             id="reg-username"
+                            name="vt_reg_username"
                             type="text"
+                            autoComplete="off"
                             required
                             value={regUsername}
                             onChange={(e) =>
@@ -840,7 +879,9 @@ export function AuthModal({
                         </label>
                         <input
                           id="reg-email"
+                          name="vt_reg_email"
                           type="email"
+                          autoComplete="off"
                           required
                           value={regEmail}
                           onChange={(e) => setRegEmail(e.target.value)}
@@ -866,7 +907,9 @@ export function AuthModal({
                           </select>
                           <input
                             id="reg-phone"
+                            name="vt_reg_phone"
                             type="tel"
+                            autoComplete="off"
                             value={regPhone}
                             onChange={(e) => setRegPhone(e.target.value)}
                             placeholder="Enter mobile number"
@@ -943,7 +986,9 @@ export function AuthModal({
                   </label>
                   <input
                     id="login-id"
+                    name="vt_login_identifier"
                     type="text"
+                    autoComplete="off"
                     required
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
@@ -980,7 +1025,9 @@ export function AuthModal({
                   <div className="relative">
                     <input
                       id="auth-pass"
+                      name="vt_auth_password"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
                       required
                       minLength={6}
                       value={password}

@@ -247,6 +247,7 @@ export default function App() {
   const [dismissedApkVersion, setDismissedApkVersion] = useState<number | null>(() => readDismissedApkVersion());
   const [wsReconnectTick, setWsReconnectTick] = useState(0);
   const [promoVideoOpen, setPromoVideoOpen] = useState(false);
+  const [authResetCounter, setAuthResetCounter] = useState(0);
   const [activityBubbleOpen, setActivityBubbleOpen] = useState(false);
   const [chatBubbleOpen, setChatBubbleOpen] = useState(false);
   const lastActivityTotalRef = useRef<number>(0);
@@ -1188,6 +1189,7 @@ export default function App() {
     setToken(null);
     setCurrentUser(null);
     setNotifications([]);
+    setAuthResetCounter((c) => c + 1);
     setActiveView('home');
     notify('Logged out safely.');
   }
@@ -2149,6 +2151,7 @@ export default function App() {
 
       {/* Modals & Toasts */}
       <AuthModal
+        key={authResetCounter}
         open={authModalOpen}
         initialTab={authModalTab}
         initialMode={authModalMode}
