@@ -24,6 +24,7 @@ import {
   type MemeCategory,
   type EmojiCategory,
 } from '../lib/mediaStickers';
+import { KEYBOARD_EMOJIS } from '../lib/keyboardEmojis';
 import type { UserMemeItem } from '../types/vibe';
 import { apiFetch, uploadFilesToCloud } from '../utils/api';
 
@@ -60,7 +61,8 @@ const MEME_CATEGORIES: Array<'All' | MemeCategory | 'Community'> = [
   'Community',
 ];
 
-const EMOJI_CATEGORIES: Array<'All' | EmojiCategory> = [
+const EMOJI_CATEGORIES: Array<'All Keyboard' | 'All' | EmojiCategory> = [
+  'All Keyboard',
   'All',
   '3D Animated',
   'Premium Reaction',
@@ -87,7 +89,7 @@ export function MediaLibraryPicker({
   const [favOnly, setFavOnly] = useState(false);
   const [gifCat, setGifCat] = useState<'All' | GifCategory>('All');
   const [memeCat, setMemeCat] = useState<'All' | MemeCategory | 'Community'>('All');
-  const [emojiCat, setEmojiCat] = useState<'All' | EmojiCategory>('All');
+  const [emojiCat, setEmojiCat] = useState<'All Keyboard' | 'All' | EmojiCategory>('All Keyboard');
   const [favIds, setFavIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(FAV_STORAGE_KEY);
@@ -170,6 +172,7 @@ export function MediaLibraryPicker({
 
   const filteredEmojis = useMemo(() => {
     const q = search.trim().toLowerCase();
+    if (emojiCat === 'All Keyboard') return [];
     return EXCLUSIVE_EMOJIS.filter((e) => {
       if (favOnly && !favIds.includes(e.id)) return false;
       if (emojiCat !== 'All' && e.category !== emojiCat) return false;
@@ -177,6 +180,15 @@ export function MediaLibraryPicker({
       return e.label.toLowerCase().includes(q) || e.category.toLowerCase().includes(q);
     });
   }, [search, favOnly, favIds, emojiCat]);
+
+  const filteredKeyboardEmojis = useMemo(() => {
+    if (emojiCat !== 'All Keyboard') return [];
+    const q = search.trim().toLowerCase();
+    if (!q) return KEYBOARD_EMOJIS;
+    return KEYBOARD_EMOJIS.filter(
+      (e) => e.name.toLowerCase().includes(q) || e.category.toLowerCase().includes(q)
+    );
+  }, [search, emojiCat]);
 
   async function handleSubmitCommunityMeme(e: React.FormEvent) {
     e.preventDefault();
@@ -594,7 +606,24 @@ export function MediaLibraryPicker({
             </div>
           )}
 
-          {tab === 'emojis' && (
+          {tab === 'emojis' && emojiCat === 'All Keyboard' && (
+            <div className="grid grid-cols-6 sm:grid-cols-9 md:grid-cols-11 gap-1.5">
+              {filteredKeyboardEmojis.map((em, idx) => (
+                <button
+                  key={`${em.char}-${idx}`}
+                  type="button"
+                  title={em.name}
+                  aria-label={em.name}
+                  onClick={() => onSelectToken(em.char, em.name)}
+                  className="h-11 rounded-xl border border-white/10 bg-[#17132E] hover:bg-white/15 hover:border-violet-400/50 text-2xl flex items-center justify-center transition-transform active:scale-90"
+                >
+                  {em.char}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {tab === 'emojis' && emojiCat !== 'All Keyboard' && (
             <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
               {filteredEmojis.map((em) => {
                 const unlocked = canAccessMediaAsset(em.tier, isPremium);

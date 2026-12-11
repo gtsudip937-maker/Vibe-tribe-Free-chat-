@@ -48,8 +48,8 @@ const storage = multer.diskStorage({
 });
 
 const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.heic', '.heif', '.svg']);
-const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.3gp']);
-const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.aac', '.flac', '.opus']);
+const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.3gp', '.mkv', '.avi', '.flv', '.wmv', '.mpeg', '.mpg', '.ogv', '.ts']);
+const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.aac', '.flac', '.opus', '.weba']);
 const ALLOWED_DOC_EXTS = new Set(['.pdf', '.txt', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip']);
 
 const upload = multer({
@@ -94,12 +94,13 @@ mediaRouter.post('/upload', requireAuth, upload.array('files', 10), async (req: 
       const id = `med_${crypto.randomUUID()}`;
       const ext = path.extname(file.originalname || '').toLowerCase();
       const mediaType =
-        file.mimetype.startsWith('video/') || ALLOWED_VIDEO_EXTS.has(ext)
-          ? 'video'
-          : file.mimetype.startsWith('image/') || ALLOWED_IMAGE_EXTS.has(ext)
-            ? 'image'
-            : file.mimetype.startsWith('audio/') || ALLOWED_AUDIO_EXTS.has(ext)
-              ? 'audio'
+        file.mimetype.startsWith('audio/') ||
+        (ALLOWED_AUDIO_EXTS.has(ext) && !file.mimetype.startsWith('video/'))
+          ? 'audio'
+          : file.mimetype.startsWith('video/') || ALLOWED_VIDEO_EXTS.has(ext)
+            ? 'video'
+            : file.mimetype.startsWith('image/') || ALLOWED_IMAGE_EXTS.has(ext)
+              ? 'image'
               : 'file';
       const url = `/api/media/file/${id}`;
       const relPath = path.relative(UPLOADS_DIR, file.path);
@@ -331,6 +332,22 @@ mediaRouter.get('/file/:id', optionalAuth, async (req: AuthedRequest, res) => {
   if (isDownload) {
     res.download(resolved, row.original_name);
   } else {
+    const ext = path.extname(row.original_name || resolved).toLowerCase();
+    const fallbackMimeMap: Record<string, string> = {
+      '.mkv': 'video/mp4',
+      '.3gp': 'video/3gpp',
+      '.mov': 'video/quicktime',
+      '.m4v': 'video/mp4',
+      '.avi': 'video/x-msvideo',
+      '.ts': 'video/mp2t',
+      '.weba': 'audio/webm',
+      '.opus': 'audio/ogg',
+      '.m4a': 'audio/mp4',
+    };
+    if (fallbackMimeMap[ext]) {
+      res.type(fallbackMimeMap[ext]);
+    }
+    res.setHeader('Accept-Ranges', 'bytes');
     res.sendFile(resolved);
   }
 });

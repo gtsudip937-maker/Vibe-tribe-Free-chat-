@@ -30,6 +30,10 @@ import {
   MoreHorizontal,
   Reply,
   Trash2,
+  Mic,
+  Play,
+  Pause,
+  ZoomIn,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import type {
@@ -45,6 +49,8 @@ import { apiFetch, formatRelativeTime, triggerDeviceDownload, uploadFilesToCloud
 import { Avatar } from './Avatar';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
+import { ChatMediaLightbox, type ActiveChatMediaLightbox } from './ChatMediaLightbox';
+import { EmojiKeyboardPopover } from './EmojiKeyboardPopover';
 import type { StartCallPeer } from '../hooks/useGlobalCall';
 import {
   GROUP_THEMES,
@@ -56,7 +62,106 @@ import {
   buildReplyPreview,
   filterMessageableUsers,
 } from '../lib/chatHelpers';
+import { formatAudioDuration, resolveChatMediaKind } from '../lib/chatMedia';
 import { registerChildBackHandler } from '../lib/backNavigation';
+
+function VoiceNotePlayer({
+  src,
+  label,
+  onDownload,
+}: {
+  src: string;
+  label: string;
+  onDownload: () => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  function togglePlay() {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    }
+  }
+
+  return (
+    <div
+      data-testid="chat-voice-note-player"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="rounded-2xl bg-black/30 border border-white/15 px-3 py-2.5 flex items-center gap-2.5 min-w-[230px] max-w-[290px]"
+    >
+      <audio
+        ref={audioRef}
+        src={src}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrentTime(0);
+        }}
+      />
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          togglePlay();
+        }}
+        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+        className="w-9 h-9 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0 shadow"
+      >
+        {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+      </button>
+      <div className="flex-1 min-w-0 space-y-1">
+        <input
+          type="range"
+          min={0}
+          max={duration > 0 ? duration : 1}
+          step={0.1}
+          value={duration > 0 ? Math.min(currentTime, duration) : 0}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            if (audioRef.current && duration > 0) {
+              audioRef.current.currentTime = next;
+              setCurrentTime(next);
+            }
+          }}
+          aria-label="Seek voice note"
+          className="w-full h-1.5 accent-pink-400 cursor-pointer"
+        />
+        <div className="flex items-center justify-between text-[10px] text-slate-200 font-mono">
+          <span className="truncate font-sans font-medium text-slate-200 max-w-[110px]">
+            {label || 'Voice Note'}
+          </span>
+          <span>
+            {formatAudioDuration(currentTime)}
+            {duration > 0 ? ` / ${formatAudioDuration(duration)}` : ''}
+          </span>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDownload();
+        }}
+        aria-label="Download voice note"
+        className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
+      >
+        <Download className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+}
 
 interface ChatAndCallsProps {
   t: TranslationKeys;
@@ -132,11 +237,17 @@ export function ChatAndCalls({
   const [addMemberHandle, setAddMemberHandle] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
 
-  // GIF, Meme & Emoji Picker + Location Share state
+  // GIF, Meme & Emoji Picker + Location Share + Full-Screen Lightbox + Voice Note state
   const [mediaPickerTarget, setMediaPickerTarget] = useState<{
     scope: 'dm' | 'group';
     tab: 'gifs' | 'memes' | 'emojis';
   } | null>(null);
+  const [attachMenuScope, setAttachMenuScope] = useState<'dm' | 'group' | null>(null);
+  const [emojiPopoverScope, setEmojiPopoverScope] = useState<'dm' | 'group' | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<ActiveChatMediaLightbox | null>(null);
+  const [voiceScope, setVoiceScope] = useState<'dm' | 'group' | null>(null);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [uploadingVoice, setUploadingVoice] = useState(false);
   const [locationTarget, setLocationTarget] = useState<'dm' | 'group' | null>(null);
   const [locationPlace, setLocationPlace] = useState('');
   const [locationCoords, setLocationCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -153,6 +264,12 @@ export function ChatAndCalls({
   const groupInputRef = useRef<HTMLInputElement | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceTimerRef = useRef<number | null>(null);
+  const cancelVoiceRef = useRef<boolean>(false);
+  const voiceSecondsRef = useRef<number>(0);
 
   // Long-press Reply / React / Delete state
   const [replyingTo, setReplyingTo] = useState<{
@@ -176,6 +293,18 @@ export function ChatAndCalls({
 
   useEffect(() => {
     return registerChildBackHandler(() => {
+      if (lightboxMedia) {
+        setLightboxMedia(null);
+        return true;
+      }
+      if (emojiPopoverScope) {
+        setEmojiPopoverScope(null);
+        return true;
+      }
+      if (attachMenuScope) {
+        setAttachMenuScope(null);
+        return true;
+      }
       if (actionMenuMsg) {
         setActionMenuMsg(null);
         return true;
@@ -207,6 +336,9 @@ export function ChatAndCalls({
       return false;
     });
   }, [
+    lightboxMedia,
+    emojiPopoverScope,
+    attachMenuScope,
     actionMenuMsg,
     locationTarget,
     mediaPickerTarget,
@@ -342,6 +474,24 @@ export function ChatAndCalls({
     loadCalls();
     loadGroups();
   }, [currentUser?.id]);
+
+  useEffect(() => {
+    setAttachMenuScope(null);
+    setEmojiPopoverScope(null);
+  }, [chatTab, activePeerId, activeGroupId]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceTimerRef.current) {
+        window.clearInterval(voiceTimerRef.current);
+      }
+      cancelVoiceRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      voiceStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
 
   useEffect(() => {
     if (chatTab === 'groups' && activeGroupId && currentUser) {
@@ -658,6 +808,7 @@ export function ChatAndCalls({
   }
 
   async function handleAttachFile(e: React.ChangeEvent<HTMLInputElement>) {
+    setAttachMenuScope(null);
     if (!currentUser) {
       e.target.value = '';
       onRequireAuth();
@@ -692,6 +843,169 @@ export function ChatAndCalls({
       loadConversations();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'File upload failed');
+    }
+  }
+
+  function cleanupVoiceRecordingResources() {
+    if (voiceTimerRef.current) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    voiceStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    voiceStreamRef.current = null;
+    mediaRecorderRef.current = null;
+    voiceChunksRef.current = [];
+  }
+
+  function cancelVoiceRecording() {
+    cancelVoiceRef.current = true;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      cleanupVoiceRecordingResources();
+    }
+    setVoiceScope(null);
+    setVoiceSeconds(0);
+    voiceSecondsRef.current = 0;
+  }
+
+  function finishVoiceRecording() {
+    cancelVoiceRef.current = false;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      setVoiceScope(null);
+    }
+  }
+
+  async function startVoiceRecording(scope: 'dm' | 'group') {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (!isUnlocked) {
+      onUnlockClick();
+      return;
+    }
+    if (scope === 'dm' && activePeer?.canMessage === false) {
+      onNotify('Follow this user before sending a voice note.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onNotify('Voice note recording is not supported on this browser.');
+      return;
+    }
+
+    setAttachMenuScope(null);
+    setEmojiPopoverScope(null);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      const mimeCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenMime = mimeCandidates.find(
+        (m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m)
+      );
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      voiceChunksRef.current = [];
+      cancelVoiceRef.current = false;
+      voiceSecondsRef.current = 0;
+      setVoiceSeconds(0);
+      setVoiceScope(scope);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const shouldCancel = cancelVoiceRef.current;
+        const durationSec = Math.max(1, voiceSecondsRef.current);
+        const chunks = [...voiceChunksRef.current];
+        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+        cleanupVoiceRecordingResources();
+        setVoiceScope(null);
+        setVoiceSeconds(0);
+        voiceSecondsRef.current = 0;
+
+        if (shouldCancel || chunks.length === 0) return;
+
+        const blob = new Blob(chunks, { type: mimeType });
+        if (blob.size < 128) return;
+
+        const ext = mimeType.includes('mp4')
+          ? 'm4a'
+          : mimeType.includes('ogg')
+            ? 'ogg'
+            : 'webm';
+        const file = new File([blob], `voice-note-${Date.now()}.${ext}`, { type: mimeType });
+        const replyToId = replyingTo?.scope === scope ? replyingTo.id : undefined;
+
+        setUploadingVoice(true);
+        try {
+          const up = await uploadFilesToCloud([file], 'chat', 'friends');
+          const item = up.items[0];
+          if (!item) return;
+          const label = `Voice Note (${formatAudioDuration(durationSec)})`;
+          if (scope === 'group' && activeGroupId) {
+            const res = await apiFetch<{ message: GroupMessage }>(`/api/groups/${activeGroupId}/messages`, {
+              method: 'POST',
+              body: JSON.stringify({
+                text: '',
+                mediaUrl: item.url,
+                mediaType: 'audio',
+                fileName: label,
+                replyToId,
+              }),
+            });
+            setGroupMessages((prev) =>
+              prev.some((x) => x.id === res.message.id) ? prev : [...prev, res.message]
+            );
+            if (replyingTo?.scope === 'group') setReplyingTo(null);
+            loadGroups();
+          } else if (scope === 'dm' && activePeerId) {
+            const res = await apiFetch<{ message: ChatMessage }>(`/api/chat/messages/${activePeerId}`, {
+              method: 'POST',
+              body: JSON.stringify({
+                text: '',
+                mediaUrl: item.url,
+                mediaType: 'audio',
+                fileName: label,
+                replyToId,
+              }),
+            });
+            setMessages((prev) => [...prev, res.message]);
+            if (replyingTo?.scope === 'dm') setReplyingTo(null);
+            loadConversations();
+          }
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Unable to send voice note');
+        } finally {
+          setUploadingVoice(false);
+        }
+      };
+
+      recorder.start(250);
+      voiceTimerRef.current = window.setInterval(() => {
+        voiceSecondsRef.current += 1;
+        setVoiceSeconds(voiceSecondsRef.current);
+      }, 1000);
+    } catch {
+      cleanupVoiceRecordingResources();
+      setVoiceScope(null);
+      onNotify('Allow microphone access to record voice notes.');
     }
   }
 
@@ -786,9 +1100,12 @@ export function ChatAndCalls({
     mediaUrl: string,
     mediaType: string,
     fileName: string,
-    msgId: string
+    msgId: string,
+    senderName?: string
   ) {
-    if (mediaType === 'location') {
+    const resolvedKind = resolveChatMediaKind(mediaType, fileName, mediaUrl);
+
+    if (resolvedKind === 'location') {
       const isGeo = mediaUrl.startsWith('geo:');
       const coordsRaw = isGeo ? mediaUrl.slice(4) : '';
       const [latStr, lonStr] = coordsRaw.split(',').map((s) => s.trim());
@@ -821,45 +1138,120 @@ export function ChatAndCalls({
       );
     }
 
-    if (mediaType === 'video') {
+    if (resolvedKind === 'audio') {
       return (
-        <div className="space-y-1.5">
-          <video src={mediaUrl} controls className="rounded-2xl max-h-72 w-full object-cover" />
+        <VoiceNotePlayer
+          src={mediaUrl}
+          label={fileName || 'Voice Note'}
+          onDownload={() =>
+            triggerDeviceDownload(mediaUrl, fileName || `vibetribe-voice-${msgId}.webm`)
+              .then(() => onNotify(t.savedNotice))
+              .catch((e) => onNotify(e.message))
+          }
+        />
+      );
+    }
+
+    if (resolvedKind === 'video') {
+      return (
+        <div
+          className="space-y-1.5"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
-            onClick={() =>
-              triggerDeviceDownload(mediaUrl, fileName || `vibetribe-video-${msgId}`)
-                .then(() => onNotify(t.savedNotice))
-                .catch((e) => onNotify(e.message))
-            }
-            className="text-[11px] opacity-85 hover:opacity-100 inline-flex items-center gap-1"
+            data-testid="chat-video-attachment"
+            onClick={(e) => {
+              e.stopPropagation();
+              setLightboxMedia({
+                kind: 'video',
+                url: mediaUrl,
+                fileName: fileName || `vibetribe-video-${msgId}.mp4`,
+                senderName,
+              });
+            }}
+            aria-label={`Play video ${fileName || ''}`}
+            className="group relative block w-full overflow-hidden rounded-2xl bg-black/75 border border-white/15 focus:outline-none focus:ring-2 focus:ring-pink-400"
           >
-            <Download className="w-3 h-3" /> Save
+            <video
+              src={mediaUrl}
+              preload="metadata"
+              playsInline
+              muted
+              className="max-h-72 w-full object-contain pointer-events-none"
+            />
+            <div className="absolute inset-0 bg-black/30 group-hover:bg-black/45 transition-colors flex flex-col items-center justify-center gap-1.5">
+              <span className="w-12 h-12 rounded-full bg-white/95 text-[#120E24] flex items-center justify-center shadow-xl group-hover:scale-105 transition-transform">
+                <Play className="w-5 h-5 fill-current ml-0.5" />
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-black/65 text-[11px] font-semibold text-white">
+                Play Video
+              </span>
+            </div>
           </button>
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerDeviceDownload(mediaUrl, fileName || `vibetribe-video-${msgId}.mp4`)
+                  .then(() => onNotify(t.savedNotice))
+                  .catch((err) => onNotify(err.message));
+              }}
+              className="text-[11px] opacity-85 hover:opacity-100 inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" /> Download
+            </button>
+          </div>
         </div>
       );
     }
 
-    if (mediaType === 'image') {
+    if (resolvedKind === 'image') {
       return (
-        <div className="space-y-1.5">
-          <img
-            src={mediaUrl}
-            alt={fileName || 'Shared media'}
-            referrerPolicy="no-referrer"
-            className="rounded-2xl max-h-72 w-full object-cover"
-          />
+        <div
+          className="space-y-1.5"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
-            onClick={() =>
-              triggerDeviceDownload(mediaUrl, fileName || `vibetribe-image-${msgId}`)
-                .then(() => onNotify(t.savedNotice))
-                .catch((e) => onNotify(e.message))
-            }
-            className="text-[11px] opacity-85 hover:opacity-100 inline-flex items-center gap-1"
+            data-testid="chat-image-attachment"
+            onClick={(e) => {
+              e.stopPropagation();
+              setLightboxMedia({
+                kind: 'image',
+                url: mediaUrl,
+                fileName: fileName || `vibetribe-photo-${msgId}.jpg`,
+                senderName,
+              });
+            }}
+            aria-label={`View full photo ${fileName || ''}`}
+            className="group relative block w-full overflow-hidden rounded-2xl bg-black/25 border border-white/10 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-violet-400"
           >
-            <Download className="w-3 h-3" /> Save
+            <img
+              src={mediaUrl}
+              alt={fileName || 'Shared media'}
+              referrerPolicy="no-referrer"
+              className="max-h-80 w-full object-contain rounded-2xl transition-transform group-hover:scale-[1.01]"
+            />
+            <span className="absolute bottom-2 right-2 px-2 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[10px] font-semibold text-white inline-flex items-center gap-1 opacity-90 group-hover:opacity-100">
+              <ZoomIn className="w-3 h-3" /> Zoom
+            </span>
           </button>
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerDeviceDownload(mediaUrl, fileName || `vibetribe-image-${msgId}.jpg`)
+                  .then(() => onNotify(t.savedNotice))
+                  .catch((err) => onNotify(err.message));
+              }}
+              className="text-[11px] opacity-85 hover:opacity-100 inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" /> Download
+            </button>
+          </div>
         </div>
       );
     }
@@ -999,6 +1391,7 @@ export function ChatAndCalls({
   }
 
   async function handleAttachGroupFile(e: React.ChangeEvent<HTMLInputElement>) {
+    setAttachMenuScope(null);
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     if (!files.length || !activeGroupId || !currentUser) return;
@@ -1775,7 +2168,7 @@ export function ChatAndCalls({
                                   Shared Vibe · @{gm.fileName.split(':')[2] || 'creator'}
                                 </div>
                               )}
-                              {gm.mediaUrl && renderAttachmentContent(gm.mediaUrl, gm.mediaType, gm.fileName, gm.id)}
+                              {gm.mediaUrl && renderAttachmentContent(gm.mediaUrl, gm.mediaType, gm.fileName, gm.id, senderLabel)}
                               {displayCleanText && gm.mediaType !== 'location' && (
                                 <RichMediaTextRenderer text={displayCleanText} />
                               )}
@@ -1826,14 +2219,14 @@ export function ChatAndCalls({
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Group Message Composer + 1-Tap Photo, Video, PDF/Doc, Location, Emoji, GIF Bar */}
+              {/* Professional Group Message Composer: Unified Pin Drawer, Full Emoji Keyboard, Voice Note */}
               {activeGroup.myRole && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     handleSendGroupText(groupText);
                   }}
-                  className="px-3 sm:px-5 pt-2 pb-3 border-t border-white/10 bg-black/45 backdrop-blur-md space-y-2 shrink-0"
+                  className="relative px-3 sm:px-5 pt-2 pb-3 border-t border-white/10 bg-black/45 backdrop-blur-md space-y-2 shrink-0"
                 >
                   {replyingTo?.scope === 'group' && (
                     <div className="px-3 py-2 rounded-2xl bg-[#191433] border border-pink-400/35 flex items-center justify-between gap-2 text-xs">
@@ -1854,105 +2247,195 @@ export function ChatAndCalls({
                     </div>
                   )}
 
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    <label className="px-2.5 h-8 rounded-full bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/30 text-[11px] font-semibold text-violet-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-                      <ImageIcon className="w-3.5 h-3.5 text-violet-300" />
-                      <span>Photo</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        onChange={handleAttachGroupFile}
-                        className="sr-only"
+                  {emojiPopoverScope === 'group' && (
+                    <div className="mb-1">
+                      <EmojiKeyboardPopover
+                        open
+                        onSelectEmoji={(char) => {
+                          setGroupText((prev) => `${prev}${char}`);
+                          groupInputRef.current?.focus();
+                        }}
+                        onOpenRichMediaTab={(tab) => setMediaPickerTarget({ scope: 'group', tab })}
+                        onClose={() => setEmojiPopoverScope(null)}
                       />
-                    </label>
-                    <label className="px-2.5 h-8 rounded-full bg-pink-500/20 hover:bg-pink-500/35 border border-pink-400/30 text-[11px] font-semibold text-pink-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-                      <Film className="w-3.5 h-3.5 text-pink-300" />
-                      <span>Video</span>
-                      <input
-                        type="file"
-                        accept="video/*"
-                        multiple
-                        onChange={handleAttachGroupFile}
-                        className="sr-only"
-                      />
-                    </label>
-                    <label className="px-2.5 h-8 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[11px] font-semibold text-sky-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-                      <FileText className="w-3.5 h-3.5 text-sky-300" />
-                      <span>PDF / Doc</span>
-                      <input
-                        type="file"
-                        accept=".pdf,application/pdf,.doc,.docx,.txt,.csv,.xls,.xlsx,.ppt,.pptx,.zip"
-                        multiple
-                        onChange={handleAttachGroupFile}
-                        className="sr-only"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => openLocationPicker('group')}
-                      className="px-2.5 h-8 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/30 text-[11px] font-semibold text-emerald-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <MapPin className="w-3.5 h-3.5 text-emerald-300" />
-                      <span>Location</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaPickerTarget({ scope: 'group', tab: 'emojis' })}
-                      className="px-2.5 h-8 rounded-full bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/30 text-[11px] font-semibold text-amber-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <Smile className="w-3.5 h-3.5 text-amber-300" />
-                      <span>Emoji</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaPickerTarget({ scope: 'group', tab: 'gifs' })}
-                      className="px-2.5 h-8 rounded-full bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/30 text-[11px] font-semibold text-fuchsia-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" />
-                      <span>GIF</span>
-                    </button>
-                  </div>
+                    </div>
+                  )}
 
-                  <div className="flex items-center gap-2 rounded-full bg-[#16122B]/90 border border-white/15 px-2 py-1.5">
-                    <label
-                      aria-label="Attach all files to group"
-                      className="min-h-[38px] min-w-[38px] rounded-full bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 flex items-center justify-center cursor-pointer shrink-0"
+                  {attachMenuScope === 'group' && (
+                    <div
+                      data-testid="chat-attach-menu"
+                      className="mb-1 p-3 rounded-2xl bg-[#16122E] border border-white/15 shadow-2xl grid grid-cols-3 sm:grid-cols-6 gap-2"
                     >
-                      <Paperclip className="w-4 h-4" />
+                      <label className="p-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/30 border border-violet-400/25 flex flex-col items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-violet-100">
+                        <ImageIcon className="w-4 h-4 text-violet-300" />
+                        <span>Photo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={handleAttachGroupFile}
+                          className="sr-only"
+                        />
+                      </label>
+                      <label className="p-2.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/30 border border-pink-400/25 flex flex-col items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-pink-100">
+                        <Film className="w-4 h-4 text-pink-300" />
+                        <span>Video</span>
+                        <input
+                          type="file"
+                          accept="video/*,.mp4,.mov,.webm,.mkv,.avi,.3gp,.m4v"
+                          multiple
+                          onChange={handleAttachGroupFile}
+                          className="sr-only"
+                        />
+                      </label>
+                      <label className="p-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/25 flex flex-col items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-sky-100">
+                        <FileText className="w-4 h-4 text-sky-300" />
+                        <span>PDF / File</span>
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf,.doc,.docx,.txt,.csv,.xls,.xlsx,.ppt,.pptx,.zip,video/*,audio/*,image/*"
+                          multiple
+                          onChange={handleAttachGroupFile}
+                          className="sr-only"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuScope(null);
+                          openLocationPicker('group');
+                        }}
+                        className="p-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/25 flex flex-col items-center gap-1.5 text-[11px] font-semibold text-emerald-100"
+                      >
+                        <MapPin className="w-4 h-4 text-emerald-300" />
+                        <span>Location</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuScope(null);
+                          setMediaPickerTarget({ scope: 'group', tab: 'gifs' });
+                        }}
+                        className="p-2.5 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/30 border border-fuchsia-400/25 flex flex-col items-center gap-1.5 text-[11px] font-semibold text-fuchsia-100"
+                      >
+                        <Sparkles className="w-4 h-4 text-fuchsia-300" />
+                        <span>GIFs</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuScope(null);
+                          setMediaPickerTarget({ scope: 'group', tab: 'memes' });
+                        }}
+                        className="p-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/25 flex flex-col items-center gap-1.5 text-[11px] font-semibold text-amber-100"
+                      >
+                        <Smile className="w-4 h-4 text-amber-300" />
+                        <span>Memes</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {voiceScope === 'group' ? (
+                    <div
+                      data-testid="voice-recording-bar"
+                      className="flex items-center justify-between gap-3 rounded-full bg-rose-500/15 border border-rose-400/40 px-3 py-1.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                        <span className="text-xs font-semibold text-rose-100 truncate">
+                          Recording Voice Note
+                        </span>
+                        <span className="font-mono text-xs text-white tabular-nums">
+                          {formatAudioDuration(voiceSeconds)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={cancelVoiceRecording}
+                          aria-label="Cancel voice note"
+                          className="min-h-[36px] px-3 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={finishVoiceRecording}
+                          aria-label="Send voice note"
+                          className="min-h-[36px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Send className="w-3.5 h-3.5" /> Send
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-[#16122B]/90 border border-white/15 px-2 py-1.5">
+                      <button
+                        type="button"
+                        data-testid="chat-pin-btn"
+                        onClick={() => {
+                          setEmojiPopoverScope(null);
+                          setAttachMenuScope((prev) => (prev === 'group' ? null : 'group'));
+                        }}
+                        aria-label="Open attachments menu"
+                        aria-expanded={attachMenuScope === 'group'}
+                        className={`min-h-[38px] min-w-[38px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                          attachMenuScope === 'group'
+                            ? 'bg-violet-500 text-white'
+                            : 'bg-violet-500/20 hover:bg-violet-500/30 text-violet-200'
+                        }`}
+                      >
+                        <Paperclip className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="chat-emoji-btn"
+                        onClick={() => {
+                          setAttachMenuScope(null);
+                          setEmojiPopoverScope((prev) => (prev === 'group' ? null : 'group'));
+                        }}
+                        aria-label="Open Emoji Keyboard"
+                        aria-expanded={emojiPopoverScope === 'group'}
+                        className={`min-h-[38px] min-w-[38px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                          emojiPopoverScope === 'group'
+                            ? 'bg-amber-400/30 text-amber-200'
+                            : 'bg-white/10 hover:bg-white/20 text-amber-300'
+                        }`}
+                      >
+                        <Smile className="w-4 h-4" />
+                      </button>
                       <input
-                        type="file"
-                        accept="image/*,video/*,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
-                        multiple
-                        onChange={handleAttachGroupFile}
-                        className="sr-only"
+                        ref={groupInputRef}
+                        type="text"
+                        value={groupText}
+                        onChange={(e) => setGroupText(e.target.value)}
+                        placeholder={uploadingVoice ? 'Sending voice note...' : `Message ${activeGroup.name}...`}
+                        className="flex-1 h-9 bg-transparent text-sm text-white placeholder:text-slate-400 outline-none px-1.5 min-w-0"
                       />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setMediaPickerTarget({ scope: 'group', tab: 'emojis' })}
-                      aria-label="Open Emoji Library"
-                      className="min-h-[38px] min-w-[38px] rounded-full bg-white/10 hover:bg-white/20 text-amber-300 flex items-center justify-center shrink-0"
-                    >
-                      <Smile className="w-4 h-4" />
-                    </button>
-                    <input
-                      ref={groupInputRef}
-                      type="text"
-                      value={groupText}
-                      onChange={(e) => setGroupText(e.target.value)}
-                      placeholder={`Message ${activeGroup.name}...`}
-                      className="flex-1 h-9 bg-transparent text-sm text-white placeholder:text-slate-400 outline-none px-1.5 min-w-0"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!groupText.trim()}
-                      className="min-h-[38px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 shrink-0"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      Send
-                    </button>
-                  </div>
+                      {groupText.trim() ? (
+                        <button
+                          type="submit"
+                          aria-label="Send group message"
+                          className="min-h-[38px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Send</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="chat-mic-btn"
+                          disabled={uploadingVoice}
+                          onClick={() => startVoiceRecording('group')}
+                          aria-label="Record voice note"
+                          title="Record Voice Note"
+                          className="min-h-[38px] min-w-[38px] rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0 disabled:opacity-50"
+                        >
+                          <Mic className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </form>
               )}
             </div>
@@ -2123,7 +2606,7 @@ export function ChatAndCalls({
                                   </span>
                                 </div>
                               )}
-                              {m.mediaUrl && renderAttachmentContent(m.mediaUrl, m.mediaType, m.fileName, m.id)}
+                              {m.mediaUrl && renderAttachmentContent(m.mediaUrl, m.mediaType, m.fileName, m.id, senderLabel)}
                               {displayCleanText && m.mediaType !== 'location' && (
                                 <RichMediaTextRenderer text={displayCleanText} />
                               )}
@@ -2210,7 +2693,7 @@ export function ChatAndCalls({
               ) : (
               <form
                 onSubmit={handleSendText}
-                className="px-3 sm:px-5 pt-2 pb-3 border-t border-white/10 bg-[#0B0A1A] space-y-2 shrink-0"
+                className="relative px-3 sm:px-5 pt-2 pb-3 border-t border-white/10 bg-[#0B0A1A] space-y-2 shrink-0"
               >
                 {replyingTo?.scope === 'dm' && (
                   <div className="px-3 py-2 rounded-2xl bg-[#191433] border border-pink-400/35 flex items-center justify-between gap-2 text-xs">
@@ -2231,129 +2714,207 @@ export function ChatAndCalls({
                   </div>
                 )}
 
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                  <label className="px-2.5 h-8 rounded-full bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/30 text-[11px] font-semibold text-violet-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-                    <ImageIcon className="w-3.5 h-3.5 text-violet-300" />
-                    <span>Photo</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={handleAttachFile}
-                      className="sr-only"
+                {emojiPopoverScope === 'dm' && (
+                  <div className="mb-1">
+                    <EmojiKeyboardPopover
+                      open
+                      onSelectEmoji={(char) => {
+                        setText((prev) => `${prev}${char}`);
+                        dmInputRef.current?.focus();
+                      }}
+                      onOpenRichMediaTab={(tab) => setMediaPickerTarget({ scope: 'dm', tab })}
+                      onClose={() => setEmojiPopoverScope(null)}
                     />
-                  </label>
-                  <label className="px-2.5 h-8 rounded-full bg-pink-500/20 hover:bg-pink-500/35 border border-pink-400/30 text-[11px] font-semibold text-pink-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-                    <Film className="w-3.5 h-3.5 text-pink-300" />
-                    <span>Video</span>
-                    <input
-                      type="file"
-                      accept="video/*"
-                      multiple
-                      onChange={handleAttachFile}
-                      className="sr-only"
-                    />
-                  </label>
-                  <label className="px-2.5 h-8 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[11px] font-semibold text-sky-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-                    <FileText className="w-3.5 h-3.5 text-sky-300" />
-                    <span>PDF / Doc</span>
-                    <input
-                      type="file"
-                      accept=".pdf,application/pdf,.doc,.docx,.txt,.csv,.xls,.xlsx,.ppt,.pptx,.zip"
-                      multiple
-                      onChange={handleAttachFile}
-                      className="sr-only"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => openLocationPicker('dm')}
-                    className="px-2.5 h-8 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/30 text-[11px] font-semibold text-emerald-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-emerald-300" />
-                    <span>Location</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMediaPickerTarget({ scope: 'dm', tab: 'emojis' })}
-                    className="px-2.5 h-8 rounded-full bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/30 text-[11px] font-semibold text-amber-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Smile className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Emoji</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMediaPickerTarget({ scope: 'dm', tab: 'gifs' })}
-                    className="px-2.5 h-8 rounded-full bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/30 text-[11px] font-semibold text-fuchsia-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" />
-                    <span>GIF</span>
-                  </button>
-                </div>
+                  </div>
+                )}
 
-                <div className="flex items-center gap-2 rounded-full bg-[#16122B] border border-white/15 focus-within:border-violet-400 px-2 py-1.5">
-                  <label
-                    aria-label="Attach photo, video, or document"
-                    className="min-h-[38px] min-w-[38px] rounded-full bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                {attachMenuScope === 'dm' && (
+                  <div
+                    data-testid="chat-attach-menu"
+                    className="mb-1 p-3 rounded-2xl bg-[#16122E] border border-white/15 shadow-2xl grid grid-cols-3 sm:grid-cols-6 gap-2"
                   >
-                    <Paperclip className="w-4 h-4" />
-                    <input
-                      type="file"
-                      accept="image/*,video/*,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
-                      multiple
-                      onChange={handleAttachFile}
-                      className="sr-only"
-                    />
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => setMediaPickerTarget({ scope: 'dm', tab: 'emojis' })}
-                    aria-label="Open Emoji Library"
-                    className="min-h-[38px] min-w-[38px] rounded-full bg-white/5 hover:bg-white/15 text-amber-300 flex items-center justify-center shrink-0 transition-colors"
-                  >
-                    <Smile className="w-4 h-4" />
-                  </button>
-
-                  <input
-                    ref={dmInputRef}
-                    type="text"
-                    value={text}
-                    onChange={(e) => {
-                      setText(e.target.value);
-                      if (ws && activePeerId) {
-                        ws.send(JSON.stringify({ event: 'chat:typing', payload: { peerId: activePeerId, isTyping: true } }));
-                        if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
-                        typingTimeoutRef.current = window.setTimeout(() => {
-                          ws.send(JSON.stringify({ event: 'chat:typing', payload: { peerId: activePeerId, isTyping: false } }));
-                        }, 1500);
-                      }
-                    }}
-                    placeholder="Message..."
-                    className="flex-1 h-9 bg-transparent text-sm text-white placeholder:text-slate-400 outline-none px-1.5 min-w-0"
-                  />
-
-                  {text.trim() ? (
-                    <button
-                      type="submit"
-                      aria-label={t.sendMessage}
-                      className="min-h-[38px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Send</span>
-                    </button>
-                  ) : (
+                    <label className="p-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/30 border border-violet-400/25 flex flex-col items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-violet-100">
+                      <ImageIcon className="w-4 h-4 text-violet-300" />
+                      <span>Photo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleAttachFile}
+                        className="sr-only"
+                      />
+                    </label>
+                    <label className="p-2.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/30 border border-pink-400/25 flex flex-col items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-pink-100">
+                      <Film className="w-4 h-4 text-pink-300" />
+                      <span>Video</span>
+                      <input
+                        type="file"
+                        accept="video/*,.mp4,.mov,.webm,.mkv,.avi,.3gp,.m4v"
+                        multiple
+                        onChange={handleAttachFile}
+                        className="sr-only"
+                      />
+                    </label>
+                    <label className="p-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/25 flex flex-col items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-sky-100">
+                      <FileText className="w-4 h-4 text-sky-300" />
+                      <span>PDF / File</span>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf,.doc,.docx,.txt,.csv,.xls,.xlsx,.ppt,.pptx,.zip,video/*,audio/*,image/*"
+                        multiple
+                        onChange={handleAttachFile}
+                        className="sr-only"
+                      />
+                    </label>
                     <button
                       type="button"
-                      onClick={() => sendDirectText('❤️')}
-                      aria-label="Send heart reaction"
-                      title="Send ❤️"
-                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-white/10 text-pink-400 flex items-center justify-center shrink-0"
+                      onClick={() => {
+                        setAttachMenuScope(null);
+                        openLocationPicker('dm');
+                      }}
+                      className="p-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/25 flex flex-col items-center gap-1.5 text-[11px] font-semibold text-emerald-100"
                     >
-                      <Heart className="w-5 h-5" />
+                      <MapPin className="w-4 h-4 text-emerald-300" />
+                      <span>Location</span>
                     </button>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuScope(null);
+                        setMediaPickerTarget({ scope: 'dm', tab: 'gifs' });
+                      }}
+                      className="p-2.5 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/30 border border-fuchsia-400/25 flex flex-col items-center gap-1.5 text-[11px] font-semibold text-fuchsia-100"
+                    >
+                      <Sparkles className="w-4 h-4 text-fuchsia-300" />
+                      <span>GIFs</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuScope(null);
+                        setMediaPickerTarget({ scope: 'dm', tab: 'memes' });
+                      }}
+                      className="p-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/25 flex flex-col items-center gap-1.5 text-[11px] font-semibold text-amber-100"
+                    >
+                      <Smile className="w-4 h-4 text-amber-300" />
+                      <span>Memes</span>
+                    </button>
+                  </div>
+                )}
+
+                {voiceScope === 'dm' ? (
+                  <div
+                    data-testid="voice-recording-bar"
+                    className="flex items-center justify-between gap-3 rounded-full bg-rose-500/15 border border-rose-400/40 px-3 py-1.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                      <span className="text-xs font-semibold text-rose-100 truncate">
+                        Recording Voice Note
+                      </span>
+                      <span className="font-mono text-xs text-white tabular-nums">
+                        {formatAudioDuration(voiceSeconds)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={cancelVoiceRecording}
+                        aria-label="Cancel voice note"
+                        className="min-h-[36px] px-3 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={finishVoiceRecording}
+                        aria-label="Send voice note"
+                        className="min-h-[36px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Send className="w-3.5 h-3.5" /> Send
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-[#16122B] border border-white/15 focus-within:border-violet-400 px-2 py-1.5">
+                    <button
+                      type="button"
+                      data-testid="chat-pin-btn"
+                      onClick={() => {
+                        setEmojiPopoverScope(null);
+                        setAttachMenuScope((prev) => (prev === 'dm' ? null : 'dm'));
+                      }}
+                      aria-label="Open attachments menu"
+                      aria-expanded={attachMenuScope === 'dm'}
+                      className={`min-h-[38px] min-w-[38px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        attachMenuScope === 'dm'
+                          ? 'bg-violet-500 text-white'
+                          : 'bg-violet-500/20 hover:bg-violet-500/30 text-violet-200'
+                      }`}
+                    >
+                      <Paperclip className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="chat-emoji-btn"
+                      onClick={() => {
+                        setAttachMenuScope(null);
+                        setEmojiPopoverScope((prev) => (prev === 'dm' ? null : 'dm'));
+                      }}
+                      aria-label="Open Emoji Keyboard"
+                      aria-expanded={emojiPopoverScope === 'dm'}
+                      className={`min-h-[38px] min-w-[38px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        emojiPopoverScope === 'dm'
+                          ? 'bg-amber-400/30 text-amber-200'
+                          : 'bg-white/5 hover:bg-white/15 text-amber-300'
+                      }`}
+                    >
+                      <Smile className="w-4 h-4" />
+                    </button>
+
+                    <input
+                      ref={dmInputRef}
+                      type="text"
+                      value={text}
+                      onChange={(e) => {
+                        setText(e.target.value);
+                        if (ws && activePeerId) {
+                          ws.send(JSON.stringify({ event: 'chat:typing', payload: { peerId: activePeerId, isTyping: true } }));
+                          if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+                          typingTimeoutRef.current = window.setTimeout(() => {
+                            ws.send(JSON.stringify({ event: 'chat:typing', payload: { peerId: activePeerId, isTyping: false } }));
+                          }, 1500);
+                        }
+                      }}
+                      placeholder={uploadingVoice ? 'Sending voice note...' : 'Message...'}
+                      className="flex-1 h-9 bg-transparent text-sm text-white placeholder:text-slate-400 outline-none px-1.5 min-w-0"
+                    />
+
+                    {text.trim() ? (
+                      <button
+                        type="submit"
+                        aria-label={t.sendMessage}
+                        className="min-h-[38px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Send</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="chat-mic-btn"
+                        disabled={uploadingVoice}
+                        onClick={() => startVoiceRecording('dm')}
+                        aria-label="Record voice note"
+                        title="Record Voice Note"
+                        className="min-h-[38px] min-w-[38px] rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0 disabled:opacity-50"
+                      >
+                        <Mic className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </form>
               )}
             </>
@@ -2640,6 +3201,15 @@ export function ChatAndCalls({
         onClose={() => setMediaPickerTarget(null)}
         onOpenStore={onUnlockClick}
         onSelectToken={(token) => {
+          if (!token.startsWith('[VIBE_MEDIA:')) {
+            if (mediaPickerTarget?.scope === 'group') {
+              setGroupText((prev) => `${prev}${token}`);
+            } else {
+              setText((prev) => `${prev}${token}`);
+            }
+            setMediaPickerTarget(null);
+            return;
+          }
           if (mediaPickerTarget?.scope === 'group') {
             handleSendGroupText(token);
           } else {
@@ -2650,6 +3220,12 @@ export function ChatAndCalls({
         onNotify={onNotify}
         currentUserLoggedIn={Boolean(currentUser)}
         onRequireAuth={onRequireAuth}
+      />
+
+      <ChatMediaLightbox
+        media={lightboxMedia}
+        onClose={() => setLightboxMedia(null)}
+        onNotify={onNotify}
       />
     </div>
   );

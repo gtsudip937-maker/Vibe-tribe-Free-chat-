@@ -16,7 +16,8 @@ export async function apiFetch<T>(
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (!headers.has('X-Requested-With')) {
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && !headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'VibeTribe-SPA');
   }
   if (memoryAuthToken) {
@@ -66,7 +67,7 @@ export async function uploadFilesToCloud(
     items: Array<{
       id: string;
       url: string;
-      mediaType: 'image' | 'video' | 'file';
+      mediaType: 'image' | 'video' | 'audio' | 'file';
       source: string;
       privacy: 'public' | 'friends' | 'private';
       originalName: string;
