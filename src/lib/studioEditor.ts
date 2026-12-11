@@ -37,6 +37,7 @@ export function countActiveEdits(input: {
   hasTemplate: boolean;
   adjustments: StudioAdjustments;
   rotation: number;
+  flipHorizontal?: boolean;
   cropSquare: boolean;
   hasOverlayText: boolean;
   stickersCount: number;
@@ -47,6 +48,7 @@ export function countActiveEdits(input: {
   if (input.hasTemplate) count += 1;
   if (hasCustomAdjustments(input.adjustments)) count += 1;
   if (input.rotation % 360 !== 0) count += 1;
+  if (input.flipHorizontal) count += 1;
   if (input.cropSquare) count += 1;
   if (input.hasOverlayText) count += 1;
   if (input.stickersCount > 0) count += 1;

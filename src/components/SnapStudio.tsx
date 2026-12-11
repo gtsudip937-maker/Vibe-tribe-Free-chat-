@@ -28,6 +28,9 @@ import {
   ArrowRight,
   ArrowLeft,
   Check,
+  FlipHorizontal2,
+  Grid3x3,
+  Maximize,
 } from 'lucide-react';
 import {
   ALL_CATALOG_FILTERS,
@@ -55,6 +58,15 @@ import {
   type StudioEditorStep,
   type StudioToolTab,
 } from '../lib/studioEditor';
+import {
+  buildCameraPreviewTransform,
+  computeCaptureCropRect,
+  formatRecordingClock,
+  resolveCameraMirrorState,
+  type CameraAspectRatio,
+  type CameraCaptureMode,
+  type CameraMirrorPreference,
+} from '../lib/cameraMath';
 import type { TranslationKeys } from '../lib/i18n';
 import type { UserMentionTag, UserProfile } from '../types/vibe';
 import { apiFetch, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
@@ -94,9 +106,19 @@ export function SnapStudio({
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordRafRef = useRef<number | null>(null);
+  const recordCanvasStreamRef = useRef<MediaStream | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
 
   const [mode, setMode] = useState<'camera' | 'editor'>('camera');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [mirrorPreference, setMirrorPreference] = useState<CameraMirrorPreference>('auto');
+  const [captureMode, setCaptureMode] = useState<CameraCaptureMode>('photo');
+  const [aspectRatio, setAspectRatio] = useState<CameraAspectRatio>('full');
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [shutterFlash, setShutterFlash] = useState<boolean>(false);
+  const [focusReticle, setFocusReticle] = useState<{ x: number; y: number } | null>(null);
   const [flashOn, setFlashOn] = useState(false);
   const [timerSec, setTimerSec] = useState<0 | 3 | 10>(0);
   const [countdown, setCountdown] = useState<number>(0);
@@ -148,6 +170,7 @@ export function SnapStudio({
   const [contrast, setContrast] = useState(DEFAULT_STUDIO_ADJUSTMENTS.contrast);
   const [saturation, setSaturation] = useState(DEFAULT_STUDIO_ADJUSTMENTS.saturation);
   const [rotation, setRotation] = useState(0);
+  const [flipHorizontal, setFlipHorizontal] = useState(false);
   const [cropSquare, setCropSquare] = useState(false);
   const [compareBefore, setCompareBefore] = useState(false);
   const [compareSplit, setCompareSplit] = useState(50);
@@ -252,42 +275,87 @@ export function SnapStudio({
     );
   }
 
+  const mirrorState = resolveCameraMirrorState({ facingMode, mirrorPreference });
+
+  function cleanupRecordingPipeline() {
+    if (recordRafRef.current !== null) {
+      window.cancelAnimationFrame(recordRafRef.current);
+      recordRafRef.current = null;
+    }
+    if (recordCanvasStreamRef.current) {
+      for (const track of recordCanvasStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      recordCanvasStreamRef.current = null;
+    }
+  }
+
   // Camera stream lifecycle
   async function startCamera(facing: 'user' | 'environment') {
     setCameraError('');
     stopCamera();
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(
+        'Camera is unavailable in this browser context. You can still select photos or videos from your Gallery below.'
+      );
+      return;
+    }
+
+    let stream: MediaStream | null = null;
+    const candidates: MediaStreamConstraints[] = [
+      { video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: true },
+      { video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: true, audio: false },
+    ];
+
+    for (const constraints of candidates) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch {
+        // Try next relaxed constraint
       }
-      const track = stream.getVideoTracks()[0];
-      if (track && 'applyConstraints' in track) {
-        try {
-          await track.applyConstraints({
-            advanced: [{ torch: flashOn } as MediaTrackConstraintSet],
-          });
-        } catch {
-          // Torch not supported on desktop/iOS browsers
-        }
-      }
-    } catch {
+    }
+
+    if (!stream) {
       setCameraError(
         'Camera permission unavailable in this browser session. You can still upload photos or videos from your Device Gallery & Files below.'
       );
+      return;
+    }
+
+    streamRef.current = stream;
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream;
+      videoRef.current.play().catch(() => {});
+    }
+
+    const track = stream.getVideoTracks()[0];
+    if (track && 'applyConstraints' in track) {
+      try {
+        await track.applyConstraints({
+          advanced: [{ torch: facing === 'environment' && flashOn } as MediaTrackConstraintSet],
+        });
+      } catch {
+        // Torch not supported on desktop/iOS browsers
+      }
     }
   }
 
   function stopCamera() {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    cleanupRecordingPipeline();
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) {
         track.stop();
       }
       streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
     }
   }
 
@@ -302,6 +370,16 @@ export function SnapStudio({
       stopCamera();
     };
   }, [mode, facingMode]);
+
+  useEffect(() => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || !('applyConstraints' in track)) return;
+    track
+      .applyConstraints({
+        advanced: [{ torch: facingMode === 'environment' && flashOn } as MediaTrackConstraintSet],
+      })
+      .catch(() => {});
+  }, [flashOn, facingMode]);
 
   useEffect(() => {
     return () => onFullscreenChange?.(false);
@@ -322,14 +400,37 @@ export function SnapStudio({
       onNotify('Camera frame not ready yet.');
       return;
     }
+    setShutterFlash(true);
+    window.setTimeout(() => setShutterFlash(false), 180);
+
+    const crop = computeCaptureCropRect({
+      sourceWidth: vid.videoWidth,
+      sourceHeight: vid.videoHeight,
+      aspectRatio,
+      zoom: zoomLevel,
+    });
+
     const c = document.createElement('canvas');
-    c.width = vid.videoWidth;
-    c.height = vid.videoHeight;
+    c.width = crop.outWidth;
+    c.height = crop.outHeight;
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    ctx.drawImage(vid, 0, 0);
-    setSourceImageSrc(c.toDataURL('image/jpeg', 0.92));
+
+    ctx.save();
+    if (mirrorState.shouldMirrorCapture) {
+      ctx.translate(c.width, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, c.width, c.height);
+    ctx.restore();
+
+    setSourceImageSrc(c.toDataURL('image/jpeg', 0.94));
     setRecordedVideoUrl('');
+    setRotation(0);
+    setFlipHorizontal(false);
+    setCropSquare(aspectRatio === '1:1');
+    setPublishFormat(aspectRatio === '9:16' ? 'story' : 'post');
+    setEditorStep('edit');
     setMode('editor');
     onNotify('Photo captured in Studio preview — edit, save, send in chat, or choose Post.');
   }
@@ -339,16 +440,23 @@ export function SnapStudio({
       executeCapturePhoto();
       return;
     }
-    setCountdown(timerSec);
-    const interval = window.setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          executeCapturePhoto();
-          return 0;
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+    }
+    let remaining = timerSec;
+    setCountdown(remaining);
+    countdownTimerRef.current = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        if (countdownTimerRef.current !== null) {
+          window.clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
         }
-        return prev - 1;
-      });
+        setCountdown(0);
+        executeCapturePhoto();
+      } else {
+        setCountdown(remaining);
+      }
     }, 1000);
   }
 
@@ -362,15 +470,84 @@ export function SnapStudio({
       onNotify('Start camera access first to record video.');
       return;
     }
+
+    const vid = videoRef.current;
+    let targetStream: MediaStream = streamRef.current;
+
+    // Render live camera frames onto an offscreen canvas so front/back mirroring, aspect ratio,
+    // zoom, and live filters are baked identically into the recorded video!
+    if (vid && vid.videoWidth && typeof HTMLCanvasElement.prototype.captureStream === 'function') {
+      const crop = computeCaptureCropRect({
+        sourceWidth: vid.videoWidth,
+        sourceHeight: vid.videoHeight,
+        aspectRatio,
+        zoom: zoomLevel,
+      });
+      const maxDim = 1080;
+      const scaleDown = Math.min(1, maxDim / Math.max(crop.outWidth, crop.outHeight));
+      const recCanvas = document.createElement('canvas');
+      recCanvas.width = Math.max(2, Math.round(crop.outWidth * scaleDown));
+      recCanvas.height = Math.max(2, Math.round(crop.outHeight * scaleDown));
+      const recCtx = recCanvas.getContext('2d');
+
+      if (recCtx) {
+        const shouldMirror = mirrorState.shouldMirrorCapture;
+        const activeFilterCss = [
+          buildCanvasFilterString(selectedFilter, { intensity, brightness, contrast, saturation }),
+          selectedEffect?.cssFilterExtra || '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const drawFrame = () => {
+          if (!vid || vid.readyState < 2) {
+            recordRafRef.current = window.requestAnimationFrame(drawFrame);
+            return;
+          }
+          recCtx.save();
+          recCtx.clearRect(0, 0, recCanvas.width, recCanvas.height);
+          recCtx.filter = activeFilterCss || 'none';
+          if (shouldMirror) {
+            recCtx.translate(recCanvas.width, 0);
+            recCtx.scale(-1, 1);
+          }
+          recCtx.drawImage(
+            vid,
+            crop.sx,
+            crop.sy,
+            crop.sw,
+            crop.sh,
+            0,
+            0,
+            recCanvas.width,
+            recCanvas.height
+          );
+          recCtx.restore();
+          recordRafRef.current = window.requestAnimationFrame(drawFrame);
+        };
+        drawFrame();
+
+        const canvasStream = recCanvas.captureStream(30);
+        streamRef.current.getAudioTracks().forEach((audioTrack) => {
+          canvasStream.addTrack(audioTrack);
+        });
+        recordCanvasStreamRef.current = canvasStream;
+        targetStream = canvasStream;
+      }
+    }
+
     const chunks: BlobPart[] = [];
-    const rec = new MediaRecorder(streamRef.current);
+    const rec = new MediaRecorder(targetStream);
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
     rec.onstop = () => {
-      const blob = new Blob(chunks, { type: 'video/webm' });
+      cleanupRecordingPipeline();
+      const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
       const url = URL.createObjectURL(blob);
       setRecordedVideoUrl(url);
+      setPublishFormat('reel');
+      setEditorStep('edit');
       setMode('editor');
       onNotify('Video recorded in Studio preview — not posted yet! Edit, save, or share.');
     };
@@ -381,6 +558,7 @@ export function SnapStudio({
 
   function handleGalleryUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const url = URL.createObjectURL(file);
     if (file.type.startsWith('video/')) {
@@ -391,6 +569,8 @@ export function SnapStudio({
       setSourceImageSrc(url);
       setPublishFormat('post');
     }
+    setRotation(0);
+    setFlipHorizontal(false);
     setEditorStep('edit');
     setMode('editor');
   }
@@ -417,6 +597,9 @@ export function SnapStudio({
     ctx.save();
     ctx.translate(out.width / 2, out.height / 2);
     ctx.rotate((rotation * Math.PI) / 180);
+    if (flipHorizontal) {
+      ctx.scale(-1, 1);
+    }
     const baseFilter = buildCanvasFilterString(selectedFilter, {
       intensity,
       brightness,
@@ -680,7 +863,49 @@ export function SnapStudio({
     ctx.stroke();
   }
 
+  function handleCycleAspectRatio() {
+    setAspectRatio((prev) =>
+      prev === 'full' ? '9:16' : prev === '9:16' ? '3:4' : prev === '3:4' ? '1:1' : 'full'
+    );
+  }
+
+  function handleCycleMirror() {
+    const currentMirrored = resolveCameraMirrorState({ facingMode, mirrorPreference }).shouldMirrorPreview;
+    const nextPref: CameraMirrorPreference = currentMirrored ? 'natural' : 'mirrored';
+    setMirrorPreference(nextPref);
+    onNotify(
+      nextPref === 'mirrored'
+        ? 'Mirror Camera ON — preview & capture match mirror orientation.'
+        : 'Mirror Camera OFF — true natural orientation.'
+    );
+  }
+
+  function handleViewfinderTap(e: React.MouseEvent<HTMLDivElement>) {
+    if (cameraError) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.round(((e.clientX - rect.left) / rect.width) * 100);
+    const y = Math.round(((e.clientY - rect.top) / rect.height) * 100);
+    setFocusReticle({ x, y });
+    window.setTimeout(() => {
+      setFocusReticle((curr) => (curr && curr.x === x && curr.y === y ? null : curr));
+    }, 900);
+  }
+
   if (mode === 'camera') {
+    const viewfinderAspectClass =
+      aspectRatio === '1:1'
+        ? 'w-full max-w-[min(92vw,480px)] aspect-square rounded-3xl border border-white/20 shadow-2xl'
+        : aspectRatio === '3:4'
+          ? 'w-full max-w-[min(94vw,460px)] aspect-[3/4] rounded-3xl border border-white/20 shadow-2xl'
+          : aspectRatio === '9:16'
+            ? 'h-full max-h-[82dvh] aspect-[9/16] max-w-full rounded-3xl border border-white/20 shadow-2xl'
+            : 'w-full h-full';
+
+    const previewTransform = buildCameraPreviewTransform({
+      mirrored: mirrorState.shouldMirrorPreview,
+      zoom: zoomLevel,
+    });
+
     return (
       <div
         role="dialog"
@@ -688,48 +913,61 @@ export function SnapStudio({
         aria-label="Full-Screen VIBE TRIBE Camera"
         className="fixed inset-0 z-[70] w-screen h-[100dvh] bg-black flex flex-col justify-between overflow-hidden select-none"
       >
-        {/* Full-Screen Edge-to-Edge Camera Stream */}
+        {/* Full-Screen / Framed Pro Camera Viewfinder */}
         {cameraError ? (
-                <div className="absolute inset-0 flex items-center justify-center p-6 bg-gradient-to-b from-[#130D24] via-[#070510] to-black">
-                  <div className="p-6 rounded-3xl bg-[#141028]/90 border border-white/15 text-center max-w-sm space-y-4 shadow-2xl">
-                    <div className="w-14 h-14 mx-auto rounded-full bg-violet-500/20 border border-violet-400/35 flex items-center justify-center text-violet-200">
-                      <Camera className="w-7 h-7" />
-                    </div>
-                    <p className="text-sm text-slate-200 leading-relaxed">{cameraError}</p>
-                    <div className="flex flex-col gap-2.5">
-                      <label className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer">
-                        <ImagePlus className="w-4 h-4" />
-                        Select Photo / Video from Gallery
-                        <input
-                          type="file"
-                          accept="image/*,video/*"
-                          capture="environment"
-                          onChange={handleGalleryUpload}
-                          className="sr-only"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setMode('editor')}
-                        className="w-full min-h-[42px] px-4 rounded-2xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
-                      >
-                        Open Studio Editor
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  style={{ filter: combinedCssFilter }}
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-              )}
+          <div className="absolute inset-0 flex items-center justify-center p-6 bg-gradient-to-b from-[#130D24] via-[#070510] to-black">
+            <div className="p-6 rounded-3xl bg-[#141028]/90 border border-white/15 text-center max-w-sm space-y-4 shadow-2xl">
+              <div className="w-14 h-14 mx-auto rounded-full bg-violet-500/20 border border-violet-400/35 flex items-center justify-center text-violet-200">
+                <Camera className="w-7 h-7" />
+              </div>
+              <p className="text-sm text-slate-200 leading-relaxed">{cameraError}</p>
+              <div className="flex flex-col gap-2.5">
+                <label className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer">
+                  <ImagePlus className="w-4 h-4" />
+                  Select Photo / Video from Gallery
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    capture="environment"
+                    onChange={handleGalleryUpload}
+                    className="sr-only"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setMode('editor')}
+                  className="w-full min-h-[44px] px-4 rounded-2xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                >
+                  Open Studio Editor
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="camera-viewfinder"
+            data-facing={facingMode}
+            data-mirrored={String(mirrorState.shouldMirrorPreview)}
+            data-zoom={String(zoomLevel)}
+            data-aspect={aspectRatio}
+            onClick={handleViewfinderTap}
+            className="absolute inset-0 flex items-center justify-center bg-black"
+          >
+            <div className={`relative overflow-hidden bg-black transition-all duration-200 ${viewfinderAspectClass}`}>
+              <video
+                ref={videoRef}
+                data-testid="camera-preview-video"
+                autoPlay
+                playsInline
+                muted
+                style={{
+                  filter: combinedCssFilter,
+                  transform: previewTransform,
+                }}
+                className="w-full h-full object-cover transition-transform duration-100 ease-out"
+              />
 
-              {selectedEffect && !cameraError && (
+              {selectedEffect && (
                 <div
                   aria-hidden="true"
                   style={{
@@ -740,162 +978,320 @@ export function SnapStudio({
                 />
               )}
 
-              {countdown > 0 && (
-                <div className="absolute inset-0 z-30 bg-black/45 flex items-center justify-center">
-                  <span className="font-display text-7xl font-bold text-white tabular-nums drop-shadow-2xl">
-                    {countdown}
-                  </span>
+              {/* Rule of Thirds 3x3 Grid */}
+              {showGrid && (
+                <div
+                  data-testid="camera-grid-overlay"
+                  aria-hidden="true"
+                  className="absolute inset-0 pointer-events-none"
+                >
+                  <div className="absolute inset-y-0 left-1/3 w-px bg-white/25" />
+                  <div className="absolute inset-y-0 left-2/3 w-px bg-white/25" />
+                  <div className="absolute inset-x-0 top-1/3 h-px bg-white/25" />
+                  <div className="absolute inset-x-0 top-2/3 h-px bg-white/25" />
                 </div>
               )}
 
-              {/* Top Floating Fullscreen Camera Bar */}
-              <div className="relative z-20 pt-[max(0.9rem,var(--vt-safe-top))] px-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent pb-6 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (recording && recorderRef.current) {
-                        recorderRef.current.stop();
-                        setRecording(false);
-                      }
-                      if (onExitCamera) onExitCamera();
-                      else setMode('editor');
-                    }}
-                    aria-label="Close full-screen camera"
-                    className="min-h-[42px] min-w-[42px] rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white flex items-center justify-center hover:bg-black/80"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('editor')}
-                    className="min-h-[40px] px-3.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 hover:bg-black/80"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-violet-300" />
-                    Studio Editor
-                  </button>
-                </div>
+              {/* Tap-to-Focus Reticle */}
+              {focusReticle && (
+                <div
+                  aria-hidden="true"
+                  style={{ left: `${focusReticle.x}%`, top: `${focusReticle.y}%` }}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-xl border-2 border-amber-300 shadow-[0_0_14px_rgba(252,211,77,0.65)] pointer-events-none animate-ping"
+                />
+              )}
+            </div>
+          </div>
+        )}
 
-                {recording ? (
-                  <div className="px-3.5 py-1.5 rounded-full bg-rose-600/90 text-white text-xs font-bold tabular-nums flex items-center gap-2 shadow-lg animate-pulse">
-                    <span className="w-2 h-2 rounded-full bg-white" />
-                    REC {String(Math.floor(recordingSec / 60)).padStart(2, '0')}:
-                    {String(recordingSec % 60).padStart(2, '0')}
-                  </div>
-                ) : (
-                  <span className="hidden sm:inline-flex px-3 py-1 rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-[11px] font-medium text-violet-200 truncate max-w-[180px]">
-                    {selectedFilter.name}
+        {/* Shutter Blink & Front Retina Screen-Flash Glow */}
+        {shutterFlash && (
+          <div
+            aria-hidden="true"
+            className={`absolute inset-0 z-40 pointer-events-none ${
+              flashOn && facingMode === 'user' ? 'bg-amber-50/95' : 'bg-white/75'
+            }`}
+          />
+        )}
+
+        {countdown > 0 && (
+          <div className="absolute inset-0 z-30 bg-black/45 flex items-center justify-center">
+            <span className="font-display text-7xl font-bold text-white tabular-nums drop-shadow-2xl">
+              {countdown}
+            </span>
+          </div>
+        )}
+
+        {/* Top Floating Fullscreen Camera Bar */}
+        <div className="relative z-20 pt-[max(0.85rem,var(--vt-safe-top))] px-3.5 sm:px-5 bg-gradient-to-b from-black/80 via-black/35 to-transparent pb-5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (recording && recorderRef.current) {
+                  recorderRef.current.stop();
+                  setRecording(false);
+                }
+                if (onExitCamera) onExitCamera();
+                else setMode('editor');
+              }}
+              aria-label="Close full-screen camera"
+              className="min-h-[44px] min-w-[44px] rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white flex items-center justify-center hover:bg-black/80"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('editor')}
+              className="min-h-[44px] px-3.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 hover:bg-black/80 whitespace-nowrap"
+            >
+              <Sliders className="w-3.5 h-3.5 text-violet-300" />
+              Studio
+            </button>
+          </div>
+
+          {recording ? (
+            <div className="px-3.5 py-1.5 rounded-full bg-rose-600/95 text-white text-xs font-bold tabular-nums flex items-center gap-2 shadow-lg animate-pulse">
+              <span className="w-2 h-2 rounded-full bg-white" />
+              REC {formatRecordingClock(recordingSec)}
+            </div>
+          ) : (
+            <span className="text-[11px] font-medium text-white/85 truncate max-w-[140px] sm:max-w-[200px]">
+              {facingMode === 'user' ? 'Front' : 'Back'} · {mirrorState.label}
+            </span>
+          )}
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setFlashOn((f) => !f)}
+              aria-label="Toggle flash"
+              aria-pressed={flashOn}
+              className={`min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center backdrop-blur-md border border-white/15 transition-colors ${
+                flashOn ? 'bg-amber-400 text-slate-950' : 'bg-black/55 text-white hover:bg-black/80'
+              }`}
+            >
+              <Zap className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setTimerSec((s) => (s === 0 ? 3 : s === 3 ? 10 : 0))}
+              aria-label="Photo timer"
+              className="min-h-[44px] px-3 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-md border border-white/15 text-xs font-medium text-white flex items-center gap-1 whitespace-nowrap"
+            >
+              <Timer className="w-4 h-4" />
+              <span className="tabular-nums">{timerSec === 0 ? 'Off' : `${timerSec}s`}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Right-Edge Pro Camera Rail (Mirror, Grid, Aspect Ratio) */}
+        {!cameraError && (
+          <div className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-2.5">
+            <button
+              type="button"
+              data-testid="camera-mirror-toggle"
+              onClick={handleCycleMirror}
+              aria-label={mirrorState.shouldMirrorPreview ? 'Disable mirror orientation' : 'Enable mirror orientation'}
+              aria-pressed={mirrorState.shouldMirrorPreview}
+              title={mirrorState.label}
+              className={`min-h-[44px] min-w-[44px] px-2 rounded-2xl backdrop-blur-md border flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                mirrorState.shouldMirrorPreview
+                  ? 'bg-violet-600/80 border-violet-300/60 text-white'
+                  : 'bg-black/60 border-white/15 text-slate-200 hover:bg-black/80'
+              }`}
+            >
+              <FlipHorizontal2 className="w-4 h-4" />
+              <span className="text-[9px] font-semibold leading-none">
+                {mirrorState.shouldMirrorPreview ? 'Mirror' : 'Normal'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="camera-grid-toggle"
+              onClick={() => setShowGrid((g) => !g)}
+              aria-label="Toggle 3x3 framing grid"
+              aria-pressed={showGrid}
+              title="3x3 Framing Grid"
+              className={`min-h-[44px] min-w-[44px] px-2 rounded-2xl backdrop-blur-md border flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                showGrid
+                  ? 'bg-violet-600/80 border-violet-300/60 text-white'
+                  : 'bg-black/60 border-white/15 text-slate-200 hover:bg-black/80'
+              }`}
+            >
+              <Grid3x3 className="w-4 h-4" />
+              <span className="text-[9px] font-semibold leading-none">Grid</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="camera-aspect-toggle"
+              onClick={handleCycleAspectRatio}
+              aria-label={`Aspect ratio ${aspectRatio}`}
+              title="Cycle Aspect Ratio"
+              className="min-h-[44px] min-w-[44px] px-2 rounded-2xl bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/15 text-white flex flex-col items-center justify-center gap-0.5"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+              <span className="text-[9px] font-bold leading-none tabular-nums uppercase">
+                {aspectRatio}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Bottom Fullscreen Camera Controls + Zoom + Filter Strip + Mode Switcher + Shutter Dock */}
+        <div className="relative z-20 pb-[max(1.1rem,var(--vt-safe-bottom))] pt-6 px-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent space-y-2.5">
+          {/* Optical / Digital Zoom Bar */}
+          {!cameraError && (
+            <div className="flex items-center justify-center gap-1.5">
+              {[1, 1.5, 2, 3].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setZoomLevel(z)}
+                  aria-label={`Zoom ${z}x`}
+                  aria-pressed={zoomLevel === z}
+                  className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-bold tabular-nums transition-colors border ${
+                    zoomLevel === z
+                      ? 'bg-white text-slate-950 border-white'
+                      : 'bg-black/55 text-slate-200 border-white/15 hover:bg-black/80'
+                  }`}
+                >
+                  {z}x
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Live Quick Filter Strip */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 justify-start sm:justify-center no-scrollbar">
+            {ALL_CATALOG_FILTERS.slice(0, 14).map((f) => {
+              const active = selectedFilter.id === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => handleSelectFilter(f)}
+                  className={`min-h-[34px] px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-all ${
+                    active
+                      ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] border-white/40 text-white'
+                      : 'bg-black/55 border-white/15 text-slate-200 hover:bg-black/80'
+                  }`}
+                >
+                  {f.name}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Photo / Video Capture Mode Switcher */}
+          <div className="flex items-center justify-center">
+            <div
+              role="tablist"
+              aria-label="Camera capture mode"
+              className="inline-flex items-center gap-1 p-1 rounded-full bg-black/65 border border-white/15 backdrop-blur-md"
+            >
+              {(
+                [
+                  ['photo', 'Photo'],
+                  ['video', 'Video'],
+                ] as const
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={captureMode === m}
+                  disabled={recording}
+                  onClick={() => setCaptureMode(m)}
+                  className={`min-h-[32px] px-4 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                    captureMode === m
+                      ? 'bg-white text-slate-950'
+                      : 'text-slate-300 hover:text-white disabled:opacity-40'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Pro 3-Slot Shutter Dock (Gallery | Big Primary Shutter | Flip Front/Back) */}
+          <div className="flex items-center justify-center gap-8 sm:gap-12 pt-0.5">
+            <label className="flex flex-col items-center gap-1 cursor-pointer group">
+              <span className="w-12 h-12 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center group-hover:bg-black/90">
+                <ImagePlus className="w-5 h-5 text-violet-300" />
+              </span>
+              <span className="text-[11px] font-semibold text-white">Gallery</span>
+              <input
+                type="file"
+                accept="image/*,video/*"
+                onChange={handleGalleryUpload}
+                className="sr-only"
+              />
+            </label>
+
+            {captureMode === 'photo' ? (
+              <button
+                type="button"
+                data-testid="camera-shutter-btn"
+                onClick={handleCaptureClick}
+                aria-label="Capture Photo"
+                className="flex flex-col items-center gap-1 group"
+              >
+                <span className="w-[74px] h-[74px] rounded-full border-4 border-white p-1 flex items-center justify-center shadow-2xl group-active:scale-95 transition-transform">
+                  <span className="w-full h-full rounded-full bg-white flex items-center justify-center text-[#0B1026]">
+                    <Camera className="w-6 h-6" />
                   </span>
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFlashOn((f) => !f)}
-                    aria-label="Toggle flash"
-                    className={`min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center backdrop-blur-md border border-white/15 ${
-                      flashOn ? 'bg-amber-400 text-slate-950' : 'bg-black/55 text-white'
-                    }`}
-                  >
-                    <Zap className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTimerSec((s) => (s === 0 ? 3 : s === 3 ? 10 : 0))}
-                    aria-label="Photo timer"
-                    className="min-h-[40px] px-3 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-xs font-medium text-white flex items-center gap-1"
-                  >
-                    <Timer className="w-4 h-4" />
-                    <span className="tabular-nums">{timerSec === 0 ? 'Off' : `${timerSec}s`}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
-                    aria-label="Switch front/back camera"
-                    className="min-h-[40px] min-w-[40px] rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white flex items-center justify-center"
-                  >
-                    <SwitchCamera className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Bottom Fullscreen Camera Controls + Live Quick Filters */}
-              <div className="relative z-20 pb-[max(1.25rem,var(--vt-safe-bottom))] pt-8 px-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent space-y-4">
-                <p className="text-[11px] text-center text-slate-200/80">
-                  Private Capture · Photos &amp; videos open in Studio preview and never auto-post
-                </p>
-
-                {/* Live Quick Filter Strip */}
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 justify-start sm:justify-center">
-                  {ALL_CATALOG_FILTERS.slice(0, 14).map((f) => {
-                    const active = selectedFilter.id === f.id;
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => handleSelectFilter(f)}
-                        className={`px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-all ${
-                          active
-                            ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] border-white/40 text-white scale-105'
-                            : 'bg-black/55 border-white/15 text-slate-200 hover:bg-black/80'
-                        }`}
-                      >
-                        {f.name}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Shutter Dock */}
-                <div className="flex items-center justify-center gap-6 sm:gap-10">
-                  <label className="flex flex-col items-center gap-1 cursor-pointer group">
-                    <span className="w-12 h-12 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center group-hover:bg-black/90">
-                      <ImagePlus className="w-5 h-5 text-violet-300" />
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="camera-record-btn"
+                onClick={handleToggleRecord}
+                aria-label={recording ? 'Stop Recording' : 'Start Recording Video'}
+                className="flex flex-col items-center gap-1 group"
+              >
+                <span
+                  className={`w-[74px] h-[74px] rounded-full border-4 p-1.5 flex items-center justify-center shadow-2xl group-active:scale-95 transition-all ${
+                    recording ? 'border-rose-400 animate-pulse' : 'border-white'
+                  }`}
+                >
+                  {recording ? (
+                    <span className="w-7 h-7 rounded-md bg-rose-600 flex items-center justify-center text-white">
+                      <Square className="w-4 h-4 fill-white" />
                     </span>
-                    <span className="text-[11px] font-semibold text-white">Gallery</span>
-                    <input
-                      type="file"
-                      accept="image/*,video/*"
-                      onChange={handleGalleryUpload}
-                      className="sr-only"
-                    />
-                  </label>
+                  ) : (
+                    <span className="w-full h-full rounded-full bg-rose-600 flex items-center justify-center text-white">
+                      <Video className="w-6 h-6" />
+                    </span>
+                  )}
+                </span>
+              </button>
+            )}
 
-                  <button
-                    type="button"
-                    onClick={handleCaptureClick}
-                    aria-label="Capture Photo"
-                    className="flex flex-col items-center gap-1 group"
-                  >
-                    <span className="w-[72px] h-[72px] rounded-full border-4 border-white p-1 flex items-center justify-center shadow-2xl group-active:scale-95 transition-transform">
-                      <span className="w-full h-full rounded-full bg-white flex items-center justify-center text-[#0B1026]">
-                        <Camera className="w-6 h-6" />
-                      </span>
-                    </span>
-                    <span className="text-[11px] font-semibold text-white">Photo</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleRecord}
-                    aria-label={recording ? 'Stop Recording' : 'Record Video'}
-                    className="flex flex-col items-center gap-1 group"
-                  >
-                    <span
-                      className={`w-12 h-12 rounded-full border flex items-center justify-center transition-colors ${
-                        recording
-                          ? 'bg-rose-600 border-rose-300 text-white animate-pulse'
-                          : 'bg-black/70 border-white/25 text-pink-300 group-hover:bg-black/90'
-                      }`}
-                    >
-                      {recording ? <Square className="w-5 h-5 fill-white" /> : <Video className="w-5 h-5" />}
-                    </span>
-                    <span className="text-[11px] font-semibold text-white">
-                      {recording ? 'Stop' : 'Record'}
-                    </span>
-                  </button>
-                </div>
-              </div>
+            <button
+              type="button"
+              data-testid="camera-flip-btn"
+              disabled={recording}
+              onClick={() => {
+                setFacingMode((m) => (m === 'user' ? 'environment' : 'user'));
+                setMirrorPreference('auto');
+              }}
+              aria-label={`Switch to ${facingMode === 'user' ? 'back' : 'front'} camera`}
+              className="flex flex-col items-center gap-1 group disabled:opacity-40"
+            >
+              <span className="w-12 h-12 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center group-hover:bg-black/90">
+                <SwitchCamera className="w-5 h-5 text-pink-300" />
+              </span>
+              <span className="text-[11px] font-semibold text-white">
+                {facingMode === 'user' ? 'Front' : 'Back'}
+              </span>
+            </button>
+          </div>
+        </div>
         <canvas ref={canvasRef} className="hidden" />
       </div>
     );
@@ -908,6 +1304,7 @@ export function SnapStudio({
     hasTemplate: Boolean(selectedTemplate),
     adjustments: { intensity, brightness, contrast, saturation },
     rotation,
+    flipHorizontal,
     cropSquare,
     hasOverlayText: Boolean(overlayText.trim()),
     stickersCount: placedStickers.length,
@@ -962,7 +1359,7 @@ export function SnapStudio({
               alt="Edited photo preview"
               style={{
                 filter: combinedCssFilter,
-                transform: `rotate(${rotation}deg)`,
+                transform: `rotate(${rotation}deg)${flipHorizontal ? ' scaleX(-1)' : ''}`,
                 aspectRatio: cropSquare ? '1 / 1' : undefined,
               }}
               className={`h-full w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
@@ -977,7 +1374,7 @@ export function SnapStudio({
                   src={sourceImageSrc}
                   alt="Original before comparison"
                   style={{
-                    transform: `rotate(${rotation}deg)`,
+                    transform: `rotate(${rotation}deg)${flipHorizontal ? ' scaleX(-1)' : ''}`,
                     aspectRatio: cropSquare ? '1 / 1' : undefined,
                   }}
                   className={`h-full w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
@@ -1073,6 +1470,15 @@ export function SnapStudio({
                   className="min-h-[34px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-[11px] font-medium text-white flex items-center gap-1 whitespace-nowrap"
                 >
                   <RotateCw className="w-3.5 h-3.5" /> Rotate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlipHorizontal((f) => !f)}
+                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
+                    flipHorizontal ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40' : 'bg-white/5 hover:bg-white/10 text-white'
+                  }`}
+                >
+                  <FlipHorizontal2 className="w-3.5 h-3.5" /> Flip
                 </button>
                 <button
                   type="button"
