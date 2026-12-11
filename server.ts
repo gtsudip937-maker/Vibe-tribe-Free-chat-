@@ -224,6 +224,72 @@ async function startServer() {
   app.get('/download-promo-video-2', handlePromoVideo2Download);
   app.get('/api/promo-video/download-2', handlePromoVideo2Download);
 
+  const resolveManualVideoFile = () => {
+    const candidates = [
+      path.resolve(process.cwd(), '.aistudio', 'artifacts', 'computer_use', 'vibe_tribe_user_manual_guide.mp4'),
+      path.resolve(process.cwd(), '.aistudio', 'artifacts', 'computer_use', 'vibe_tribe_user_manual_guide.webm'),
+      path.resolve(process.cwd(), 'public', 'VIBE-TRIBE-User-Manual.mp4'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  };
+
+  app.get('/stream-manual-video', (_req, res) => {
+    const videoPath = resolveManualVideoFile();
+    if (!videoPath) {
+      res.status(404).json({ error: 'Manual video file not found.' });
+      return;
+    }
+    res.sendFile(videoPath);
+  });
+
+  app.get('/download-manual-video', (_req, res) => {
+    const videoPath = resolveManualVideoFile();
+    if (!videoPath) {
+      res.status(404).json({ error: 'Manual video file not found.' });
+      return;
+    }
+    const ext = videoPath.endsWith('.webm') ? 'webm' : 'mp4';
+    res.download(videoPath, `VIBE-TRIBE-User-Manual-Guide.${ext}`);
+  });
+
+  app.get('/manual-video', (_req, res) => {
+    const videoPath = resolveManualVideoFile();
+    if (!videoPath) {
+      res.status(404).send('Manual video not found.');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>VIBE TRIBE — Personal App Usage Manual</title>
+  <style>
+    body{margin:0;min-height:100vh;background:#090714;color:#fff;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+    .card{width:100%;max-width:960px;background:#141028;border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+    .top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+    h1{margin:0;font-size:18px}
+    p{margin:4px 0 0;font-size:13px;color:#cbd5e1}
+    .btn{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:12px;background:linear-gradient(90deg,#8b5cf6,#ec4899);color:#fff;text-decoration:none;font-size:13px;font-weight:700}
+    video{width:100%;max-height:74vh;border-radius:14px;background:#000;display:block}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top">
+      <div>
+        <h1>VIBE TRIBE — App Usage Manual (Personal Guide)</h1>
+        <p>Sign Up · Email OTP · Home/Camera · Reels · Pro Chats · Photo Zoom/Video · Logout</p>
+      </div>
+      <a class="btn" href="/download-manual-video">Download Video (.MP4)</a>
+    </div>
+    <video controls playsinline autoplay src="/stream-manual-video"></video>
+  </div>
+</body>
+</html>`);
+  });
+
   app.get('/api/app-version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');

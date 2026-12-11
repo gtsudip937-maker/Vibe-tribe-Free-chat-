@@ -50,6 +50,11 @@ import {
   uploadFilesToCloud,
 } from '../utils/api';
 import { registerChildBackHandler } from '../lib/backNavigation';
+import {
+  readSessionReelsMuted,
+  resolveReelPlaybackAudioState,
+  saveSessionReelsMuted,
+} from '../lib/reelsAudio';
 
 interface ReelsFeedProps {
   t: TranslationKeys;
@@ -89,10 +94,11 @@ export function ReelsFeed({
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+  const gridVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const programmaticScrollUntilRef = useRef<number>(0);
 
   const [reelTab, setReelTab] = useState<'all' | 'videos' | 'mine'>('all');
-  const [mutedMap, setMutedMap] = useState<Record<string, boolean>>({});
+  const [reelsMuted, setReelsMuted] = useState<boolean>(() => readSessionReelsMuted());
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
 
   // Inline Reel Uploader Drawer + Direct Storage Picker
@@ -131,6 +137,9 @@ export function ReelsFeed({
   useEffect(() => {
     return () => {
       onFullscreenChange?.(false);
+      if (vibeSongPlayer.getPlayingKey()?.startsWith('reel-')) {
+        vibeSongPlayer.stop();
+      }
     };
   }, [onFullscreenChange]);
 
@@ -218,18 +227,128 @@ export function ReelsFeed({
   }, [isFullScreen]);
 
   useEffect(() => {
-    if (!isFullScreen) return;
+    if (!isFullScreen) {
+      Object.values(videoRefs.current).forEach((vid) => {
+        if (vid) {
+          vid.pause();
+          vid.muted = true;
+        }
+      });
+      if (vibeSongPlayer.getPlayingKey()?.startsWith('reel-')) {
+        vibeSongPlayer.stop();
+      }
+      return;
+    }
+
+    let activeSongReel: FeedPost | null = null;
+
     visibleReels.forEach((reel, idx) => {
+      const isActive = idx === activeReelIndex;
+      const isPaused = Boolean(pausedMap[reel.id]);
+      const hasSong = Boolean(reel.songUrl || reel.songTitle);
+      const audioState = resolveReelPlaybackAudioState({
+        isActive,
+        isPaused,
+        isFullScreen,
+        reelsMuted,
+        hasVideo: reel.mediaType === 'video',
+        hasSong,
+      });
+
+      if (audioState.shouldPlaySong) {
+        activeSongReel = reel;
+      }
+
       const vid = videoRefs.current[reel.id];
       if (!vid) return;
-      const shouldPlay = idx === activeReelIndex && !pausedMap[reel.id];
-      if (shouldPlay) {
-        vid.play().catch(() => {});
+
+      vid.muted = audioState.videoMuted;
+      if (!audioState.videoMuted) {
+        vid.volume = 1;
+      }
+
+      if (audioState.shouldPlayVideo) {
+        const playPromise = vid.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            // If browser autoplay policy blocks unmuted playback on initial load before user gesture,
+            // keep the video playing muted instead of stalling playback.
+            if (!vid.muted) {
+              vid.muted = true;
+              setReelsMuted(true);
+              saveSessionReelsMuted(true);
+              vid.play().catch(() => {});
+            }
+          });
+        }
       } else {
         vid.pause();
       }
     });
-  }, [isFullScreen, activeReelIndex, visibleReels, pausedMap]);
+
+    if (activeSongReel) {
+      const targetReel = activeSongReel as FeedPost;
+      const targetKey = `reel-${targetReel.id}`;
+      if (vibeSongPlayer.getPlayingKey() !== targetKey) {
+        vibeSongPlayer.play(targetKey, {
+          songTitle: targetReel.songTitle,
+          songArtist: targetReel.songArtist,
+          songUrl: targetReel.songUrl,
+        });
+      }
+    } else if (vibeSongPlayer.getPlayingKey()?.startsWith('reel-')) {
+      vibeSongPlayer.stop();
+    }
+  }, [isFullScreen, activeReelIndex, visibleReels, pausedMap, reelsMuted]);
+
+  useEffect(() => {
+    Object.values(gridVideoRefs.current).forEach((vid) => {
+      if (!vid) return;
+      vid.muted = reelsMuted;
+      if (!reelsMuted) {
+        vid.volume = 1;
+      }
+    });
+  }, [reelsMuted, isFullScreen, visibleReels]);
+
+  function handleToggleReelsSound(targetReel?: FeedPost) {
+    const nextMuted = !reelsMuted;
+    setReelsMuted(nextMuted);
+    saveSessionReelsMuted(nextMuted);
+
+    const activeReel = targetReel || visibleReels[activeReelIndex];
+    if (activeReel) {
+      const fsVid = videoRefs.current[activeReel.id];
+      if (fsVid) {
+        fsVid.muted = nextMuted;
+        if (!nextMuted) {
+          fsVid.volume = 1;
+          if (!pausedMap[activeReel.id]) {
+            fsVid.play().catch(() => {});
+          }
+        }
+      }
+      const gridVid = gridVideoRefs.current[activeReel.id];
+      if (gridVid) {
+        gridVid.muted = nextMuted;
+        if (!nextMuted) {
+          gridVid.volume = 1;
+        }
+      }
+      if (activeReel.songUrl || activeReel.songTitle) {
+        const key = `reel-${activeReel.id}`;
+        if (!nextMuted && !pausedMap[activeReel.id]) {
+          vibeSongPlayer.play(key, {
+            songTitle: activeReel.songTitle,
+            songArtist: activeReel.songArtist,
+            songUrl: activeReel.songUrl,
+          });
+        } else if (nextMuted && vibeSongPlayer.getPlayingKey()?.startsWith('reel-')) {
+          vibeSongPlayer.stop();
+        }
+      }
+    }
+  }
 
   function scrollToReelIndex(idx: number) {
     const clamped = Math.max(0, Math.min(idx, visibleReels.length - 1));
@@ -242,6 +361,7 @@ export function ReelsFeed({
 
   function handleSelectMedia(e: React.ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(e.target.files || []);
+    e.target.value = '';
     if (!selected.length) return;
     setRecentPickedMedia(null);
     setReelFiles(selected);
@@ -586,7 +706,8 @@ export function ReelsFeed({
               className="flex-1 h-[100dvh] w-full overflow-y-auto snap-y snap-mandatory"
             >
               {visibleReels.map((reel, idx) => {
-                const isMuted = mutedMap[reel.id] ?? true;
+                const isMuted = reelsMuted;
+                const isActiveSlide = idx === activeReelIndex;
                 const isPaused = Boolean(pausedMap[reel.id]);
                 const songLabel = formatSongLabel(reel.songTitle, reel.songArtist);
                 const songPlaying = playingKey === `reel-${reel.id}`;
@@ -624,7 +745,7 @@ export function ReelsFeed({
                             src={reel.mediaUrl}
                             playsInline
                             loop
-                            muted={isMuted}
+                            muted={isActiveSlide ? isMuted : true}
                             style={{ filter: cssFilter }}
                             className="w-full h-full object-cover md:object-contain"
                           />
@@ -756,14 +877,18 @@ export function ReelsFeed({
                           </button>
                         )}
 
-                        {reel.mediaType === 'video' && (
+                        {(reel.mediaType === 'video' || Boolean(reel.songUrl || reel.songTitle)) && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setMutedMap((prev) => ({ ...prev, [reel.id]: !isMuted }))
-                            }
+                            data-testid="reel-sound-toggle"
+                            onClick={() => handleToggleReelsSound(reel)}
                             aria-label={isMuted ? 'Unmute reel' : 'Mute reel'}
-                            className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md text-white flex items-center justify-center"
+                            aria-pressed={!isMuted}
+                            className={`w-11 h-11 rounded-full backdrop-blur-md text-white flex items-center justify-center transition-colors ${
+                              isMuted
+                                ? 'bg-black/55 hover:bg-black/75'
+                                : 'bg-gradient-to-tr from-[#8B5CF6]/85 to-[#EC4899]/85 ring-2 ring-white/30'
+                            }`}
                           >
                             {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                           </button>
@@ -876,18 +1001,12 @@ export function ReelsFeed({
                         {songLabel && (
                           <button
                             type="button"
-                            onClick={() =>
-                              vibeSongPlayer.toggle(`reel-${reel.id}`, {
-                                songTitle: reel.songTitle,
-                                songArtist: reel.songArtist,
-                                songUrl: reel.songUrl,
-                              })
-                            }
+                            onClick={() => handleToggleReelsSound(reel)}
                             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[11px] text-pink-200 max-w-full"
                           >
                             <Music2 className="w-3 h-3 shrink-0" />
                             <span className="truncate">{songLabel}</span>
-                            {songPlaying ? (
+                            {songPlaying || !isMuted ? (
                               <Volume2 className="w-3 h-3 shrink-0 text-emerald-300" />
                             ) : (
                               <VolumeX className="w-3 h-3 shrink-0 opacity-75" />
@@ -1336,7 +1455,7 @@ export function ReelsFeed({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
           {visibleReels.map((reel, idx) => {
-            const isMuted = mutedMap[reel.id] ?? true;
+            const isMuted = reelsMuted;
             const commentsOpen = openCommentsReelId === reel.id;
             const commentsList = commentsByReel[reel.id] || reel.recentComments || [];
             const canPin = Boolean(
@@ -1354,6 +1473,9 @@ export function ReelsFeed({
                 <div className="relative aspect-[9/13] bg-black overflow-hidden">
                   {reel.mediaType === 'video' ? (
                     <video
+                      ref={(el) => {
+                        gridVideoRefs.current[reel.id] = el;
+                      }}
                       src={reel.mediaUrl}
                       controls
                       playsInline
@@ -1454,14 +1576,15 @@ export function ReelsFeed({
                       >
                         <Maximize2 className="w-4 h-4" />
                       </button>
-                      {reel.mediaType === 'video' && (
+                      {(reel.mediaType === 'video' || Boolean(reel.songUrl || reel.songTitle)) && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setMutedMap((prev) => ({ ...prev, [reel.id]: !isMuted }))
-                          }
+                          onClick={() => handleToggleReelsSound(reel)}
                           aria-label={isMuted ? 'Unmute reel' : 'Mute reel'}
-                          className="w-9 h-9 rounded-full bg-black/55 backdrop-blur-md text-white flex items-center justify-center"
+                          aria-pressed={!isMuted}
+                          className={`w-9 h-9 rounded-full backdrop-blur-md text-white flex items-center justify-center transition-colors ${
+                            isMuted ? 'bg-black/55' : 'bg-gradient-to-tr from-[#8B5CF6]/85 to-[#EC4899]/85'
+                          }`}
                         >
                           {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                         </button>
