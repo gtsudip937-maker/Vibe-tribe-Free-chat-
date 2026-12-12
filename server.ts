@@ -15,6 +15,7 @@ import { paymentsRouter, razorpayWebhookHandler } from './server/routes/payments
 import { ownerRouter } from './server/routes/owner.ts';
 import { groupsRouter } from './server/routes/groups.ts';
 import { pushRouter } from './server/routes/push.ts';
+import { musicRouter } from './server/routes/music.ts';
 import { checkRateLimit } from './server/authUtils.ts';
 import {
   buildAllowedOriginsSet,
@@ -25,6 +26,12 @@ import {
   LATEST_ANDROID_APK_VERSION_CODE,
   LATEST_ANDROID_APK_VERSION_NAME,
 } from './src/lib/appVersion.ts';
+import {
+  PRIVACY_POLICY_SECTIONS,
+  VIBE_TRIBE_PRIVACY_CONTACT_EMAIL,
+  VIBE_TRIBE_PRIVACY_UPDATED,
+  renderPrivacyPolicyHtml,
+} from './src/lib/privacyPolicy.ts';
 
 async function startServer() {
   const app = express();
@@ -175,6 +182,24 @@ async function startServer() {
     });
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json(links);
+  });
+
+  // Public VIBE TRIBE Privacy Policy page & JSON endpoint
+  app.get('/privacy-policy', (req, res) => {
+    const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').toString().split(',')[0].trim();
+    const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+    const origin = hostHeader ? `${proto}://${hostHeader}` : '';
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPrivacyPolicyHtml(origin));
+  });
+
+  app.get('/api/privacy-policy', (_req, res) => {
+    res.json({
+      appName: 'VIBE TRIBE',
+      updatedAt: VIBE_TRIBE_PRIVACY_UPDATED,
+      contactEmail: VIBE_TRIBE_PRIVACY_CONTACT_EMAIL,
+      sections: PRIVACY_POLICY_SECTIONS,
+    });
   });
 
   // Permanent Android APK Download endpoint (redirects to Owner-configured APK URL, bundled file, or instant mobile install guide)
@@ -342,6 +367,7 @@ async function startServer() {
   app.use('/api/owner', ownerRouter);
   app.use('/api/groups', groupsRouter);
   app.use('/api/push', pushRouter);
+  app.use('/api/music', musicRouter);
 
   // Unknown API route 404 (never fall through to HTML)
   app.use('/api', (_req, res) => {

@@ -1,12 +1,19 @@
-import { CURATED_SONGS, findSongByMeta } from '../lib/music';
+import { INDIAN_CURATED_SONGS, findSongByMeta } from '../lib/music';
 
 type PlaybackListener = (playingKey: string | null) => void;
+
+interface PreviewCacheEntry {
+  previewUrl: string;
+  artworkUrl: string;
+}
 
 class VibeSongPlayer {
   private audioEl: HTMLAudioElement | null = null;
   private audioCtx: AudioContext | null = null;
   private synthTimer: number | null = null;
   private currentKey: string | null = null;
+  private playbackSessionId = 0;
+  private previewCache = new Map<string, PreviewCacheEntry | null>();
   private listeners = new Set<PlaybackListener>();
 
   subscribe(fn: PlaybackListener): () => void {
@@ -28,9 +35,11 @@ class VibeSongPlayer {
   }
 
   stop() {
+    this.playbackSessionId += 1;
     if (this.audioEl) {
       this.audioEl.pause();
       this.audioEl.currentTime = 0;
+      this.audioEl.src = '';
       this.audioEl = null;
     }
     if (this.synthTimer !== null) {
@@ -46,39 +55,117 @@ class VibeSongPlayer {
       this.stop();
       return;
     }
-    this.play(key, opts);
+    void this.play(key, opts);
   }
 
-  play(key: string, opts: { songTitle?: string; songArtist?: string; songUrl?: string }) {
+  async resolvePreviewUrl(query: string): Promise<PreviewCacheEntry | null> {
+    const cleanQ = query.trim();
+    if (!cleanQ) return null;
+    const cacheKey = cleanQ.toLowerCase();
+    if (this.previewCache.has(cacheKey)) {
+      return this.previewCache.get(cacheKey) ?? null;
+    }
+
+    try {
+      const res = await fetch(`/api/music/preview?q=${encodeURIComponent(cleanQ)}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) {
+        this.previewCache.set(cacheKey, null);
+        return null;
+      }
+      const data = (await res.json()) as {
+        found?: boolean;
+        previewUrl?: string;
+        artworkUrl?: string;
+      };
+      if (data.found && data.previewUrl) {
+        const entry: PreviewCacheEntry = {
+          previewUrl: data.previewUrl,
+          artworkUrl: data.artworkUrl || '',
+        };
+        this.previewCache.set(cacheKey, entry);
+        return entry;
+      }
+      this.previewCache.set(cacheKey, null);
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async play(key: string, opts: { songTitle?: string; songArtist?: string; songUrl?: string }) {
     this.stop();
+    const sessionId = this.playbackSessionId;
     this.currentKey = key;
     this.emit();
 
-    const url = (opts.songUrl || '').trim();
+    let url = (opts.songUrl || '').trim();
+
+    // If track uses vibetribe-synth:<id> and represents a curated Indian hit,
+    // attempt instant cached or live preview resolution first before falling back to synth.
+    if (!url || url.startsWith('vibetribe-synth:')) {
+      const matched =
+        (url.startsWith('vibetribe-synth:')
+          ? INDIAN_CURATED_SONGS.find((s) => `vibetribe-synth:${s.id}` === url)
+          : undefined) || findSongByMeta(opts.songTitle, opts.songArtist);
+
+      const query = matched?.searchQuery || (opts.songTitle && matched?.language !== 'Instrumental'
+        ? `${opts.songTitle} ${opts.songArtist || ''}`.trim()
+        : '');
+
+      if (query) {
+        const resolved = await this.resolvePreviewUrl(query);
+        if (this.playbackSessionId !== sessionId || this.currentKey !== key) {
+          return;
+        }
+        if (resolved?.previewUrl) {
+          url = resolved.previewUrl;
+        }
+      }
+    }
+
+    if (this.playbackSessionId !== sessionId || this.currentKey !== key) {
+      return;
+    }
+
     if (url && !url.startsWith('vibetribe-synth:')) {
       try {
         const audio = new Audio(url);
         audio.loop = true;
-        audio.volume = 0.7;
+        audio.volume = 0.78;
         this.audioEl = audio;
+        let fallbackTriggered = false;
+        const triggerFallback = () => {
+          if (fallbackTriggered) return;
+          fallbackTriggered = true;
+          if (this.playbackSessionId === sessionId && this.currentKey === key) {
+            this.startSynthLoop(key, sessionId, opts);
+          }
+        };
+        audio.onerror = triggerFallback;
         audio.onended = () => {
           if (this.currentKey === key) this.stop();
         };
-        audio.play().catch(() => {
-          // Fallback to gentle synth chord if audio stream blocked/unavailable
-          this.startSynthLoop(key, opts);
-        });
+        audio.play().catch(triggerFallback);
         return;
       } catch {
-        // Fallback below
+        // Fall through to multi-voice synth
       }
     }
 
-    this.startSynthLoop(key, opts);
+    this.startSynthLoop(key, sessionId, opts);
   }
 
-  private startSynthLoop(key: string, opts: { songTitle?: string; songArtist?: string; songUrl?: string }) {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  private startSynthLoop(
+    key: string,
+    sessionId: number,
+    opts: { songTitle?: string; songArtist?: string; songUrl?: string }
+  ) {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     try {
@@ -94,34 +181,51 @@ class VibeSongPlayer {
 
     const matched =
       findSongByMeta(opts.songTitle, opts.songArtist) ||
-      CURATED_SONGS.find((s) => opts.songUrl === `vibetribe-synth:${s.id}`) ||
-      CURATED_SONGS[0];
+      INDIAN_CURATED_SONGS.find((s) => opts.songUrl === `vibetribe-synth:${s.id}`) ||
+      INDIAN_CURATED_SONGS[0];
 
     let step = 0;
     const playStep = () => {
-      if (this.currentKey !== key || !this.audioCtx) return;
+      if (this.playbackSessionId !== sessionId || this.currentKey !== key || !this.audioCtx) return;
       const ctx = this.audioCtx;
       const now = ctx.currentTime;
-      const freq = matched.notesHz[step % matched.notesHz.length];
+      const notes = matched.notesHz;
+      const freq = notes[step % notes.length];
+      const bassFreq = notes[0] / 2;
+      const isDownbeat = step % 4 === 0;
       step += 1;
 
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now);
+      // Lead plucked synth / sitar-like shimmer
+      const leadOsc = ctx.createOscillator();
+      const leadGain = ctx.createGain();
+      leadOsc.type = 'triangle';
+      leadOsc.frequency.setValueAtTime(freq, now);
+      leadGain.gain.setValueAtTime(0.001, now);
+      leadGain.gain.exponentialRampToValueAtTime(0.075, now + 0.03);
+      leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+      leadOsc.connect(leadGain);
+      leadGain.connect(ctx.destination);
+      leadOsc.start(now);
+      leadOsc.stop(now + 0.48);
 
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.06);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.55);
+      // Warm harmonic bass / tabla pulse on downbeats
+      if (isDownbeat || step % 2 === 0) {
+        const bassOsc = ctx.createOscillator();
+        const bassGain = ctx.createGain();
+        bassOsc.type = 'sine';
+        bassOsc.frequency.setValueAtTime(isDownbeat ? bassFreq : bassFreq * 1.5, now);
+        bassGain.gain.setValueAtTime(0.001, now);
+        bassGain.gain.exponentialRampToValueAtTime(isDownbeat ? 0.07 : 0.04, now + 0.025);
+        bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+        bassOsc.connect(bassGain);
+        bassGain.connect(ctx.destination);
+        bassOsc.start(now);
+        bassOsc.stop(now + 0.3);
+      }
     };
 
     playStep();
-    const intervalMs = Math.max(280, Math.round((60 / matched.bpm) * 1000));
+    const intervalMs = Math.max(240, Math.round((60 / matched.bpm) * 500));
     this.synthTimer = window.setInterval(playStep, intervalMs);
   }
 }

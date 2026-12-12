@@ -92,6 +92,7 @@ import { NotificationsPanel } from './components/NotificationsPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { UpdateAvailableModal, type PendingApkUpdateInfo } from './components/UpdateAvailableModal';
 import { PromoVideoModal } from './components/PromoVideoModal';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
 
@@ -223,6 +224,7 @@ export default function App() {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [userSearchLoading, setUserSearchLoading] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
   const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
   const [apkDownloadReady, setApkDownloadReady] = useState<boolean>(false);
   const [apkBannerDismissed, setApkBannerDismissed] = useState<boolean>(() => {
@@ -2017,6 +2019,11 @@ export default function App() {
               setCreateStoryOpen(true);
             }}
             onOpenSupport={() => setSupportOpen(true)}
+            onOpenPrivacyPolicy={() => setPrivacyPolicyOpen(true)}
+            onOpenUserProfile={(uid) => {
+              setExploreTargetUserId(uid);
+              setActiveView('explore');
+            }}
             onOpenPromoVideo={() => setPromoVideoOpen(true)}
             onCheckForUpdates={() => checkForLiveAppUpdate(true)}
             onNotify={notify}
@@ -2047,6 +2054,14 @@ export default function App() {
             className="hover:text-white flex items-center gap-1"
           >
             <Headphones className="w-3.5 h-3.5" /> Support
+          </button>
+          <button
+            type="button"
+            data-testid="footer-privacy-policy"
+            onClick={() => setPrivacyPolicyOpen(true)}
+            className="hover:text-white"
+          >
+            Privacy Policy
           </button>
           {currentUser?.role === 'owner' && (
             <button
@@ -2223,6 +2238,12 @@ export default function App() {
       <SupportModal
         open={supportOpen}
         onClose={() => setSupportOpen(false)}
+        onNotify={notify}
+      />
+
+      <PrivacyPolicyModal
+        open={privacyPolicyOpen}
+        onClose={() => setPrivacyPolicyOpen(false)}
         onNotify={notify}
       />
 

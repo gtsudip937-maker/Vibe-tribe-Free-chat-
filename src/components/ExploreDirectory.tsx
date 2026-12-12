@@ -22,6 +22,7 @@ import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { RichMediaTextRenderer } from './MediaLibraryPicker';
 import { registerChildBackHandler } from '../lib/backNavigation';
 import { canMessageBetweenUsers } from '../lib/chatHelpers';
+import { FollowConnectionsModal } from './FollowConnectionsModal';
 
 interface ExploreDirectoryProps {
   t: TranslationKeys;
@@ -62,6 +63,7 @@ export function ExploreDirectory({
   const [reportTarget, setReportTarget] = useState<UserProfile | null>(null);
   const [reportReason, setReportReason] = useState('Harassment or spam');
   const [reportDetails, setReportDetails] = useState('');
+  const [connectionsModalTab, setConnectionsModalTab] = useState<'followers' | 'following' | null>(null);
 
   async function loadDirectory() {
     setLoading(true);
@@ -583,14 +585,24 @@ export function ExploreDirectory({
                   <p className="text-sm font-bold text-white tabular-nums">{totalReelsCount}</p>
                   <p className="text-[11px] text-slate-400">Reels</p>
                 </div>
-                <div>
+                <button
+                  type="button"
+                  data-testid="explore-followers-btn"
+                  onClick={() => setConnectionsModalTab('followers')}
+                  className="rounded-xl py-1 hover:bg-white/10 transition-colors"
+                >
                   <p className="text-sm font-bold text-white tabular-nums">{selectedProfile.followersCount}</p>
                   <p className="text-[11px] text-slate-400">Followers</p>
-                </div>
-                <div>
+                </button>
+                <button
+                  type="button"
+                  data-testid="explore-following-btn"
+                  onClick={() => setConnectionsModalTab('following')}
+                  className="rounded-xl py-1 hover:bg-white/10 transition-colors"
+                >
                   <p className="text-sm font-bold text-white tabular-nums">{selectedProfile.followingCount}</p>
                   <p className="text-[11px] text-slate-400">Following</p>
-                </div>
+                </button>
               </div>
 
               {currentUser?.id !== selectedProfile.id && (
@@ -918,6 +930,38 @@ export function ExploreDirectory({
             </button>
           </form>
         </div>
+      )}
+
+      {selectedProfile && (
+        <FollowConnectionsModal
+          open={Boolean(connectionsModalTab)}
+          userId={selectedProfile.id}
+          username={selectedProfile.username}
+          displayName={selectedProfile.displayName}
+          initialTab={connectionsModalTab || 'followers'}
+          currentUser={currentUser}
+          onClose={() => setConnectionsModalTab(null)}
+          onOpenProfile={(uid) => {
+            setConnectionsModalTab(null);
+            openFullProfile(uid);
+          }}
+          onFollowChanged={(targetId, isNowFollowing) => {
+            setUsers((prev) =>
+              prev.map((u) =>
+                u.id === targetId
+                  ? {
+                      ...u,
+                      isFollowing: isNowFollowing,
+                      followersCount: Math.max(0, u.followersCount + (isNowFollowing ? 1 : -1)),
+                    }
+                  : u
+              )
+            );
+            onRefreshFeed?.();
+          }}
+          onRequireAuth={onRequireAuth}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

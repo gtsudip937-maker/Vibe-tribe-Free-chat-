@@ -77,9 +77,21 @@ export function StoriesModal({
   const story = stories[index];
 
   useEffect(() => {
-    if (!activeStoryId || !story || !currentUser) return;
-    apiFetch(`/api/stories/${story.id}/view`, { method: 'POST' }).catch(() => {});
-  }, [activeStoryId, story?.id, currentUser?.id]);
+    if (!activeStoryId || !story) return;
+    if (currentUser) {
+      apiFetch(`/api/stories/${story.id}/view`, { method: 'POST' }).catch(() => {});
+    }
+    const hasSong = Boolean(story.songUrl || story.songTitle);
+    if (hasSong && !videoMuted) {
+      vibeSongPlayer.play(`story-${story.id}`, {
+        songTitle: story.songTitle,
+        songArtist: story.songArtist,
+        songUrl: story.songUrl,
+      });
+    } else if (vibeSongPlayer.getPlayingKey()?.startsWith('story-')) {
+      vibeSongPlayer.stop();
+    }
+  }, [activeStoryId, story?.id, story?.songTitle, story?.songArtist, story?.songUrl, currentUser?.id, videoMuted]);
 
   useEffect(() => {
     if (!activeStoryId) return;
@@ -249,11 +261,11 @@ export function StoriesModal({
             </button>
 
             <div className="flex items-center gap-1 shrink-0">
-              {story.mediaType === 'video' && (
+              {(story.mediaType === 'video' || Boolean(story.songTitle || story.songUrl)) && (
                 <button
                   type="button"
                   onClick={() => setVideoMuted((m) => !m)}
-                  aria-label={videoMuted ? 'Unmute story video' : 'Mute story video'}
+                  aria-label={videoMuted ? 'Unmute story audio' : 'Mute story audio'}
                   className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-white/90 hover:bg-white/10"
                 >
                   {videoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -846,6 +858,7 @@ export function CreateStoryModal({
           onChange={setStorySong}
           onNotify={onNotify}
           compact
+          contextLabel="Story"
         />
 
         <div>

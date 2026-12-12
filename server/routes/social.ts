@@ -910,6 +910,97 @@ socialRouter.get('/profile-visitors', requireAuth, (req: AuthedRequest, res) => 
   });
 });
 
+socialRouter.get('/users/:id/connections', optionalAuth, (req: AuthedRequest, res) => {
+  const targetParam = String(req.params.id || '').trim();
+  const cleanHandle = targetParam.replace(/^@+/, '').toLowerCase();
+  const viewerId = req.user?.id ?? null;
+
+  let target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetParam) as AuthUser | undefined;
+  if (!target && cleanHandle) {
+    target = db
+      .prepare('SELECT * FROM users WHERE lower(username) = ?')
+      .get(cleanHandle) as AuthUser | undefined;
+  }
+  if (!target) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  const blocked = viewerId ? isBlockedBetween(viewerId, target.id) : false;
+  const isConnected = viewerId ? hasFollowConnection(viewerId, target.id) : false;
+  const allowed = canViewUserProfile(
+    viewerId,
+    { id: target.id, profilePrivacy: target.profile_privacy, status: target.status },
+    isConnected,
+    blocked,
+    req.user?.role === 'owner'
+  );
+  if (!allowed) {
+    res.status(403).json({ error: 'This profile is private.' });
+    return;
+  }
+
+  const viewerFollowingSet = new Set<string>();
+  const viewerFollowerSet = new Set<string>();
+  if (viewerId) {
+    const vRows = db
+      .prepare('SELECT follower_id, following_id FROM follows WHERE follower_id = ? OR following_id = ?')
+      .all(viewerId, viewerId) as Array<{ follower_id: string; following_id: string }>;
+    for (const r of vRows) {
+      if (r.follower_id === viewerId) viewerFollowingSet.add(r.following_id);
+      else viewerFollowerSet.add(r.follower_id);
+    }
+  }
+
+  const followerUsers = db
+    .prepare(
+      `SELECT u.* FROM follows f
+       JOIN users u ON u.id = f.follower_id
+       WHERE f.following_id = ? AND u.status = 'active'
+       ORDER BY f.created_at DESC`
+    )
+    .all(target.id) as unknown as AuthUser[];
+
+  const followingUsers = db
+    .prepare(
+      `SELECT u.* FROM follows f
+       JOIN users u ON u.id = f.following_id
+       WHERE f.follower_id = ? AND u.status = 'active'
+       ORDER BY f.created_at DESC`
+    )
+    .all(target.id) as unknown as AuthUser[];
+
+  const mapConnection = (u: AuthUser) => {
+    const isFollowing = viewerFollowingSet.has(u.id);
+    const followsMe = viewerFollowerSet.has(u.id);
+    return {
+      ...sanitizeUserPublic(u, u.id === viewerId),
+      online: isUserOnline(u.id),
+      isFollowing,
+      followsMe,
+      canMessage: isFollowing || followsMe,
+    };
+  };
+
+  const followers = followerUsers
+    .filter((u) => !(viewerId && isBlockedBetween(viewerId, u.id)))
+    .map(mapConnection);
+
+  const following = followingUsers
+    .filter((u) => !(viewerId && isBlockedBetween(viewerId, u.id)))
+    .map(mapConnection);
+
+  res.json({
+    targetId: target.id,
+    targetUsername: target.username,
+    targetDisplayName: target.display_name,
+    followers,
+    following,
+    followersCount: followers.length,
+    followingCount: following.length,
+  });
+});
+
 socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
   const targetParam = String(req.params.id || '').trim();
   const cleanHandle = targetParam.replace(/^@+/, '').toLowerCase();

@@ -2174,6 +2174,13 @@ export function SnapStudio({
               onChange={setSnapSong}
               onNotify={onNotify}
               compact
+              contextLabel={
+                publishFormat === 'reel'
+                  ? 'Reel'
+                  : publishFormat === 'story'
+                    ? 'Story'
+                    : 'Post'
+              }
             />
 
             <p className="text-[11px] text-slate-400">
