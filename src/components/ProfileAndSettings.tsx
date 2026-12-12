@@ -8,7 +8,6 @@ import {
   Eye,
   Film,
   Heart,
-  ImagePlus,
   LayoutGrid,
   Link2,
   Menu,
@@ -68,13 +67,6 @@ interface ProfileAndSettingsProps {
   onNotify: (msg: string) => void;
 }
 
-const THEME_GRADIENTS: Record<string, string> = {
-  'midnight-violet': 'from-[#2E1065] via-[#1B133A] to-[#0C0B1A]',
-  'deep-navy': 'from-[#0F172A] via-[#1E1B4B] to-[#0C0B1A]',
-  'royal-indigo': 'from-[#312E81] via-[#581C87] to-[#130D24]',
-  'velvet-rose': 'from-[#701A75] via-[#4C1D95] to-[#130D24]',
-};
-
 const PROFILE_BG_CLASSES: Record<string, string> = {
   none: 'bg-[#0B0A1A]',
   'aurora-nebula': 'bg-gradient-to-b from-[#191038] via-[#0B0A1A] to-[#0B0A1A]',
@@ -107,7 +99,6 @@ export function ProfileAndSettings({
   onCheckForUpdates,
   onNotify,
 }: ProfileAndSettingsProps) {
-  // Active tab in the 3-section content grid: Posts | Reels | Photos
   const [activeGridTab, setActiveGridTab] = useState<ProfileGridTab>('posts');
 
   // Modals & Settings Drawer
@@ -137,13 +128,12 @@ export function ProfileAndSettings({
   const [bioLink2Url, setBioLink2Url] = useState(currentUser?.bioLinks?.[1]?.url || '');
   const [saving, setSaving] = useState(false);
 
-  // DP Studio & Cover upload
+  // DP Studio
   const [dpModalOpen, setDpModalOpen] = useState(false);
   const [dpPreviewSrc, setDpPreviewSrc] = useState<string>('');
   const [dpZoom, setDpZoom] = useState(1);
   const [dpRotate, setDpRotate] = useState(0);
   const [dpSaving, setDpSaving] = useState(false);
-  const [coverUploading, setCoverUploading] = useState(false);
 
   const storyFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -378,40 +368,6 @@ export function ProfileAndSettings({
     }
   }
 
-  async function handleCoverUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !currentUser) return;
-    setCoverUploading(true);
-    try {
-      const up = await uploadFilesToCloud([file], 'cover', 'public');
-      const updated = await apiFetch<{ user: UserProfile }>('/api/social/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ coverUrl: up.items[0].url }),
-      });
-      onUserUpdated(updated.user);
-      onNotify('Cover photo updated.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Cover upload failed');
-    } finally {
-      setCoverUploading(false);
-    }
-  }
-
-  async function handleRemoveCover() {
-    if (!currentUser) return;
-    try {
-      const updated = await apiFetch<{ user: UserProfile }>('/api/social/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ coverUrl: '' }),
-      });
-      onUserUpdated(updated.user);
-      onNotify('Cover photo removed.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Unable to remove cover');
-    }
-  }
-
   async function handleDeleteOwnPost(postId: string) {
     setDeletingPostId(postId);
     try {
@@ -427,65 +383,66 @@ export function ProfileAndSettings({
     }
   }
 
-  const bannerGrad =
-    THEME_GRADIENTS[currentUser?.profileTheme || 'midnight-violet'] ||
-    THEME_GRADIENTS['midnight-violet'];
   const cardBgClass =
     PROFILE_BG_CLASSES[currentUser?.profileBackground || 'none'] || PROFILE_BG_CLASSES.none;
   const nameFontClass =
     currentUser?.nameFont === 'playfair' ? 'font-serif italic' : 'font-display';
 
   return (
-    <div className="max-w-2xl mx-auto pb-8">
+    <div className="w-full min-h-[calc(100dvh-5rem)]">
       {/* Guest State with Top-Right Three-Line Menu */}
       {!currentUser ? (
-        <div className="rounded-3xl bg-[#131026] border border-white/10 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+        <div className="w-full min-h-[calc(100dvh-5rem)] bg-[#0B0A1A] flex flex-col">
+          <header
+            style={{ paddingTop: 'var(--vt-safe-top)' }}
+            className="px-4 sm:px-6 min-h-[56px] border-b border-white/10 flex items-center justify-between bg-[#0E0C20]/95 backdrop-blur-md"
+          >
             <h2 className="font-display text-lg font-bold text-white">VIBE TRIBE Profile</h2>
             <button
               type="button"
               data-testid="profile-settings-hamburger"
               onClick={() => openSettingsMenu('menu')}
               aria-label="Open VIBE TRIBE settings"
-              className="min-h-[42px] min-w-[42px] rounded-xl bg-white/5 hover:bg-white/10 text-white flex items-center justify-center"
+              className="min-h-[42px] min-w-[42px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-6 h-6" />
             </button>
-          </div>
-          <div className="p-8 text-center space-y-4">
-            <p className="text-sm text-slate-300 max-w-md mx-auto">
+          </header>
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+            <p className="text-sm text-slate-300 max-w-md">
               Sign in or create an account to view your profile dashboard, 30-day reach, stories, posts, and reels.
             </p>
-            <div className="flex flex-wrap justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => onOpenAuth('otp')}
-                className="min-h-[44px] px-6 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white"
-              >
-                {t.signIn}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => onOpenAuth('otp')}
+              className="min-h-[46px] px-7 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white"
+            >
+              {t.signIn}
+            </button>
           </div>
         </div>
       ) : (
-        <div className={`rounded-3xl ${cardBgClass} border border-white/10 overflow-hidden`}>
-          {/* Top Bar: @username on left, + & ☰ three-line menu on right */}
-          <header className="px-4 sm:px-5 h-14 flex items-center justify-between gap-3 border-b border-white/10 bg-[#110E22]/90 backdrop-blur-md">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="font-display text-base sm:text-lg font-bold text-white truncate">
+        <div className={`w-full min-h-[calc(100dvh-5rem)] ${cardBgClass}`}>
+          {/* Full-Screen Native Top Bar: @username on left, + & ☰ three-line menu on right */}
+          <header
+            style={{ paddingTop: 'var(--vt-safe-top)' }}
+            className="sticky top-0 z-20 px-4 sm:px-6 min-h-[56px] flex items-center justify-between gap-3 border-b border-white/10 bg-[#0B0A1A]/95 backdrop-blur-md"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-display text-lg sm:text-xl font-bold text-white truncate tracking-tight">
                 @{currentUser.username}
               </span>
               {currentUser.isPremium && <VerifiedBlueBadge size="sm" />}
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               {onOpenCreateStory && (
                 <button
                   type="button"
                   onClick={openDirectStoryGallery}
                   aria-label="Add story or highlight"
-                  className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors"
+                  className="min-h-[42px] min-w-[42px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors"
                 >
-                  <Plus className="w-5 h-5" />
+                  <Plus className="w-6 h-6" />
                 </button>
               )}
               <button
@@ -493,29 +450,16 @@ export function ProfileAndSettings({
                 data-testid="profile-settings-hamburger"
                 onClick={() => openSettingsMenu('menu')}
                 aria-label="Open VIBE TRIBE settings"
-                className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors"
+                className="min-h-[42px] min-w-[42px] rounded-xl hover:bg-white/10 text-white flex items-center justify-center transition-colors"
               >
-                <Menu className="w-5 h-5" />
+                <Menu className="w-6 h-6" />
               </button>
             </div>
           </header>
 
-          {/* Cover Backdrop */}
-          <div className={`relative h-28 sm:h-36 bg-gradient-to-r ${bannerGrad}`}>
-            {currentUser.coverUrl && (
-              <img
-                src={currentUser.coverUrl}
-                alt="Profile cover"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover opacity-90"
-              />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0A1A] via-transparent to-black/25 pointer-events-none" />
-          </div>
-
-          {/* Front Profile Identity: DP + Display Name + Posts / Followers / Following */}
-          <div className="px-4 sm:px-6 -mt-11 relative z-10 space-y-4">
-            <div className="flex items-end gap-4 sm:gap-6">
+          {/* Clean Full-Width Profile Header (No Cover Clutter) */}
+          <div className="px-4 sm:px-6 pt-5 pb-4 space-y-4">
+            <div className="flex items-center gap-5 sm:gap-8">
               {/* Circular DP with Story Ring & + */}
               <div className="relative shrink-0">
                 <button
@@ -551,18 +495,18 @@ export function ProfileAndSettings({
                     type="button"
                     onClick={openDirectStoryGallery}
                     aria-label="Add Story"
-                    className="absolute bottom-0.5 right-0.5 w-7 h-7 rounded-full bg-white text-[#0B0A1A] border-2 border-[#0B0A1A] flex items-center justify-center shadow-md hover:scale-105 transition-transform"
+                    className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-white text-[#0B0A1A] border-2 border-[#0B0A1A] flex items-center justify-center shadow-md hover:scale-105 transition-transform"
                   >
                     <Plus className="w-4 h-4 stroke-[2.5]" />
                   </button>
                 )}
               </div>
 
-              {/* Right Side: Display Name + 3 Stats (posts, followers, following) */}
-              <div className="flex-1 min-w-0 pb-1 space-y-2.5">
+              {/* Right Side: Display Name + 3 Clean Stats (posts, followers, following) */}
+              <div className="flex-1 min-w-0 space-y-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h2
-                    className={`text-base sm:text-lg font-bold text-white truncate ${nameFontClass}`}
+                    className={`text-lg sm:text-xl font-bold text-white truncate ${nameFontClass}`}
                   >
                     {currentUser.displayName}
                   </h2>
@@ -574,15 +518,15 @@ export function ProfileAndSettings({
                   )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 text-left">
+                <div className="grid grid-cols-3 gap-3 text-left">
                   <div>
                     <p
                       data-testid="profile-stat-posts"
-                      className="text-base sm:text-lg font-bold text-white tabular-nums leading-tight"
+                      className="text-lg sm:text-xl font-bold text-white tabular-nums leading-tight"
                     >
                       {formatCompactStat(userPosts.length)}
                     </p>
-                    <p className="text-xs text-slate-400">posts</p>
+                    <p className="text-xs sm:text-sm text-slate-300">posts</p>
                   </div>
                   <button
                     type="button"
@@ -592,11 +536,11 @@ export function ProfileAndSettings({
                   >
                     <p
                       data-testid="profile-stat-followers"
-                      className="text-base sm:text-lg font-bold text-white tabular-nums leading-tight"
+                      className="text-lg sm:text-xl font-bold text-white tabular-nums leading-tight"
                     >
                       {formatCompactStat(currentUser.followersCount)}
                     </p>
-                    <p className="text-xs text-slate-400">followers</p>
+                    <p className="text-xs sm:text-sm text-slate-300">followers</p>
                   </button>
                   <button
                     type="button"
@@ -606,21 +550,21 @@ export function ProfileAndSettings({
                   >
                     <p
                       data-testid="profile-stat-following"
-                      className="text-base sm:text-lg font-bold text-white tabular-nums leading-tight"
+                      className="text-lg sm:text-xl font-bold text-white tabular-nums leading-tight"
                     >
                       {formatCompactStat(currentUser.followingCount)}
                     </p>
-                    <p className="text-xs text-slate-400">following</p>
+                    <p className="text-xs sm:text-sm text-slate-300">following</p>
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Bio & Bio Social Links */}
+            {/* Bio & Bio Links */}
             {(currentUser.bio || (currentUser.bioLinks && currentUser.bioLinks.length > 0)) && (
               <div className="space-y-1.5">
                 {currentUser.bio && (
-                  <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-line leading-relaxed">
+                  <p className="text-sm text-slate-200 whitespace-pre-line leading-relaxed">
                     {currentUser.bio}
                   </p>
                 )}
@@ -632,9 +576,9 @@ export function ProfileAndSettings({
                         href={lnk.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-sky-300 hover:text-sky-200 transition-colors"
+                        className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-sky-300 hover:text-sky-200 transition-colors"
                       >
-                        <ExternalLink className="w-3 h-3 shrink-0" />
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                         <span>{lnk.label}</span>
                       </a>
                     ))}
@@ -643,15 +587,15 @@ export function ProfileAndSettings({
               </div>
             )}
 
-            {/* Your Dashboard — Reach & Views Highlight Card */}
+            {/* Your Dashboard — 30-Day Reach & Views Highlight Card */}
             <button
               type="button"
               data-testid="profile-reach-dashboard"
               onClick={() => setInsightsModalOpen(true)}
-              className="w-full text-left rounded-2xl bg-[#16132C] hover:bg-[#1C1838] border border-white/10 px-4 py-3 flex items-center justify-between gap-3 transition-colors"
+              className="w-full text-left rounded-2xl bg-[#16132C] hover:bg-[#1C1838] border border-white/10 px-4 py-3.5 flex items-center justify-between gap-3 transition-colors"
             >
               <div className="min-w-0 space-y-0.5">
-                <p className="text-xs sm:text-sm font-semibold text-white">Your dashboard</p>
+                <p className="text-sm font-semibold text-white">Your dashboard</p>
                 <p className="text-xs text-slate-300 flex items-center gap-1.5 truncate">
                   <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span className="truncate">
@@ -692,10 +636,10 @@ export function ProfileAndSettings({
                   onClick={openDirectStoryGallery}
                   className="flex flex-col items-center gap-1.5 shrink-0 group"
                 >
-                  <span className="w-16 h-16 rounded-full border border-white/25 bg-[#15112B] group-hover:border-violet-400 flex items-center justify-center text-white transition-colors">
+                  <span className="w-[68px] h-[68px] rounded-full border border-white/25 bg-[#15112B] group-hover:border-violet-400 flex items-center justify-center text-white transition-colors">
                     <Plus className="w-6 h-6" />
                   </span>
-                  <span className="text-[11px] text-slate-300 font-medium">New</span>
+                  <span className="text-xs text-slate-300 font-medium">New</span>
                 </button>
               )}
 
@@ -704,14 +648,16 @@ export function ProfileAndSettings({
                   key={st.id}
                   type="button"
                   onClick={() => onOpenStory?.(st.id)}
-                  className="flex flex-col items-center gap-1.5 shrink-0 max-w-[70px] group"
+                  className="flex flex-col items-center gap-1.5 shrink-0 max-w-[74px] group"
                 >
-                  <span className="w-16 h-16 rounded-full p-[2px] bg-gradient-to-tr from-amber-400 via-pink-500 to-violet-600">
+                  <span className="w-[68px] h-[68px] rounded-full p-[2px] bg-gradient-to-tr from-amber-400 via-pink-500 to-violet-600">
                     <span className="block w-full h-full rounded-full overflow-hidden bg-[#0B0A1A] p-[2px]">
                       {st.mediaType === 'video' ? (
                         <video
-                          src={st.mediaUrl}
+                          src={`${st.mediaUrl}#t=0.1`}
                           muted
+                          playsInline
+                          preload="metadata"
                           className="w-full h-full rounded-full object-cover"
                         />
                       ) : (
@@ -723,7 +669,7 @@ export function ProfileAndSettings({
                       )}
                     </span>
                   </span>
-                  <span className="text-[11px] text-slate-300 truncate w-full text-center">
+                  <span className="text-xs text-slate-300 truncate w-full text-center">
                     {st.caption?.trim() || `Story ${idx + 1}`}
                   </span>
                 </button>
@@ -748,8 +694,8 @@ export function ProfileAndSettings({
             className="hidden"
           />
 
-          {/* 3-Tab Content Bar: Posts | Reels | Photos */}
-          <div className="mt-4">
+          {/* Full-Bleed 3-Tab Content Bar: Posts | Reels | Photos */}
+          <div className="mt-1">
             <div
               role="tablist"
               aria-label="Profile content sections"
@@ -761,7 +707,7 @@ export function ProfileAndSettings({
                 aria-selected={activeGridTab === 'posts'}
                 data-testid="profile-tab-posts"
                 onClick={() => setActiveGridTab('posts')}
-                className={`min-h-[46px] flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-colors ${
+                className={`min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
                   activeGridTab === 'posts'
                     ? 'border-white text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -776,7 +722,7 @@ export function ProfileAndSettings({
                 aria-selected={activeGridTab === 'reels'}
                 data-testid="profile-tab-reels"
                 onClick={() => setActiveGridTab('reels')}
-                className={`min-h-[46px] flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-colors ${
+                className={`min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
                   activeGridTab === 'reels'
                     ? 'border-white text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -791,7 +737,7 @@ export function ProfileAndSettings({
                 aria-selected={activeGridTab === 'photos'}
                 data-testid="profile-tab-photos"
                 onClick={() => setActiveGridTab('photos')}
-                className={`min-h-[46px] flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-colors ${
+                className={`min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
                   activeGridTab === 'photos'
                     ? 'border-white text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -802,9 +748,9 @@ export function ProfileAndSettings({
               </button>
             </div>
 
-            {/* Clean 3-Column Content Grid */}
+            {/* Edge-to-Edge 3-Column Content Grid */}
             {visiblePosts.length === 0 ? (
-              <div className="py-12 px-4 text-center space-y-2">
+              <div className="py-16 px-4 text-center space-y-2">
                 <p className="text-sm font-medium text-slate-300">
                   {activeGridTab === 'reels'
                     ? 'No reels posted yet'
@@ -817,7 +763,7 @@ export function ProfileAndSettings({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-0.5 sm:gap-1 bg-[#070612] p-0.5 sm:p-1">
+              <div className="grid grid-cols-3 gap-0.5 bg-[#070612]">
                 {visiblePosts.map((p) => {
                   const isVideo = Boolean(p.isReel || p.mediaType === 'video');
                   const viewsEstimate = computePostViewEstimate(p);
@@ -834,9 +780,10 @@ export function ProfileAndSettings({
                       {p.mediaUrl ? (
                         isVideo ? (
                           <video
-                            src={p.mediaUrl}
+                            src={`${p.mediaUrl}#t=0.1`}
                             muted
                             playsInline
+                            preload="metadata"
                             className="w-full h-full object-cover"
                           />
                         ) : (
@@ -856,7 +803,7 @@ export function ProfileAndSettings({
                       )}
 
                       {isVideo && (
-                        <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center">
+                        <span className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center">
                           <Play className="w-3 h-3 fill-white" />
                         </span>
                       )}
@@ -875,7 +822,7 @@ export function ProfileAndSettings({
         </div>
       )}
 
-      {/* Edit Profile Modal (Name, Bio, Links, DP, Cover, Nickname Styles) */}
+      {/* Edit Profile Modal (Name, Bio, Links, DP, Nickname Styles — No Cover Photo Option) */}
       {editProfileOpen && currentUser && (
         <div
           role="dialog"
@@ -901,66 +848,39 @@ export function ProfileAndSettings({
             </div>
 
             <form onSubmit={handleSaveProfile} className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* DP & Cover quick editor */}
-              <div className="rounded-2xl bg-[#0B0918] border border-white/10 p-4 space-y-3">
-                <div className="flex items-center gap-4">
-                  <Avatar
-                    src={currentUser.avatarUrl}
-                    name={currentUser.displayName}
-                    size="lg"
-                    frame={currentUser.profileFrame}
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
+              {/* DP Quick Editor */}
+              <div className="rounded-2xl bg-[#0B0918] border border-white/10 p-4 flex items-center gap-4">
+                <Avatar
+                  src={currentUser.avatarUrl}
+                  name={currentUser.displayName}
+                  size="lg"
+                  frame={currentUser.profileFrame}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDpModalOpen(true)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    {t.changeDp}
+                  </button>
+                  {currentUser.avatarUrl && (
                     <button
                       type="button"
-                      onClick={() => setDpModalOpen(true)}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5"
+                      onClick={() =>
+                        triggerDeviceDownload(
+                          currentUser.avatarUrl,
+                          `vibetribe-dp-${currentUser.username}.jpg`
+                        )
+                          .then(() => onNotify(t.savedNotice))
+                          .catch((err) => onNotify(err.message))
+                      }
+                      className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white flex items-center gap-1"
                     >
-                      <Camera className="w-3.5 h-3.5" />
-                      {t.changeDp}
+                      <Download className="w-3.5 h-3.5" /> Save DP
                     </button>
-                    {currentUser.avatarUrl && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          triggerDeviceDownload(
-                            currentUser.avatarUrl,
-                            `vibetribe-dp-${currentUser.username}.jpg`
-                          )
-                            .then(() => onNotify(t.savedNotice))
-                            .catch((err) => onNotify(err.message))
-                        }
-                        className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white flex items-center gap-1"
-                      >
-                        <Download className="w-3.5 h-3.5" /> Save DP
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-slate-300">Cover Photo</span>
-                  <div className="flex items-center gap-2">
-                    <label className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer">
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      {coverUploading ? 'Uploading...' : 'Change Cover'}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleCoverUpload}
-                        className="sr-only"
-                      />
-                    </label>
-                    {currentUser.coverUrl && (
-                      <button
-                        type="button"
-                        onClick={handleRemoveCover}
-                        className="min-h-[36px] px-3 rounded-xl bg-rose-500/15 text-xs font-medium text-rose-200"
-                      >
-                        Remove Cover
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
               </div>
 

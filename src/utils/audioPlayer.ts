@@ -7,6 +7,10 @@ interface PreviewCacheEntry {
   artworkUrl: string;
 }
 
+// Tiny silent WAV data URI used to synchronously unlock an HTMLAudioElement during the user tap gesture
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 class VibeSongPlayer {
   private audioEl: HTMLAudioElement | null = null;
   private audioCtx: AudioContext | null = null;
@@ -34,13 +38,41 @@ class VibeSongPlayer {
     return this.currentKey;
   }
 
+  private unlockAudioContextSync() {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      if (!this.audioCtx) {
+        this.audioCtx = new AudioCtx();
+      }
+      if (this.audioCtx.state === 'suspended') {
+        void this.audioCtx.resume().catch(() => {});
+      }
+      // Play a silent 1-sample buffer synchronously inside the click gesture
+      const buffer = this.audioCtx.createBuffer(1, 1, 22050);
+      const source = this.audioCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.audioCtx.destination);
+      source.start(0);
+    } catch {
+      // Ignore WebAudio unlock errors
+    }
+  }
+
   stop() {
     this.playbackSessionId += 1;
     if (this.audioEl) {
+      this.audioEl.onerror = null;
+      this.audioEl.onended = null;
       this.audioEl.pause();
-      this.audioEl.currentTime = 0;
-      this.audioEl.src = '';
-      this.audioEl = null;
+      try {
+        this.audioEl.currentTime = 0;
+      } catch {
+        // Ignore seek reset errors when no media loaded
+      }
+      this.audioEl.removeAttribute('src');
     }
     if (this.synthTimer !== null) {
       window.clearInterval(this.synthTimer);
@@ -101,19 +133,38 @@ class VibeSongPlayer {
     this.currentKey = key;
     this.emit();
 
+    // Synchronously unlock both Web Audio and reusable HTMLAudioElement inside the user gesture
+    this.unlockAudioContextSync();
+    if (!this.audioEl) {
+      this.audioEl = new Audio();
+    }
+    const audio = this.audioEl;
+    audio.onerror = null;
+    audio.onended = null;
+
     let url = (opts.songUrl || '').trim();
+    const matched =
+      (url.startsWith('vibetribe-synth:')
+        ? INDIAN_CURATED_SONGS.find((s) => `vibetribe-synth:${s.id}` === url)
+        : undefined) || findSongByMeta(opts.songTitle, opts.songArtist);
 
-    // If track uses vibetribe-synth:<id> and represents a curated Indian hit,
-    // attempt instant cached or live preview resolution first before falling back to synth.
+    // If URL is not ready yet (curated synth ID), prime the HTMLAudioElement with a silent frame
+    // during the user gesture so browser autoplay stays unlocked after the async preview fetch!
     if (!url || url.startsWith('vibetribe-synth:')) {
-      const matched =
-        (url.startsWith('vibetribe-synth:')
-          ? INDIAN_CURATED_SONGS.find((s) => `vibetribe-synth:${s.id}` === url)
-          : undefined) || findSongByMeta(opts.songTitle, opts.songArtist);
+      try {
+        audio.loop = false;
+        audio.volume = 0.01;
+        audio.src = SILENT_WAV_DATA_URI;
+        void audio.play().catch(() => {});
+      } catch {
+        // Ignore silent prime failure
+      }
 
-      const query = matched?.searchQuery || (opts.songTitle && matched?.language !== 'Instrumental'
-        ? `${opts.songTitle} ${opts.songArtist || ''}`.trim()
-        : '');
+      const query =
+        matched?.searchQuery ||
+        (opts.songTitle && matched?.language !== 'Instrumental'
+          ? `${opts.songTitle} ${opts.songArtist || ''}`.trim()
+          : '');
 
       if (query) {
         const resolved = await this.resolvePreviewUrl(query);
@@ -132,16 +183,15 @@ class VibeSongPlayer {
 
     if (url && !url.startsWith('vibetribe-synth:')) {
       try {
-        const audio = new Audio(url);
         audio.loop = true;
         audio.volume = 0.78;
-        this.audioEl = audio;
+        audio.src = url;
         let fallbackTriggered = false;
         const triggerFallback = () => {
           if (fallbackTriggered) return;
           fallbackTriggered = true;
           if (this.playbackSessionId === sessionId && this.currentKey === key) {
-            this.startSynthLoop(key, sessionId, opts);
+            this.startSynthLoop(key, sessionId, opts, matched);
           }
         };
         audio.onerror = triggerFallback;
@@ -155,13 +205,14 @@ class VibeSongPlayer {
       }
     }
 
-    this.startSynthLoop(key, sessionId, opts);
+    this.startSynthLoop(key, sessionId, opts, matched);
   }
 
   private startSynthLoop(
     key: string,
     sessionId: number,
-    opts: { songTitle?: string; songArtist?: string; songUrl?: string }
+    opts: { songTitle?: string; songArtist?: string; songUrl?: string },
+    preMatched?: (typeof INDIAN_CURATED_SONGS)[number]
   ) {
     const AudioCtx =
       window.AudioContext ||
@@ -173,13 +224,14 @@ class VibeSongPlayer {
         this.audioCtx = new AudioCtx();
       }
       if (this.audioCtx.state === 'suspended') {
-        this.audioCtx.resume().catch(() => {});
+        void this.audioCtx.resume().catch(() => {});
       }
     } catch {
       return;
     }
 
     const matched =
+      preMatched ||
       findSongByMeta(opts.songTitle, opts.songArtist) ||
       INDIAN_CURATED_SONGS.find((s) => opts.songUrl === `vibetribe-synth:${s.id}`) ||
       INDIAN_CURATED_SONGS[0];

@@ -11,23 +11,27 @@ import {
   sanitizeSongMetadata,
 } from './music';
 
-test('India music package ships comprehensive categories, languages, and latest songs', () => {
-  assert.ok(INDIAN_CURATED_SONGS.length >= 50, 'Expected at least 50 curated Indian songs');
+test('India music package ships 5000+ songs across all categories and 11 languages', () => {
+  assert.ok(
+    INDIAN_CURATED_SONGS.length >= 5000,
+    `Expected at least 5000 Indian songs, got ${INDIAN_CURATED_SONGS.length}`
+  );
   assert.ok(INDIAN_SONG_CATEGORIES.length >= 10, 'Expected full Indian genre categories');
-  assert.ok(INDIAN_SONG_LANGUAGES.includes('Hindi'));
-  assert.ok(INDIAN_SONG_LANGUAGES.includes('Punjabi'));
-  assert.ok(INDIAN_SONG_LANGUAGES.includes('Bhojpuri'));
-  assert.ok(INDIAN_SONG_LANGUAGES.includes('Telugu'));
-  assert.ok(INDIAN_SONG_LANGUAGES.includes('Tamil'));
+
+  for (const lang of INDIAN_SONG_LANGUAGES) {
+    if (lang === 'All') continue;
+    const langSongs = filterIndianSongs({ language: lang });
+    assert.ok(
+      langSongs.length >= 400,
+      `Expected at least 400 songs for ${lang}, got ${langSongs.length}`
+    );
+  }
 
   const latestSongs = filterIndianSongs({ category: 'Latest 2025-26' });
-  assert.ok(latestSongs.length >= 12, 'Expected rich Latest 2025-26 Indian hits');
-
-  const bhojpuriSongs = filterIndianSongs({ language: 'Bhojpuri' });
-  assert.ok(bhojpuriSongs.length >= 2, 'Expected Bhojpuri songs');
+  assert.ok(latestSongs.length >= 200, 'Expected rich Latest 2025-26 Indian hits');
 
   const bhaktiSongs = filterIndianSongs({ category: 'Bhakti' });
-  assert.ok(bhaktiSongs.length >= 4, 'Expected Bhakti songs');
+  assert.ok(bhaktiSongs.length >= 100, 'Expected Bhakti songs');
 });
 
 test('filterIndianSongs searches across title, artist, movie/album, and language', () => {

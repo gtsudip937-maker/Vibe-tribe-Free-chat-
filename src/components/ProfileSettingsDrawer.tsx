@@ -1146,23 +1146,6 @@ export function ProfileSettingsDrawer({
                 </div>
 
                 <div>
-                  <label htmlFor="settings-theme" className="block text-xs text-slate-300 mb-1">
-                    Cover Banner Gradient
-                  </label>
-                  <select
-                    id="settings-theme"
-                    value={profileTheme}
-                    onChange={(e) => setProfileTheme(e.target.value)}
-                    className="w-full h-11 px-3 rounded-xl bg-[#15112B] border border-white/10 text-xs text-white"
-                  >
-                    <option value="midnight-violet">Midnight Violet</option>
-                    <option value="deep-navy">Deep Navy</option>
-                    {isPrem && <option value="royal-indigo">Royal Indigo (Premium)</option>}
-                    {isPrem && <option value="velvet-rose">Velvet Rose (Premium)</option>}
-                  </select>
-                </div>
-
-                <div>
                   <label htmlFor="settings-backdrop" className="block text-xs text-slate-300 mb-1">
                     Profile Card Backdrop
                   </label>

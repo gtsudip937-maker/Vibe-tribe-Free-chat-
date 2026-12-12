@@ -1227,6 +1227,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [chatBubbleOpen, unreadChatCount]);
 
+  const isProfileView = activeView === 'profile';
   const hideOuterChrome =
     activeView === 'chats' ||
     (activeView === 'camera' && cameraFullscreen) ||
@@ -1243,11 +1244,13 @@ export default function App() {
       <AppLockOverlay locked={appLocked} onUnlock={() => setAppLocked(false)} />
       <OfflineIndicator />
 
-      {/* Top Navigation Bar (with safe-area top padding so mobile status bars never overlap header icons) */}
+      {/* Top Navigation Bar (with safe-area top padding; hidden on mobile Profile view for true full-screen native profile) */}
       {!hideOuterChrome && (
       <header
         style={{ paddingTop: 'var(--vt-safe-top)' }}
-        className="sticky top-0 z-30 bg-[#0E0C20]/95 backdrop-blur-md border-b border-white/10"
+        className={`sticky top-0 z-30 bg-[#0E0C20]/95 backdrop-blur-md border-b border-white/10 ${
+          isProfileView ? 'hidden md:block' : ''
+        }`}
       >
         <div className="max-w-7xl mx-auto min-h-[56px] md:h-16 pt-1.5 pb-1 md:py-0 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-6">
           <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
@@ -1773,8 +1776,14 @@ export default function App() {
           }}
         />
       ) : (
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-6">
-        {currentUser && notifPermission === 'default' && !notifBannerDismissed && !isInsideApkOrApp && (
+      <main
+        className={
+          isProfileView
+            ? 'flex-1 w-full md:max-w-4xl md:mx-auto md:px-6 pt-0 md:pt-6 pb-4'
+            : 'flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-6'
+        }
+      >
+        {!isProfileView && currentUser && notifPermission === 'default' && !notifBannerDismissed && !isInsideApkOrApp && (
           <div className="mb-4 rounded-2xl bg-[#171230] border border-violet-400/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-bold text-white">Turn on Call, Message &amp; Activity Alerts</p>
@@ -1817,7 +1826,7 @@ export default function App() {
           </div>
         )}
 
-        {!isInsideApkOrApp && !apkBannerDismissed && activeView !== 'camera' && (
+        {!isProfileView && !isInsideApkOrApp && !apkBannerDismissed && activeView !== 'camera' && (
           <div
             data-testid="front-apk-banner"
             className="mb-4 rounded-2xl bg-gradient-to-r from-[#1A1336] via-[#21133A] to-[#2B1233] border border-pink-400/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
@@ -2043,8 +2052,8 @@ export default function App() {
       </main>
       )}
 
-      {/* Quiet Footer */}
-      {!hideOuterChrome && (
+      {/* Quiet Footer (hidden on full-screen Profile view) */}
+      {!hideOuterChrome && !isProfileView && (
       <footer className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 border-t border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
         <span>VIBE TRIBE · {t.tagline}</span>
         <div className="flex items-center gap-4">

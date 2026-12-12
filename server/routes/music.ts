@@ -107,14 +107,59 @@ async function queryItunesIndia(query: string, limit = 24): Promise<{ results: L
   }
 }
 
-// Complete India Music Package Catalog
-musicRouter.get('/catalog', (_req, res) => {
+const LANGUAGE_LIVE_QUERIES: Record<Exclude<IndianSongLanguage, 'All'>, string> = {
+  Hindi: 'Bollywood Hindi latest hit songs 2025 Arijit Singh',
+  Punjabi: 'Punjabi latest hit songs Karan Aujla Diljit Dosanjh',
+  Telugu: 'Telugu Tollywood latest hit songs Anirudh Devi Sri Prasad',
+  Tamil: 'Tamil Kollywood latest hit songs Anirudh AR Rahman',
+  Bhojpuri: 'Bhojpuri hit songs Pawan Singh Khesari Lal Yadav',
+  Haryanvi: 'Haryanvi latest hit songs Masoom Sharma Sapna Choudhary',
+  Marathi: 'Marathi hit songs Ajay Atul Shreya Ghoshal',
+  Gujarati: 'Gujarati hit songs Garba Jigrra Aditya Gadhvi',
+  Bengali: 'Bengali modern film songs Arijit Singh Anupam Roy',
+  Malayalam: 'Malayalam latest hit songs Sushin Shyam Vineeth Sreenivasan',
+  Instrumental: 'Indian instrumental flute sitar lofi bansuri',
+};
+
+function buildLiveIndiaQuery(q: string, category: IndianSongCategory, language: IndianSongLanguage): string {
+  if (q) {
+    if (language !== 'All' && language !== 'Instrumental') {
+      return `${q} ${language}`;
+    }
+    return q;
+  }
+  if (language !== 'All' && category !== 'All') {
+    return `${language} ${category.replace('&', '')} Indian songs`;
+  }
+  if (language !== 'All') {
+    return LANGUAGE_LIVE_QUERIES[language] || `${language} Indian songs`;
+  }
+  if (category !== 'All') {
+    return `${category.replace('&', '')} Indian Hindi hit songs 2025`;
+  }
+  return 'Bollywood latest hits 2025 Arijit Singh';
+}
+
+// Complete India Music Package Catalog (supports optional language/category/q/limit/offset pagination)
+musicRouter.get('/catalog', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+  const category = (typeof req.query.category === 'string' ? req.query.category : 'All') as IndianSongCategory;
+  const language = (typeof req.query.language === 'string' ? req.query.language : 'All') as IndianSongLanguage;
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  const requestedLimit = Number(req.query.limit);
+  const limit = req.query.all === '1'
+    ? INDIAN_CURATED_SONGS.length
+    : Math.min(500, Math.max(20, Number.isFinite(requestedLimit) && requestedLimit > 0 ? requestedLimit : 120));
+
+  const filtered = filterIndianSongs({ query: q, category, language });
+
   res.json({
     categories: INDIAN_SONG_CATEGORIES,
     languages: INDIAN_SONG_LANGUAGES,
     quickSearches: INDIAN_QUICK_SEARCHES,
     totalCurated: INDIAN_CURATED_SONGS.length,
-    songs: INDIAN_CURATED_SONGS,
+    totalMatched: filtered.length,
+    songs: filtered.slice(offset, offset + limit),
   });
 });
 
@@ -131,29 +176,24 @@ musicRouter.get('/search', async (req, res) => {
     language,
   });
 
-  if (!q && !includeLiveDefault) {
+  if (!q && !includeLiveDefault && language === 'All' && category === 'All') {
     res.json({
       query: q,
-      curatedMatches,
+      curatedTotal: curatedMatches.length,
+      curatedMatches: curatedMatches.slice(0, 120),
       liveResults: [],
       liveAvailable: true,
     });
     return;
   }
 
-  const liveQuery =
-    q ||
-    (category !== 'All'
-      ? `${category} Indian Hindi songs`
-      : language !== 'All' && language !== 'Instrumental'
-        ? `${language} latest hit songs`
-        : 'Bollywood latest hits 2025 Arijit Singh');
-
+  const liveQuery = buildLiveIndiaQuery(q, category, language);
   const { results, liveAvailable } = await queryItunesIndia(liveQuery, 24);
 
   res.json({
     query: q,
-    curatedMatches,
+    curatedTotal: curatedMatches.length,
+    curatedMatches: curatedMatches.slice(0, 120),
     liveResults: results,
     liveAvailable,
   });

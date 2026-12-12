@@ -75,11 +75,16 @@ export function SongPicker({
   const [showCustomEntry, setShowCustomEntry] = useState(false);
   const [brokenArtIds, setBrokenArtIds] = useState<Record<string, boolean>>({});
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const latestSelectionRef = useRef<string>('');
 
   useEffect(() => {
     return vibeSongPlayer.subscribe(setPlayingKey);
   }, []);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [open, query, category, language]);
 
   useEffect(() => {
     if (!open) return;
@@ -100,11 +105,12 @@ export function SongPicker({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open]);
 
-  // Live Indian song search when dialog is open and user searches or selects regional filters
+  // Live Indian song search when dialog is open and user searches OR switches language/category
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
-    if (!trimmed) {
+    const shouldFetchLive = trimmed.length > 0 || language !== 'All' || category !== 'All';
+    if (!shouldFetchLive) {
       setLiveResults([]);
       setSearchingLive(false);
       return;
@@ -112,6 +118,7 @@ export function SongPicker({
 
     let cancelled = false;
     setSearchingLive(true);
+    const delay = trimmed.length > 0 ? 280 : 60;
     const timer = window.setTimeout(async () => {
       try {
         const res = await apiFetch<{
@@ -120,7 +127,7 @@ export function SongPicker({
         }>(
           `/api/music/search?q=${encodeURIComponent(trimmed)}&category=${encodeURIComponent(
             category
-          )}&language=${encodeURIComponent(language)}`
+          )}&language=${encodeURIComponent(language)}&live=1`
         );
         if (cancelled) return;
         setLiveResults(res.liveResults || []);
@@ -134,7 +141,7 @@ export function SongPicker({
           setSearchingLive(false);
         }
       }
-    }, 280);
+    }, delay);
 
     return () => {
       cancelled = true;
@@ -153,7 +160,12 @@ export function SongPicker({
     [query, category, language]
   );
 
-  // Deduplicate live results against exact curated title+artist matches
+  const visibleCuratedSongs = useMemo(
+    () => curatedSongs.slice(0, visibleLimit),
+    [curatedSongs, visibleLimit]
+  );
+
+  // Deduplicate live results against exact curated title matches
   const dedupedLiveResults = useMemo(() => {
     const seen = new Set(curatedSongs.map((s) => s.title.trim().toLowerCase()));
     return liveResults.filter((item) => !seen.has(item.title.trim().toLowerCase()));
@@ -443,17 +455,19 @@ export function SongPicker({
 
             {/* Song List Body */}
             <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-4">
-              {/* Live Search Results Section (when searching) */}
-              {query.trim().length > 0 && (
+              {/* Live Search Results Section (when searching or filtering by language/category) */}
+              {(query.trim().length > 0 || language !== 'All' || category !== 'All') && (
                 <section className="space-y-2">
                   <div className="flex items-center justify-between text-xs text-slate-400">
                     <span className="font-semibold text-pink-200 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-pink-400" />
-                      Live India Song Results
+                      {language !== 'All'
+                        ? `Live ${language} Song Results`
+                        : 'Live India Song Results'}
                     </span>
                     {searchingLive && (
                       <span className="inline-flex items-center gap-1 text-[11px] text-violet-300">
-                        <Loader2 className="w-3 h-3 animate-spin" /> Searching...
+                        <Loader2 className="w-3 h-3 animate-spin" /> Loading {language !== 'All' ? language : ''} hits...
                       </span>
                     )}
                   </div>
@@ -462,7 +476,7 @@ export function SongPicker({
                     <div className="rounded-2xl bg-[#16122D] border border-white/10 p-4 text-center space-y-1">
                       <p className="text-xs font-medium text-slate-200">
                         {liveAvailable
-                          ? `No matching songs found for "${query.trim()}".`
+                          ? `No matching songs found${query.trim() ? ` for "${query.trim()}"` : ''}.`
                           : 'Showing built-in offline India catalog.'}
                       </p>
                       <p className="text-[11px] text-slate-400">
@@ -556,10 +570,17 @@ export function SongPicker({
               <section className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span className="font-semibold text-slate-200">
-                    {category === 'All' ? 'Curated India Hits' : `${category} Hits`}
+                    {language !== 'All'
+                      ? `${language} Library`
+                      : category === 'All'
+                        ? 'All-India Music Library'
+                        : `${category} Hits`}
                   </span>
-                  <span className="tabular-nums text-[11px]">
-                    {curatedSongs.length} {curatedSongs.length === 1 ? 'song' : 'songs'}
+                  <span
+                    data-testid="india-music-count"
+                    className="tabular-nums text-[11px]"
+                  >
+                    {curatedSongs.length.toLocaleString()} {curatedSongs.length === 1 ? 'song' : 'songs'}
                   </span>
                 </div>
 
@@ -570,80 +591,92 @@ export function SongPicker({
                     </p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-white/10 rounded-2xl bg-[#15112B] border border-white/10 overflow-hidden">
-                    {curatedSongs.map((song) => {
-                      const selected = value.songTitle === song.title;
-                      const playKey = `picker-${song.id}`;
-                      const isPlaying = playingKey === playKey;
-                      return (
-                        <div
-                          key={song.id}
-                          data-testid="india-song-row"
-                          className={`px-3 py-2.5 flex items-center gap-3 transition-colors ${
-                            selected ? 'bg-violet-500/20' : 'hover:bg-white/5'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              vibeSongPlayer.toggle(playKey, {
-                                songTitle: song.title,
-                                songArtist: song.artist,
-                                songUrl: song.url || `vibetribe-synth:${song.id}`,
-                              })
-                            }
-                            aria-label={isPlaying ? `Stop ${song.title}` : `Preview ${song.title}`}
-                            style={{
-                              backgroundImage: `linear-gradient(135deg, ${song.moodGradient[0]}, ${song.moodGradient[1]})`,
-                            }}
-                            className="w-11 h-11 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm relative overflow-hidden"
-                          >
-                            <span className="w-7 h-7 rounded-full bg-black/45 backdrop-blur-xs flex items-center justify-center">
-                              {isPlaying ? (
-                                <Square className="w-3.5 h-3.5 text-pink-200" />
-                              ) : (
-                                <Play className="w-3.5 h-3.5 ml-0.5" />
-                              )}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void selectCurated(song)}
-                            className="flex-1 text-left min-w-0"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-xs sm:text-sm font-semibold text-white truncate">
-                                {song.title}
-                              </span>
-                              {(song.isLatest || song.isTrending) && (
-                                <span className="text-[10px] font-semibold text-pink-300 shrink-0">
-                                  · {song.isLatest ? 'Latest' : 'Trending'}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-slate-400 truncate tabular-nums mt-0.5">
-                              {song.artist} · {song.movieOrAlbum} · {song.language} ·{' '}
-                              {formatSongDuration(song.durationSec)}
-                            </p>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void selectCurated(song)}
-                            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold shrink-0 flex items-center gap-1 whitespace-nowrap ${
-                              selected
-                                ? 'bg-pink-500 text-white'
-                                : 'bg-white/10 hover:bg-violet-500 text-white'
+                  <>
+                    <div className="divide-y divide-white/10 rounded-2xl bg-[#15112B] border border-white/10 overflow-hidden">
+                      {visibleCuratedSongs.map((song) => {
+                        const selected = value.songTitle === song.title;
+                        const playKey = `picker-${song.id}`;
+                        const isPlaying = playingKey === playKey;
+                        return (
+                          <div
+                            key={song.id}
+                            data-testid="india-song-row"
+                            className={`px-3 py-2.5 flex items-center gap-3 transition-colors ${
+                              selected ? 'bg-violet-500/20' : 'hover:bg-white/5'
                             }`}
                           >
-                            {selected && <Check className="w-3.5 h-3.5" />}
-                            {selected ? 'Added' : 'Use'}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                vibeSongPlayer.toggle(playKey, {
+                                  songTitle: song.title,
+                                  songArtist: song.artist,
+                                  songUrl: song.url || `vibetribe-synth:${song.id}`,
+                                })
+                              }
+                              aria-label={isPlaying ? `Stop ${song.title}` : `Preview ${song.title}`}
+                              style={{
+                                backgroundImage: `linear-gradient(135deg, ${song.moodGradient[0]}, ${song.moodGradient[1]})`,
+                              }}
+                              className="w-11 h-11 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm relative overflow-hidden"
+                            >
+                              <span className="w-7 h-7 rounded-full bg-black/45 backdrop-blur-xs flex items-center justify-center">
+                                {isPlaying ? (
+                                  <Square className="w-3.5 h-3.5 text-pink-200" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 ml-0.5" />
+                                )}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void selectCurated(song)}
+                              className="flex-1 text-left min-w-0"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-xs sm:text-sm font-semibold text-white truncate">
+                                  {song.title}
+                                </span>
+                                {(song.isLatest || song.isTrending) && (
+                                  <span className="text-[10px] font-semibold text-pink-300 shrink-0">
+                                    · {song.isLatest ? 'Latest' : 'Trending'}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-400 truncate tabular-nums mt-0.5">
+                                {song.artist} · {song.movieOrAlbum} · {song.language} ·{' '}
+                                {formatSongDuration(song.durationSec)}
+                              </p>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void selectCurated(song)}
+                              className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold shrink-0 flex items-center gap-1 whitespace-nowrap ${
+                                selected
+                                  ? 'bg-pink-500 text-white'
+                                  : 'bg-white/10 hover:bg-violet-500 text-white'
+                              }`}
+                            >
+                              {selected && <Check className="w-3.5 h-3.5" />}
+                              {selected ? 'Added' : 'Use'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {curatedSongs.length > visibleLimit && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((prev) => prev + 80)}
+                        className="w-full min-h-[42px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 transition-colors"
+                      >
+                        Show More Songs ({(curatedSongs.length - visibleLimit).toLocaleString()} more)
+                      </button>
+                    )}
+                  </>
                 )}
               </section>
             </div>
