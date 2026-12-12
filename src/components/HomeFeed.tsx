@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Camera,
   Heart,
@@ -92,7 +92,6 @@ export function HomeFeed({
 }: HomeFeedProps) {
   const [selectedInterest, setSelectedInterest] = useState('All Vibes');
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
-  const storyFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Post & Reel Comments + Pinning + GIF/Meme/Emoji Picker state
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
@@ -279,33 +278,16 @@ export function HomeFeed({
       <div className="xl:col-span-8 space-y-3 sm:space-y-4">
         {/* Clean Instagram-Style Stories Strip directly at the top of Home */}
         <section aria-label={t.stories} className="pb-2.5 border-b border-white/10">
-          <input
-            ref={storyFileInputRef}
-            type="file"
-            accept="image/*,video/*"
-            multiple
-            onChange={(e) => {
-              const selected = Array.from(e.target.files || []);
-              e.target.value = '';
-              if (selected.length > 0) {
-                onOpenCreateStory(selected);
-              }
-            }}
-            className="sr-only"
-          />
           <div className="flex items-center gap-3.5 overflow-x-auto pb-1">
             <button
               type="button"
+              data-testid="home-your-story-btn"
               onClick={() => {
                 if (!currentUser) {
                   onRequireAuth();
                   return;
                 }
-                if (storyFileInputRef.current) {
-                  storyFileInputRef.current.click();
-                } else {
-                  onOpenCreateStory();
-                }
+                onOpenCreateStory();
               }}
               aria-label="Add to Your Story from Gallery"
               className="shrink-0 flex flex-col items-center gap-1.5 group"

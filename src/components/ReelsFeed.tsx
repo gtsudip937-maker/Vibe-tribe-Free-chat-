@@ -69,6 +69,7 @@ interface ReelsFeedProps {
   onAddReelToStory?: (reel: FeedPost) => void;
   onOpenUserProfile?: (userId: string) => void;
   onOpenStudio: () => void;
+  onOpenProGallery?: () => void;
   onFullscreenChange?: (fullscreen: boolean) => void;
   onBack?: () => void;
 }
@@ -86,6 +87,7 @@ export function ReelsFeed({
   onAddReelToStory,
   onOpenUserProfile,
   onOpenStudio,
+  onOpenProGallery,
   onFullscreenChange,
   onBack,
 }: ReelsFeedProps) {
@@ -117,7 +119,8 @@ export function ReelsFeed({
   });
   const [reelTaggedUsers, setReelTaggedUsers] = useState<UserMentionTag[]>([]);
   const [uploading, setUploading] = useState(false);
-  const directReelInputRef = useRef<HTMLInputElement | null>(null);
+  const directReelVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const directReelPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Readable Comments Sheet / Panel per Reel + GIF/Meme/Emoji Picker
   const [openCommentsReelId, setOpenCommentsReelId] = useState<string | null>(null);
@@ -376,8 +379,11 @@ export function ReelsFeed({
       return;
     }
     setIsFullScreen(false);
+    if (onOpenProGallery) {
+      onOpenProGallery();
+      return;
+    }
     setUploaderOpen(true);
-    directReelInputRef.current?.click();
   }
 
   async function handlePublishReel(e: React.FormEvent) {
@@ -561,11 +567,18 @@ export function ReelsFeed({
 
   return (
     <div className="space-y-6">
-      {/* Hidden Direct Storage / Gallery Input */}
+      {/* Separated Phone Video & Photo Gallery Inputs */}
       <input
-        ref={directReelInputRef}
+        ref={directReelVideoInputRef}
         type="file"
-        accept="video/*,image/*"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
+        onChange={handleSelectMedia}
+        className="sr-only"
+      />
+      <input
+        ref={directReelPhotoInputRef}
+        type="file"
+        accept="image/*"
         onChange={handleSelectMedia}
         className="sr-only"
       />
@@ -1226,11 +1239,7 @@ export function ReelsFeed({
 
           <form onSubmit={handlePublishReel} className="grid grid-cols-1 md:grid-cols-12 gap-4">
             <div className="md:col-span-5 space-y-3">
-              <button
-                type="button"
-                onClick={() => directReelInputRef.current?.click()}
-                className="w-full cursor-pointer rounded-2xl border border-dashed border-violet-400/40 bg-[#0B0918] hover:border-pink-400/70 transition-colors p-4 text-center min-h-[220px] flex flex-col items-center justify-center gap-2"
-              >
+              <div className="rounded-2xl border border-dashed border-violet-400/40 bg-[#0B0918] p-4 text-center min-h-[220px] flex flex-col items-center justify-center gap-3">
                 {(reelPreview || recentPickedMedia?.url) ? (
                   (reelFiles[0]?.type.startsWith('video/') || recentPickedMedia?.mediaType === 'video') ? (
                     <video
@@ -1265,12 +1274,37 @@ export function ReelsFeed({
                   <>
                     <Film className="w-8 h-8 text-pink-300" />
                     <span className="text-xs font-semibold text-white">
-                      Open Phone Storage / Gallery
+                      Choose Reel Video or Photo
                     </span>
-                    <span className="text-[11px] text-slate-400">Select Video or Photo (MP4, WebM, JPG, PNG)</span>
+                    <span className="text-[11px] text-slate-400">Open Pro Gallery or pick directly from Phone Videos / Photos</span>
                   </>
                 )}
-              </button>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {onOpenProGallery && (
+                    <button
+                      type="button"
+                      onClick={onOpenProGallery}
+                      className="h-8 px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white"
+                    >
+                      Pro Gallery
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => directReelVideoInputRef.current?.click()}
+                    className="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-pink-200"
+                  >
+                    Phone Videos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => directReelPhotoInputRef.current?.click()}
+                    className="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-violet-200"
+                  >
+                    Phone Photos
+                  </button>
+                </div>
+              </div>
 
               {(reelPreview || recentPickedMedia?.url) && (
                 <div className="p-3 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2">

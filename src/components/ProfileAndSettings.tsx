@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   Camera,
+  ChevronLeft,
   ChevronRight,
   Download,
   ExternalLink,
@@ -12,6 +14,7 @@ import {
   Link2,
   Menu,
   MessageCircle,
+  Music2,
   Play,
   Plus,
   RotateCw,
@@ -135,8 +138,6 @@ export function ProfileAndSettings({
   const [dpRotate, setDpRotate] = useState(0);
   const [dpSaving, setDpSaving] = useState(false);
 
-  const storyFileInputRef = useRef<HTMLInputElement | null>(null);
-
   useEffect(() => {
     if (!currentUser) return;
     setDisplayName(currentUser.displayName);
@@ -184,7 +185,22 @@ export function ProfileAndSettings({
       return false;
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeTopModal();
+      if (e.key === 'Escape') {
+        closeTopModal();
+        return;
+      }
+      if (selectedPost && visiblePosts.length > 1) {
+        const idx = visiblePosts.findIndex((p) => p.id === selectedPost.id);
+        if (idx >= 0) {
+          if (e.key === 'ArrowRight') {
+            setSelectedPost(visiblePosts[(idx + 1) % visiblePosts.length]);
+            setConfirmDeletePostId(null);
+          } else if (e.key === 'ArrowLeft') {
+            setSelectedPost(visiblePosts[(idx - 1 + visiblePosts.length) % visiblePosts.length]);
+            setConfirmDeletePostId(null);
+          }
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     const unregisterBack = registerChildBackHandler(closeTopModal);
@@ -192,7 +208,7 @@ export function ProfileAndSettings({
       window.removeEventListener('keydown', onKeyDown);
       unregisterBack();
     };
-  }, [dpModalOpen, editProfileOpen, insightsModalOpen, selectedPost, nicknameModalOpen]);
+  }, [dpModalOpen, editProfileOpen, insightsModalOpen, selectedPost, nicknameModalOpen, userPosts, activeGridTab]);
 
   const reachSummary = useMemo(
     () =>
@@ -216,14 +232,13 @@ export function ProfileAndSettings({
     () => splitProfilePostsByTab(userPosts, activeGridTab),
     [userPosts, activeGridTab]
   );
+  const selectedPostIndex = useMemo(
+    () => (selectedPost ? visiblePosts.findIndex((p) => p.id === selectedPost.id) : -1),
+    [selectedPost, visiblePosts]
+  );
 
   function openDirectStoryGallery() {
-    if (storyFileInputRef.current) {
-      storyFileInputRef.current.value = '';
-      storyFileInputRef.current.click();
-    } else {
-      onOpenCreateStory?.();
-    }
+    onOpenCreateStory?.();
   }
 
   function openSettingsMenu(
@@ -677,23 +692,6 @@ export function ProfileAndSettings({
             </div>
           </div>
 
-          {/* Hidden File Input for Adding Story Highlight Straight from Gallery */}
-          <input
-            ref={storyFileInputRef}
-            type="file"
-            accept="image/*,video/*"
-            multiple
-            aria-label="Choose photo or video from gallery for Story"
-            onChange={(e) => {
-              const selected = Array.from(e.target.files || []);
-              e.target.value = '';
-              if (selected.length > 0) {
-                onOpenCreateStory?.(selected);
-              }
-            }}
-            className="hidden"
-          />
-
           {/* Full-Bleed 3-Tab Content Bar: Posts | Reels | Photos */}
           <div className="mt-1">
             <div
@@ -765,7 +763,8 @@ export function ProfileAndSettings({
             ) : (
               <div className="grid grid-cols-3 gap-0.5 bg-[#070612]">
                 {visiblePosts.map((p) => {
-                  const isVideo = Boolean(p.isReel || p.mediaType === 'video');
+                  const isReelOrVideo = Boolean(p.isReel || p.mediaType === 'video');
+                  const isActualVideo = p.mediaType === 'video';
                   const viewsEstimate = computePostViewEstimate(p);
                   return (
                     <button
@@ -778,7 +777,7 @@ export function ProfileAndSettings({
                       className="relative aspect-[4/5] bg-[#131026] overflow-hidden group focus:outline-none focus:ring-2 focus:ring-violet-400"
                     >
                       {p.mediaUrl ? (
-                        isVideo ? (
+                        isActualVideo ? (
                           <video
                             src={`${p.mediaUrl}#t=0.1`}
                             muted
@@ -802,7 +801,7 @@ export function ProfileAndSettings({
                         </div>
                       )}
 
-                      {isVideo && (
+                      {isReelOrVideo && (
                         <span className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center">
                           <Play className="w-3 h-3 fill-white" />
                         </span>
@@ -1074,25 +1073,113 @@ export function ProfileAndSettings({
         </div>
       )}
 
-      {/* Selected Post / Reel Viewer & Delete Modal */}
-      {selectedPost && (
+      {/* Full-Screen Selected Post / Reel / Photo Viewer */}
+      {selectedPost && currentUser && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Post details"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setSelectedPost(null);
-              setConfirmDeletePostId(null);
-            }
-          }}
+          aria-label="Full-screen post viewer"
+          data-testid="profile-post-fullscreen"
+          className="fixed inset-0 z-[70] w-screen h-[100dvh] bg-black text-white flex flex-col overflow-hidden"
         >
-          <div className="w-full max-w-md rounded-3xl bg-[#131026] border border-white/15 text-white overflow-hidden shadow-2xl">
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-200">
-                {selectedPost.isReel || selectedPost.mediaType === 'video' ? 'Reel' : 'Post'}
-              </span>
+          {/* Top Sticky Full-Screen Header */}
+          <div
+            style={{ paddingTop: 'max(0.65rem, var(--vt-safe-top))' }}
+            className="px-3 sm:px-6 pb-2.5 border-b border-white/10 bg-[#0A0817]/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPost(null);
+                  setConfirmDeletePostId(null);
+                }}
+                aria-label="Back to profile"
+                className="min-h-[42px] min-w-[42px] rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <Avatar
+                src={currentUser.avatarUrl}
+                name={currentUser.displayName}
+                size="sm"
+                frame={currentUser.profileFrame}
+              />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-white truncate">
+                  @{currentUser.username}
+                </p>
+                <p className="text-[11px] text-slate-400 truncate tabular-nums">
+                  {selectedPost.isReel || selectedPost.mediaType === 'video' ? 'Reel' : 'Post'}
+                  {selectedPostIndex >= 0 && visiblePosts.length > 1
+                    ? ` · ${selectedPostIndex + 1} / ${visiblePosts.length}`
+                    : ''}
+                  {selectedPost.filterName ? ` · ${selectedPost.filterName}` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {visiblePosts.length > 1 && selectedPostIndex >= 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prev =
+                        visiblePosts[(selectedPostIndex - 1 + visiblePosts.length) % visiblePosts.length];
+                      setSelectedPost(prev);
+                      setConfirmDeletePostId(null);
+                    }}
+                    aria-label="Previous post"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = visiblePosts[(selectedPostIndex + 1) % visiblePosts.length];
+                      setSelectedPost(next);
+                      setConfirmDeletePostId(null);
+                    }}
+                    aria-label="Next post"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
+              {confirmDeletePostId === selectedPost.id ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={deletingPostId === selectedPost.id}
+                    onClick={() => handleDeleteOwnPost(selectedPost.id)}
+                    className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white"
+                  >
+                    {deletingPostId === selectedPost.id ? 'Deleting...' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeletePostId(null)}
+                    className="min-h-[38px] px-2.5 rounded-xl bg-white/10 text-xs text-slate-200"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeletePostId(selectedPost.id)}
+                  aria-label="Delete post"
+                  className="min-h-[40px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-xs font-medium text-rose-200 flex items-center gap-1"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span className="hidden sm:inline">Delete</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -1100,81 +1187,82 @@ export function ProfileAndSettings({
                   setConfirmDeletePostId(null);
                 }}
                 aria-label="Close post details"
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 flex items-center justify-center"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
+          </div>
 
-            {selectedPost.mediaUrl && (
-              <div className="bg-black max-h-[55dvh] flex items-center justify-center overflow-hidden">
-                {selectedPost.isReel || selectedPost.mediaType === 'video' ? (
-                  <video
-                    src={selectedPost.mediaUrl}
-                    controls
-                    autoPlay
-                    className="w-full max-h-[55dvh] object-contain"
-                  />
-                ) : (
-                  <img
-                    src={selectedPost.mediaUrl}
-                    alt={selectedPost.caption || 'Post'}
-                    referrerPolicy="no-referrer"
-                    className="w-full max-h-[55dvh] object-contain"
-                  />
-                )}
+          {/* Center Full-Screen Media Canvas */}
+          <div className="flex-1 min-h-0 bg-black flex items-center justify-center relative overflow-hidden">
+            {selectedPost.mediaUrl ? (
+              selectedPost.mediaType === 'video' ? (
+                <video
+                  key={selectedPost.id}
+                  src={selectedPost.mediaUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  loop
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <img
+                  src={selectedPost.mediaUrl}
+                  alt={selectedPost.caption || 'Post'}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
+              )
+            ) : (
+              <div className="w-full h-full flex items-center justify-center p-6 sm:p-10 bg-gradient-to-br from-[#1C1438] via-[#0B0918] to-black">
+                <p className="max-w-xl text-center text-base sm:text-xl font-medium text-white leading-relaxed whitespace-pre-wrap">
+                  {selectedPost.caption}
+                </p>
               </div>
             )}
 
-            <div className="p-4 space-y-3">
-              {selectedPost.caption && (
-                <p className="text-xs sm:text-sm text-slate-200">{selectedPost.caption}</p>
-              )}
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-4 text-xs text-slate-300 tabular-nums">
-                  <span className="inline-flex items-center gap-1">
-                    <Eye className="w-3.5 h-3.5 text-emerald-300" />
-                    {formatCompactStat(computePostViewEstimate(selectedPost))}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Heart className="w-3.5 h-3.5 text-pink-400" />
-                    {selectedPost.likesCount}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <MessageCircle className="w-3.5 h-3.5 text-violet-300" />
-                    {selectedPost.commentsCount}
+            {selectedPost.songTitle && (
+              <div className="absolute bottom-3 left-3 right-3 sm:left-5 sm:right-auto max-w-sm pointer-events-none">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[11px] font-medium text-pink-200 max-w-full">
+                  <Music2 className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                  <span className="truncate">
+                    {selectedPost.songTitle}
+                    {selectedPost.songArtist ? ` · ${selectedPost.songArtist}` : ''}
                   </span>
                 </div>
+              </div>
+            )}
+          </div>
 
-                {confirmDeletePostId === selectedPost.id ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={deletingPostId === selectedPost.id}
-                      onClick={() => handleDeleteOwnPost(selectedPost.id)}
-                      className="min-h-[34px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white"
-                    >
-                      {deletingPostId === selectedPost.id ? 'Deleting...' : 'Confirm'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeletePostId(null)}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-white/10 text-xs text-slate-200"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeletePostId(selectedPost.id)}
-                    className="min-h-[36px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-xs font-medium text-rose-200 flex items-center gap-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Delete
-                  </button>
-                )}
+          {/* Bottom Full-Screen Details & Engagement Bar */}
+          <div
+            style={{ paddingBottom: 'max(0.85rem, var(--vt-safe-bottom))' }}
+            className="px-4 sm:px-6 pt-3 border-t border-white/10 bg-[#0A0817]/95 space-y-2 shrink-0"
+          >
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-5 text-xs sm:text-sm text-slate-200 tabular-nums">
+                <span className="inline-flex items-center gap-1.5">
+                  <Eye className="w-4 h-4 text-emerald-300" />
+                  {formatCompactStat(computePostViewEstimate(selectedPost))} views
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Heart className="w-4 h-4 text-pink-400" />
+                  {selectedPost.likesCount} likes
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <MessageCircle className="w-4 h-4 text-violet-300" />
+                  {selectedPost.commentsCount} comments
+                </span>
               </div>
             </div>
+            {selectedPost.caption && selectedPost.mediaUrl && (
+              <p className="text-xs sm:text-sm text-slate-200 max-h-24 overflow-y-auto leading-relaxed">
+                <span className="font-semibold text-white mr-1.5">@{currentUser.username}</span>
+                {selectedPost.caption}
+              </p>
+            )}
           </div>
         </div>
       )}

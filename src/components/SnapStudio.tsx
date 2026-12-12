@@ -75,10 +75,16 @@ import { MediaLibraryPicker } from './MediaLibraryPicker';
 import { PeopleTagPicker } from './PeopleTagPicker';
 import { canMessageBetweenUsers } from '../lib/chatHelpers';
 import { vibeSongPlayer } from '../utils/audioPlayer';
+import type { CreateFormat, SelectedGalleryMedia } from '../lib/createGallery';
+import defaultStudioPhoto from '../assets/images/vibe_post_studio_1796239142815.jpg';
 
 interface SnapStudioProps {
   t: TranslationKeys;
   currentUser: UserProfile | null;
+  initialMode?: 'camera' | 'editor';
+  initialEditorMedia?: SelectedGalleryMedia | null;
+  onConsumeInitialMedia?: () => void;
+  onOpenProGallery?: (format: CreateFormat) => void;
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
   onOpenStore: () => void;
@@ -94,6 +100,10 @@ const RECENT_FILTER_KEY = 'vt_recent_filters_v1';
 export function SnapStudio({
   t,
   currentUser,
+  initialMode = 'camera',
+  initialEditorMedia = null,
+  onConsumeInitialMedia,
+  onOpenProGallery,
   onNotify,
   onRequireAuth,
   onOpenStore,
@@ -110,7 +120,7 @@ export function SnapStudio({
   const recordCanvasStreamRef = useRef<MediaStream | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
 
-  const [mode, setMode] = useState<'camera' | 'editor'>('camera');
+  const [mode, setMode] = useState<'camera' | 'editor'>(initialEditorMedia ? 'editor' : initialMode);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrorPreference, setMirrorPreference] = useState<CameraMirrorPreference>('auto');
   const [captureMode, setCaptureMode] = useState<CameraCaptureMode>('photo');
@@ -125,12 +135,11 @@ export function SnapStudio({
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [recordedVideoUrl, setRecordedVideoUrl] = useState<string>('');
+  const [recordedVideoFile, setRecordedVideoFile] = useState<File | null>(null);
   const [cameraError, setCameraError] = useState<string>('');
 
   // Editor media & filter state
-  const [sourceImageSrc, setSourceImageSrc] = useState<string>(
-    '/src/assets/images/vibe_post_studio_1796239142815.jpg'
-  );
+  const [sourceImageSrc, setSourceImageSrc] = useState<string>(defaultStudioPhoto);
   const [editorStep, setEditorStep] = useState<StudioEditorStep>('edit');
   const [studioTab, setStudioTab] = useState<StudioToolTab>('filters');
   const [selectedFilter, setSelectedFilter] = useState<PhotoFilter>(INITIAL_FILTERS[0]);
@@ -211,6 +220,25 @@ export function SnapStudio({
         .filter((f): f is PhotoFilter => Boolean(f)),
     [recentFilterIds]
   );
+
+  useEffect(() => {
+    if (!initialEditorMedia) return;
+    if (initialEditorMedia.mediaType === 'video') {
+      setRecordedVideoUrl(initialEditorMedia.url);
+      setRecordedVideoFile(initialEditorMedia.file || null);
+      setPublishFormat(initialEditorMedia.format || 'reel');
+    } else {
+      setRecordedVideoUrl('');
+      setRecordedVideoFile(null);
+      setSourceImageSrc(initialEditorMedia.url);
+      setPublishFormat(initialEditorMedia.format || 'post');
+    }
+    setRotation(0);
+    setFlipHorizontal(false);
+    setEditorStep('edit');
+    setMode('editor');
+    onConsumeInitialMedia?.();
+  }, [initialEditorMedia, onConsumeInitialMedia]);
 
   useEffect(() => {
     apiFetch<{ users: UserProfile[] }>('/api/social/users')
@@ -563,9 +591,11 @@ export function SnapStudio({
     const url = URL.createObjectURL(file);
     if (file.type.startsWith('video/')) {
       setRecordedVideoUrl(url);
+      setRecordedVideoFile(file);
       setPublishFormat('reel');
     } else {
       setRecordedVideoUrl('');
+      setRecordedVideoFile(null);
       setSourceImageSrc(url);
       setPublishFormat('post');
     }
@@ -701,9 +731,25 @@ export function SnapStudio({
 
   async function uploadEditedSnap(source: 'camera' | 'story' | 'gallery') {
     if (recordedVideoUrl) {
+      if (recordedVideoFile) {
+        const up = await uploadFilesToCloud([recordedVideoFile], source, 'public');
+        return up.items[0];
+      }
+      if (recordedVideoUrl.startsWith('/api/media/') || recordedVideoUrl.startsWith('/uploads/')) {
+        return {
+          id: `existing-${Date.now()}`,
+          url: recordedVideoUrl,
+          mediaType: 'video' as const,
+          source,
+          privacy: 'public' as const,
+          originalName: 'reel-video.mp4',
+          sizeBytes: 0,
+          createdAt: Date.now(),
+        };
+      }
       const res = await fetch(recordedVideoUrl);
       const blob = await res.blob();
-      const file = new File([blob], `snap-${Date.now()}.webm`, { type: 'video/webm' });
+      const file = new File([blob], `snap-${Date.now()}.webm`, { type: blob.type || 'video/webm' });
       const up = await uploadFilesToCloud([file], source, 'public');
       return up.items[0];
     }
@@ -922,17 +968,27 @@ export function SnapStudio({
               </div>
               <p className="text-sm text-slate-200 leading-relaxed">{cameraError}</p>
               <div className="flex flex-col gap-2.5">
-                <label className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer">
-                  <ImagePlus className="w-4 h-4" />
-                  Select Photo / Video from Gallery
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    capture="environment"
-                    onChange={handleGalleryUpload}
-                    className="sr-only"
-                  />
-                </label>
+                {onOpenProGallery ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenProGallery(publishFormat)}
+                    className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    Open Creator Gallery
+                  </button>
+                ) : (
+                  <label className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer">
+                    <ImagePlus className="w-4 h-4" />
+                    Open Photo Gallery
+                    <input
+                      type="file"
+                      accept="image/*,video/*"
+                      onChange={handleGalleryUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
                 <button
                   type="button"
                   onClick={() => setMode('editor')}
@@ -1219,18 +1275,32 @@ export function SnapStudio({
 
           {/* Pro 3-Slot Shutter Dock (Gallery | Big Primary Shutter | Flip Front/Back) */}
           <div className="flex items-center justify-center gap-8 sm:gap-12 pt-0.5">
-            <label className="flex flex-col items-center gap-1 cursor-pointer group">
-              <span className="w-12 h-12 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center group-hover:bg-black/90">
-                <ImagePlus className="w-5 h-5 text-violet-300" />
-              </span>
-              <span className="text-[11px] font-semibold text-white">Gallery</span>
-              <input
-                type="file"
-                accept="image/*,video/*"
-                onChange={handleGalleryUpload}
-                className="sr-only"
-              />
-            </label>
+            {onOpenProGallery ? (
+              <button
+                type="button"
+                data-testid="camera-open-gallery-btn"
+                onClick={() => onOpenProGallery(captureMode === 'video' ? 'reel' : publishFormat)}
+                className="flex flex-col items-center gap-1 group"
+              >
+                <span className="w-12 h-12 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center group-hover:bg-black/90">
+                  <ImagePlus className="w-5 h-5 text-violet-300" />
+                </span>
+                <span className="text-[11px] font-semibold text-white">Gallery</span>
+              </button>
+            ) : (
+              <label className="flex flex-col items-center gap-1 cursor-pointer group">
+                <span className="w-12 h-12 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center group-hover:bg-black/90">
+                  <ImagePlus className="w-5 h-5 text-violet-300" />
+                </span>
+                <span className="text-[11px] font-semibold text-white">Gallery</span>
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  onChange={handleGalleryUpload}
+                  className="sr-only"
+                />
+              </label>
+            )}
 
             {captureMode === 'photo' ? (
               <button
@@ -1573,16 +1643,28 @@ export function SnapStudio({
             </button>
           )}
 
-          <label className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-            <ImagePlus className="w-4 h-4 text-violet-300" />
-            <span>Gallery</span>
-            <input
-              type="file"
-              accept="image/*,video/*"
-              onChange={handleGalleryUpload}
-              className="sr-only"
-            />
-          </label>
+          {onOpenProGallery ? (
+            <button
+              type="button"
+              data-testid="studio-open-gallery-btn"
+              onClick={() => onOpenProGallery(publishFormat)}
+              className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ImagePlus className="w-4 h-4 text-violet-300" />
+              <span>Gallery</span>
+            </button>
+          ) : (
+            <label className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+              <ImagePlus className="w-4 h-4 text-violet-300" />
+              <span>Gallery</span>
+              <input
+                type="file"
+                accept="image/*,video/*"
+                onChange={handleGalleryUpload}
+                className="sr-only"
+              />
+            </label>
+          )}
         </div>
 
         {/* Step Indicator Switch */}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Search,
   MessageCircle,
   Ban,
@@ -13,6 +14,10 @@ import {
   Send,
   Pin,
   Trash2,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Music2,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime } from '../utils/api';
 import type { FeedPost, PostComment, UserProfile } from '../types/vibe';
@@ -64,6 +69,7 @@ export function ExploreDirectory({
   const [reportReason, setReportReason] = useState('Harassment or spam');
   const [reportDetails, setReportDetails] = useState('');
   const [connectionsModalTab, setConnectionsModalTab] = useState<'followers' | 'following' | null>(null);
+  const [fullscreenPost, setFullscreenPost] = useState<FeedPost | null>(null);
 
   async function loadDirectory() {
     setLoading(true);
@@ -113,7 +119,11 @@ export function ExploreDirectory({
   }, [initialUserId]);
 
   useEffect(() => {
-    return registerChildBackHandler(() => {
+    const closeTop = () => {
+      if (fullscreenPost) {
+        setFullscreenPost(null);
+        return true;
+      }
       if (reportTarget) {
         setReportTarget(null);
         return true;
@@ -123,8 +133,17 @@ export function ExploreDirectory({
         return true;
       }
       return false;
-    });
-  }, [reportTarget, selectedProfile]);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeTop();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    const unreg = registerChildBackHandler(closeTop);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      unreg();
+    };
+  }, [fullscreenPost, reportTarget, selectedProfile]);
 
   async function handleFollow(userId: string) {
     if (!currentUser) {
@@ -472,37 +491,47 @@ export function ExploreDirectory({
         </div>
       )}
 
-      {/* Full Public Profile Modal with Uploaded Posts & Reels + Interactive Likes & Comments */}
+      {/* Full-Screen Public Profile Modal (Coverless Full-Height Native Experience) */}
       {selectedProfile && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`${selectedProfile.displayName} profile`}
           data-testid="user-profile-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0817]/95 backdrop-blur-md md:p-4"
         >
-          <div className="w-full max-w-2xl max-h-[92dvh] rounded-3xl bg-[#141028] border border-white/10 overflow-y-auto text-white shadow-2xl">
-            <div className="h-32 sm:h-40 bg-gradient-to-r from-[#2E1065] to-[#831843] relative">
-              {selectedProfile.coverUrl && (
-                <img
-                  src={selectedProfile.coverUrl}
-                  alt="Profile cover"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover opacity-80"
-                />
-              )}
+          <div className="w-full h-[100dvh] md:max-w-4xl md:h-[94dvh] md:rounded-3xl bg-[#0B0A1A] md:border md:border-white/10 overflow-y-auto text-white shadow-2xl">
+            {/* Sticky Clean Native Top Bar (No Cover Clutter) */}
+            <div
+              style={{ paddingTop: 'max(0.65rem, var(--vt-safe-top))' }}
+              className="sticky top-0 z-20 px-4 sm:px-6 pb-3 bg-[#0B0A1A]/95 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedProfile(null)}
+                  aria-label="Back from profile"
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-white flex items-center justify-center shrink-0"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <span className="font-display text-base sm:text-lg font-bold text-white truncate">
+                  @{selectedProfile.username}
+                </span>
+                {selectedProfile.isPremium && <VerifiedBlueBadge size="sm" />}
+              </div>
               <button
                 type="button"
                 onClick={() => setSelectedProfile(null)}
                 aria-label="Close profile dialog"
-                className="absolute top-3 right-3 min-h-[40px] min-w-[40px] rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 flex items-center justify-center shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="px-5 sm:px-6 pb-6 -mt-10 relative space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="px-4 sm:px-6 py-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <Avatar
                   src={selectedProfile.avatarUrl}
                   name={selectedProfile.displayName}
@@ -693,28 +722,42 @@ export function ExploreDirectory({
                                 · {formatRelativeTime(post.createdAt)}
                               </span>
                             </span>
-                            {post.filterName && (
-                              <span className="text-[10px] text-violet-300 bg-violet-500/10 px-2 py-0.5 rounded-md">
-                                {post.filterName}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-2">
+                              {post.filterName && (
+                                <span className="text-[10px] text-violet-300 bg-violet-500/10 px-2 py-0.5 rounded-md">
+                                  {post.filterName}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setFullscreenPost(post)}
+                                aria-label="Open post full screen"
+                                className="min-h-[30px] px-2 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white flex items-center gap-1 text-[11px]"
+                              >
+                                <Maximize2 className="w-3 h-3" />
+                                <span>Full Screen</span>
+                              </button>
+                            </div>
                           </div>
 
                           {post.mediaUrl && (
-                            <div className="bg-black max-h-80 flex items-center justify-center overflow-hidden">
+                            <div
+                              onClick={() => setFullscreenPost(post)}
+                              className="bg-black max-h-[65dvh] flex items-center justify-center overflow-hidden cursor-pointer relative group"
+                            >
                               {post.mediaType === 'video' ? (
                                 <video
                                   src={post.mediaUrl}
                                   controls
                                   playsInline
-                                  className="w-full max-h-80 object-contain"
+                                  className="w-full max-h-[65dvh] object-contain"
                                 />
                               ) : (
                                 <img
                                   src={post.mediaUrl}
                                   alt={post.caption || 'Uploaded post'}
                                   referrerPolicy="no-referrer"
-                                  className="w-full max-h-80 object-cover"
+                                  className="w-full max-h-[65dvh] object-contain group-hover:scale-[1.01] transition-transform"
                                 />
                               )}
                             </div>
@@ -866,6 +909,167 @@ export function ExploreDirectory({
                 )}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Viewer for Clicked Post / Reel Inside Any User Profile */}
+      {fullscreenPost && selectedProfile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-screen user post viewer"
+          data-testid="explore-post-fullscreen"
+          className="fixed inset-0 z-[75] w-screen h-[100dvh] bg-black text-white flex flex-col overflow-hidden"
+        >
+          <div
+            style={{ paddingTop: 'max(0.65rem, var(--vt-safe-top))' }}
+            className="px-3 sm:px-6 pb-2.5 border-b border-white/10 bg-[#0A0817]/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setFullscreenPost(null)}
+                aria-label="Back to user profile"
+                className="min-h-[42px] min-w-[42px] rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <Avatar
+                src={selectedProfile.avatarUrl}
+                name={selectedProfile.displayName}
+                size="sm"
+                frame={selectedProfile.profileFrame}
+              />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-white truncate">
+                  @{selectedProfile.username}
+                </p>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {fullscreenPost.isReel || fullscreenPost.mediaType === 'video' ? 'Reel' : 'Post'} ·{' '}
+                  {formatRelativeTime(fullscreenPost.createdAt)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {visibleProfilePosts.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = visibleProfilePosts.findIndex((p) => p.id === fullscreenPost.id);
+                      const prev =
+                        visibleProfilePosts[(idx - 1 + visibleProfilePosts.length) % visibleProfilePosts.length];
+                      if (prev) setFullscreenPost(prev);
+                    }}
+                    aria-label="Previous user post"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = visibleProfilePosts.findIndex((p) => p.id === fullscreenPost.id);
+                      const next = visibleProfilePosts[(idx + 1) % visibleProfilePosts.length];
+                      if (next) setFullscreenPost(next);
+                    }}
+                    aria-label="Next user post"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setFullscreenPost(null)}
+                aria-label="Close full-screen viewer"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 bg-black flex items-center justify-center relative overflow-hidden">
+            {fullscreenPost.mediaUrl ? (
+              fullscreenPost.mediaType === 'video' ? (
+                <video
+                  key={fullscreenPost.id}
+                  src={fullscreenPost.mediaUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  loop
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <img
+                  src={fullscreenPost.mediaUrl}
+                  alt={fullscreenPost.caption || 'Post'}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
+              )
+            ) : (
+              <div className="w-full h-full flex items-center justify-center p-6 sm:p-10 bg-gradient-to-br from-[#1C1438] via-[#0B0918] to-black">
+                <p className="max-w-xl text-center text-base sm:text-xl font-medium text-white leading-relaxed whitespace-pre-wrap">
+                  {fullscreenPost.caption}
+                </p>
+              </div>
+            )}
+
+            {fullscreenPost.songTitle && (
+              <div className="absolute bottom-3 left-3 right-3 sm:left-5 sm:right-auto max-w-sm pointer-events-none">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[11px] font-medium text-pink-200 max-w-full">
+                  <Music2 className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                  <span className="truncate">
+                    {fullscreenPost.songTitle}
+                    {fullscreenPost.songArtist ? ` · ${fullscreenPost.songArtist}` : ''}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div
+            style={{ paddingBottom: 'max(0.85rem, var(--vt-safe-bottom))' }}
+            className="px-4 sm:px-6 pt-3 border-t border-white/10 bg-[#0A0817]/95 space-y-2 shrink-0"
+          >
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void handleLikeProfilePost(fullscreenPost.id)}
+                className={`min-h-[38px] px-3.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold ${
+                  fullscreenPost.likedByMe
+                    ? 'bg-pink-500/20 text-pink-300'
+                    : 'bg-white/10 text-slate-200'
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${fullscreenPost.likedByMe ? 'fill-pink-400 text-pink-400' : ''}`} />
+                <span className="tabular-nums">{fullscreenPost.likesCount}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pid = fullscreenPost.id;
+                  setFullscreenPost(null);
+                  handleToggleComments(pid);
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl bg-white/10 text-slate-200 flex items-center gap-1.5 text-xs font-medium"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span className="tabular-nums">{fullscreenPost.commentsCount} Comments</span>
+              </button>
+            </div>
+            {fullscreenPost.caption && fullscreenPost.mediaUrl && (
+              <p className="text-xs sm:text-sm text-slate-200 max-h-20 overflow-y-auto leading-relaxed">
+                <span className="font-semibold text-white mr-1.5">@{selectedProfile.username}</span>
+                {fullscreenPost.caption}
+              </p>
+            )}
           </div>
         </div>
       )}

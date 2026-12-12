@@ -519,9 +519,11 @@ export function StoriesModal({
 interface CreateStoryModalProps {
   open: boolean;
   preselectedFiles?: File[];
+  preselectedMedia?: { url: string; mediaType: 'image' | 'video' } | null;
   preselectedReel?: FeedPost | null;
   availableReels?: FeedPost[];
   isPremium?: boolean;
+  onOpenProGallery?: () => void;
   onClose: () => void;
   onCreated: () => void;
   onNotify: (msg: string) => void;
@@ -530,9 +532,11 @@ interface CreateStoryModalProps {
 export function CreateStoryModal({
   open,
   preselectedFiles,
+  preselectedMedia = null,
   preselectedReel,
   availableReels = [],
   isPremium = false,
+  onOpenProGallery,
   onClose,
   onCreated,
   onNotify,
@@ -553,7 +557,8 @@ export function CreateStoryModal({
   });
   const [uploading, setUploading] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const directInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -586,6 +591,20 @@ export function CreateStoryModal({
       setPickedLibraryMedia(null);
       setFiles(preselectedFiles);
       setPreviewUrl(URL.createObjectURL(preselectedFiles[0]));
+    } else if (preselectedMedia?.url) {
+      setPickedReel(null);
+      setFiles([]);
+      setPreviewUrl('');
+      setPickedLibraryMedia({
+        id: `pro-${Date.now()}`,
+        url: preselectedMedia.url,
+        mediaType: preselectedMedia.mediaType,
+        source: 'gallery',
+        privacy: 'public',
+        originalName: 'Gallery Media',
+        sizeBytes: 0,
+        createdAt: Date.now(),
+      });
     }
     apiFetch<{ items: MediaAsset[] }>('/api/media/my')
       .then((res) =>
@@ -594,7 +613,7 @@ export function CreateStoryModal({
         )
       )
       .catch(() => setRecentLibrary([]));
-  }, [open, preselectedFiles, preselectedReel]);
+  }, [open, preselectedFiles, preselectedMedia, preselectedReel]);
 
   if (!open) return null;
 
@@ -733,41 +752,67 @@ export function CreateStoryModal({
         </div>
 
         <input
-          ref={directInputRef}
+          ref={photoInputRef}
           type="file"
-          accept="image/*,video/*"
+          accept="image/*"
           multiple
           onChange={handleSelectFiles}
           className="sr-only"
         />
+        <input
+          ref={videoInputRef}
+          type="file"
+          accept="video/mp4,video/quicktime,video/webm,video/*"
+          onChange={handleSelectFiles}
+          className="sr-only"
+        />
 
-        <button
-          type="button"
-          onClick={() => directInputRef.current?.click()}
-          className="w-full cursor-pointer rounded-2xl border border-dashed border-violet-400/40 bg-[#0D0A1B] p-4 text-center hover:border-pink-400/70 transition-colors min-h-[150px] flex flex-col items-center justify-center gap-2"
-        >
-          {activePreviewUrl ? (
-            <div className="space-y-2 w-full">
-              {activeIsVideo ? (
-                <video src={activePreviewUrl} className="max-h-52 mx-auto rounded-xl" controls />
-              ) : (
-                <img src={activePreviewUrl} alt="Story preview" className="max-h-52 mx-auto rounded-xl object-cover" />
-              )}
-              {pickedReel && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-pink-500/20 border border-pink-400/35 text-[11px] font-semibold text-pink-200">
-                  <Film className="w-3.5 h-3.5" />
-                  Reel by @{pickedReel.author.username}
-                </span>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-1.5 flex flex-col items-center">
-              <ImagePlus className="w-8 h-8 text-pink-300" />
-              <p className="text-sm font-medium text-white">Open Phone Storage / Gallery</p>
-              <p className="text-xs text-slate-400">Select photo or video directly · Disappears in 24h</p>
-            </div>
-          )}
-        </button>
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => (onOpenProGallery ? onOpenProGallery() : photoInputRef.current?.click())}
+            className="w-full cursor-pointer rounded-2xl border border-dashed border-violet-400/40 bg-[#0D0A1B] p-4 text-center hover:border-pink-400/70 transition-colors min-h-[150px] flex flex-col items-center justify-center gap-2"
+          >
+            {activePreviewUrl ? (
+              <div className="space-y-2 w-full">
+                {activeIsVideo ? (
+                  <video src={activePreviewUrl} className="max-h-52 mx-auto rounded-xl" controls />
+                ) : (
+                  <img src={activePreviewUrl} alt="Story preview" className="max-h-52 mx-auto rounded-xl object-cover" />
+                )}
+                {pickedReel && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-pink-500/20 border border-pink-400/35 text-[11px] font-semibold text-pink-200">
+                    <Film className="w-3.5 h-3.5" />
+                    Reel by @{pickedReel.author.username}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1.5 flex flex-col items-center">
+                <ImagePlus className="w-8 h-8 text-pink-300" />
+                <p className="text-sm font-medium text-white">Open Creator Gallery</p>
+                <p className="text-xs text-slate-400">Pick photos or videos cleanly · Disappears in 24h</p>
+              </div>
+            )}
+          </button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              className="h-9 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-violet-200 flex items-center justify-center gap-1.5"
+            >
+              <ImagePlus className="w-3.5 h-3.5" /> Phone Photos
+            </button>
+            <button
+              type="button"
+              onClick={() => videoInputRef.current?.click()}
+              className="h-9 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-pink-200 flex items-center justify-center gap-1.5"
+            >
+              <Film className="w-3.5 h-3.5" /> Phone Videos
+            </button>
+          </div>
+        </div>
 
         {reelPickList.length > 0 && (
           <div className="space-y-1.5">

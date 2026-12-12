@@ -93,6 +93,8 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { UpdateAvailableModal, type PendingApkUpdateInfo } from './components/UpdateAvailableModal';
 import { PromoVideoModal } from './components/PromoVideoModal';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
+import { CreateMediaGalleryModal } from './components/CreateMediaGalleryModal';
+import type { CreateFormat, SelectedGalleryMedia } from './lib/createGallery';
 
 type ActiveView = 'home' | 'reels' | 'explore' | 'camera' | 'chats' | 'profile' | 'store' | 'owner';
 
@@ -144,7 +146,15 @@ export default function App() {
   const [activeStoryId, setActiveStoryId] = useState<string | null>(null);
   const [createStoryOpen, setCreateStoryOpen] = useState(false);
   const [storyPreselectedFiles, setStoryPreselectedFiles] = useState<File[] | undefined>(undefined);
+  const [storyPreselectedMedia, setStoryPreselectedMedia] = useState<{
+    url: string;
+    mediaType: 'image' | 'video';
+  } | null>(null);
   const [storyPreselectedReel, setStoryPreselectedReel] = useState<FeedPost | null>(null);
+  const [proGalleryOpen, setProGalleryOpen] = useState(false);
+  const [proGalleryFormat, setProGalleryFormat] = useState<CreateFormat>('post');
+  const [studioInitialMode, setStudioInitialMode] = useState<'camera' | 'editor'>('camera');
+  const [studioInitialMedia, setStudioInitialMedia] = useState<SelectedGalleryMedia | null>(null);
   const [focusedReelId, setFocusedReelId] = useState<string | null>(null);
   const [exploreTargetUserId, setExploreTargetUserId] = useState<string | null>(() => {
     try {
@@ -419,6 +429,38 @@ export default function App() {
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
+  }, []);
+
+  const openProGallery = useCallback((fmt: CreateFormat = 'post') => {
+    setProGalleryFormat(fmt);
+    setProGalleryOpen(true);
+  }, []);
+
+  const handleProGalleryContinue = useCallback((selection: SelectedGalleryMedia) => {
+    setProGalleryOpen(false);
+    if (selection.format === 'story') {
+      setStoryPreselectedReel(null);
+      if (selection.file) {
+        setStoryPreselectedMedia(null);
+        setStoryPreselectedFiles([selection.file]);
+      } else {
+        setStoryPreselectedFiles(undefined);
+        setStoryPreselectedMedia({ url: selection.url, mediaType: selection.mediaType });
+      }
+      setCreateStoryOpen(true);
+      return;
+    }
+    setStudioInitialMode('editor');
+    setStudioInitialMedia(selection);
+    setCameraFullscreen(false);
+    setActiveView('camera');
+  }, []);
+
+  const handleProGalleryOpenCamera = useCallback(() => {
+    setProGalleryOpen(false);
+    setStudioInitialMedia(null);
+    setStudioInitialMode('camera');
+    setActiveView('camera');
   }, []);
 
   const handleClearIncomingCall = useCallback(() => {
@@ -1256,10 +1298,11 @@ export default function App() {
           <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
             <button
               type="button"
-              onClick={() => setActiveView('camera')}
+              data-testid="header-create-btn"
+              onClick={() => openProGallery('post')}
               aria-label="Create Reel, Story, or Post"
               title="Create Post / Story / Reel"
-              className="md:hidden h-8 w-8 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-white flex items-center justify-center shrink-0"
+              className="h-8 w-8 sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white flex items-center justify-center shrink-0"
             >
               <Plus className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
@@ -1883,12 +1926,18 @@ export default function App() {
             notifications={notifications}
             onOpenStory={(id) => setActiveStoryId(id)}
             onOpenCreateStory={(preselected) => {
-              setStoryPreselectedReel(null);
-              setStoryPreselectedFiles(preselected);
-              setCreateStoryOpen(true);
+              if (preselected && preselected.length > 0) {
+                setStoryPreselectedReel(null);
+                setStoryPreselectedMedia(null);
+                setStoryPreselectedFiles(preselected);
+                setCreateStoryOpen(true);
+              } else {
+                openProGallery('story');
+              }
             }}
             onAddReelToStory={(post) => {
               setStoryPreselectedFiles(undefined);
+              setStoryPreselectedMedia(null);
               setStoryPreselectedReel(post);
               setCreateStoryOpen(true);
             }}
@@ -1924,6 +1973,7 @@ export default function App() {
             onSharePost={(post) => setShareSheetPost(post)}
             onAddReelToStory={(post) => {
               setStoryPreselectedFiles(undefined);
+              setStoryPreselectedMedia(null);
               setStoryPreselectedReel(post);
               setCreateStoryOpen(true);
             }}
@@ -1931,7 +1981,11 @@ export default function App() {
               setExploreTargetUserId(uid);
               setActiveView('explore');
             }}
-            onOpenStudio={() => setActiveView('camera')}
+            onOpenStudio={() => {
+              setStudioInitialMode('camera');
+              setActiveView('camera');
+            }}
+            onOpenProGallery={() => openProGallery('reel')}
             onFullscreenChange={setReelsFullscreen}
             onBack={() => {
               setReelsFullscreen(false);
@@ -1964,6 +2018,10 @@ export default function App() {
           <SnapStudio
             t={t}
             currentUser={currentUser}
+            initialMode={studioInitialMode}
+            initialEditorMedia={studioInitialMedia}
+            onConsumeInitialMedia={() => setStudioInitialMedia(null)}
+            onOpenProGallery={(fmt) => openProGallery(fmt)}
             onNotify={notify}
             onRequireAuth={() => {
               setAuthModalTab('password');
@@ -1971,11 +2029,13 @@ export default function App() {
             }}
             onOpenStore={() => setActiveView('store')}
             onExitCamera={() => {
+              setStudioInitialMode('camera');
               setCameraFullscreen(false);
               setActiveView('home');
             }}
             onFullscreenChange={setCameraFullscreen}
             onPublished={() => {
+              setStudioInitialMode('camera');
               setCameraFullscreen(false);
               refreshAll();
               setActiveView('home');
@@ -2024,8 +2084,14 @@ export default function App() {
             onOpenStore={() => setActiveView('store')}
             onOpenStory={(id) => setActiveStoryId(id)}
             onOpenCreateStory={(preselected) => {
-              setStoryPreselectedFiles(preselected);
-              setCreateStoryOpen(true);
+              if (preselected && preselected.length > 0) {
+                setStoryPreselectedReel(null);
+                setStoryPreselectedMedia(null);
+                setStoryPreselectedFiles(preselected);
+                setCreateStoryOpen(true);
+              } else {
+                openProGallery('story');
+              }
             }}
             onOpenSupport={() => setSupportOpen(true)}
             onOpenPrivacyPolicy={() => setPrivacyPolicyOpen(true)}
@@ -2210,15 +2276,32 @@ export default function App() {
       <CreateStoryModal
         open={createStoryOpen}
         preselectedFiles={storyPreselectedFiles}
+        preselectedMedia={storyPreselectedMedia}
         preselectedReel={storyPreselectedReel}
         availableReels={posts.filter((p) => Boolean(p.mediaUrl && (p.isReel || p.mediaType === 'video')))}
         isPremium={Boolean(currentUser?.isPremium || currentUser?.role === 'owner')}
+        onOpenProGallery={() => {
+          setCreateStoryOpen(false);
+          openProGallery('story');
+        }}
         onClose={() => {
           setCreateStoryOpen(false);
           setStoryPreselectedFiles(undefined);
+          setStoryPreselectedMedia(null);
           setStoryPreselectedReel(null);
         }}
         onCreated={refreshAll}
+        onNotify={notify}
+      />
+
+      <CreateMediaGalleryModal
+        open={proGalleryOpen}
+        initialFormat={proGalleryFormat}
+        currentUser={currentUser}
+        posts={posts}
+        onClose={() => setProGalleryOpen(false)}
+        onContinue={handleProGalleryContinue}
+        onOpenCamera={handleProGalleryOpenCamera}
         onNotify={notify}
       />
 
