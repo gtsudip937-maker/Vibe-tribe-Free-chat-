@@ -108,7 +108,6 @@ export function ReelsFeed({
   const [reelFiles, setReelFiles] = useState<File[]>([]);
   const [reelPreview, setReelPreview] = useState('');
   const [recentPickedMedia, setRecentPickedMedia] = useState<MediaAsset | null>(null);
-  const [recentLibrary, setRecentLibrary] = useState<MediaAsset[]>([]);
   const [reelCaption, setReelCaption] = useState('');
   const [reelFilter, setReelFilter] = useState('Cinematic');
   const [reelFilterCat, setReelFilterCat] = useState<string>('All');
@@ -171,17 +170,6 @@ export function ReelsFeed({
       return false;
     });
   }, [mediaPickerReelId, openCommentsReelId, confirmDeleteReelId, uploaderOpen]);
-
-  useEffect(() => {
-    if (!uploaderOpen || !currentUser) return;
-    apiFetch<{ items: MediaAsset[] }>('/api/media/my')
-      .then((res) =>
-        setRecentLibrary(
-          res.items.filter((i) => i.mediaType === 'video' || i.mediaType === 'image').slice(0, 9)
-        )
-      )
-      .catch(() => setRecentLibrary([]));
-  }, [uploaderOpen, currentUser?.id]);
 
   const allReels = posts.filter((p) => Boolean(p.isReel || p.mediaType === 'video' || p.mediaUrl));
   const visibleReels = allReels.filter((r) => {
@@ -1365,35 +1353,6 @@ export function ReelsFeed({
                 </div>
               )}
 
-              {recentLibrary.length > 0 && (
-                <div className="space-y-1.5">
-                  <p className="text-[11px] font-semibold text-slate-300">Recents from Your Gallery</p>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {recentLibrary.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setReelFiles([]);
-                          setReelPreview('');
-                          setRecentPickedMedia(item);
-                        }}
-                        className={`relative aspect-square rounded-xl overflow-hidden border ${
-                          recentPickedMedia?.id === item.id
-                            ? 'border-pink-400 ring-2 ring-pink-400/50'
-                            : 'border-white/10'
-                        }`}
-                      >
-                        {item.mediaType === 'video' ? (
-                          <video src={item.url} className="w-full h-full object-cover" />
-                        ) : (
-                          <img src={item.url} alt={item.originalName} className="w-full h-full object-cover" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
             <div className="md:col-span-7 flex flex-col justify-between gap-3">

@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val vibeTribeUrl: String = (project.findProperty("VIBE_TRIBE_URL") as String?) ?: "https://yourdomain.com/?autostart=1"
-val vibeTribeAppId: String = (project.findProperty("VIBE_TRIBE_APP_ID") as String?) ?: "com.vibetribe.app"
+val vibeTribeUrl: String = (project.findProperty("VIBE_TRIBE_URL") as String?) ?: "https://vibetribeofficial.in/?autostart=1"
+val vibeTribeAppId: String = (project.findProperty("VIBE_TRIBE_APP_ID") as String?) ?: "com.VibeTribeOfficial.app"
 
 android {
     namespace = "com.vibetribe.app"
@@ -14,10 +14,11 @@ android {
         applicationId = vibeTribeAppId
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.4.0"
 
         buildConfigField("String", "VIBE_TRIBE_URL", "\"$vibeTribeUrl\"")
+        setProperty("archivesBaseName", "VibeTribeOfficial")
     }
 
     buildFeatures {

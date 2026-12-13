@@ -35,6 +35,7 @@ export interface UserProfile {
   profilePrivacy: 'public' | 'friends' | 'private';
   allowMediaSave: boolean;
   status: 'active' | 'suspended' | 'temp_blocked' | 'banned';
+  suspendedUntil?: number | null;
   lastActiveAt: number;
   followersCount: number;
   followingCount: number;

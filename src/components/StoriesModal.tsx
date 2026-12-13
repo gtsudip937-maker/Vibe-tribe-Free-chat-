@@ -543,7 +543,6 @@ export function CreateStoryModal({
 }: CreateStoryModalProps) {
   const [files, setFiles] = useState<File[]>([]);
   const [previewUrl, setPreviewUrl] = useState<string>('');
-  const [recentLibrary, setRecentLibrary] = useState<MediaAsset[]>([]);
   const [pickedLibraryMedia, setPickedLibraryMedia] = useState<MediaAsset | null>(null);
   const [pickedReel, setPickedReel] = useState<FeedPost | null>(null);
   const [caption, setCaption] = useState('');
@@ -606,13 +605,6 @@ export function CreateStoryModal({
         createdAt: Date.now(),
       });
     }
-    apiFetch<{ items: MediaAsset[] }>('/api/media/my')
-      .then((res) =>
-        setRecentLibrary(
-          res.items.filter((i) => i.mediaType === 'image' || i.mediaType === 'video').slice(0, 9)
-        )
-      )
-      .catch(() => setRecentLibrary([]));
   }, [open, preselectedFiles, preselectedMedia, preselectedReel]);
 
   if (!open) return null;
@@ -852,37 +844,6 @@ export function CreateStoryModal({
                   <span className="absolute inset-x-0 bottom-0 p-1 bg-black/70 text-[9px] font-semibold text-white truncate">
                     @{reel.author.username}
                   </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {recentLibrary.length > 0 && (
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-semibold text-slate-300">Recents · Phone &amp; Cloud Gallery</p>
-            <div className="grid grid-cols-3 gap-1.5">
-              {recentLibrary.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setFiles([]);
-                    setPreviewUrl('');
-                    setPickedReel(null);
-                    setPickedLibraryMedia(item);
-                  }}
-                  className={`relative aspect-square rounded-xl overflow-hidden border ${
-                    pickedLibraryMedia?.id === item.id
-                      ? 'border-pink-400 ring-2 ring-pink-400/50'
-                      : 'border-white/10'
-                  }`}
-                >
-                  {item.mediaType === 'video' ? (
-                    <video src={item.url} className="w-full h-full object-cover" />
-                  ) : (
-                    <img src={item.url} alt={item.originalName} className="w-full h-full object-cover" />
-                  )}
                 </button>
               ))}
             </div>

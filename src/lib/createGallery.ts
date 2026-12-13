@@ -1,4 +1,4 @@
-import type { FeedPost, MediaAsset } from '../types/vibe';
+import type { FeedPost } from '../types/vibe';
 
 export type CreateFormat = 'post' | 'story' | 'reel';
 export type GalleryFilterTab = 'all' | 'photos' | 'videos' | 'reels';
@@ -7,7 +7,7 @@ export interface CreateGalleryItem {
   id: string;
   url: string;
   mediaType: 'image' | 'video';
-  source: 'device' | 'cloud' | 'reel' | 'post' | 'starter';
+  source: 'device' | 'reel' | 'post' | 'starter';
   title: string;
   createdAt: number;
   file?: File;
@@ -48,7 +48,6 @@ export function getCreateFormatCtaLabel(format: CreateFormat): string {
 
 export function buildUnifiedGalleryItems(input: {
   deviceItems?: CreateGalleryItem[];
-  cloudItems?: MediaAsset[];
   userPosts?: FeedPost[];
   allPosts?: FeedPost[];
   starterItems?: Array<{ id: string; url: string; title: string; mediaType?: 'image' | 'video' }>;
@@ -65,21 +64,6 @@ export function buildUnifiedGalleryItems(input: {
 
   for (const d of input.deviceItems || []) {
     pushUnique(d);
-  }
-
-  const sortedCloud = [...(input.cloudItems || [])].sort(
-    (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
-  );
-  for (const c of sortedCloud) {
-    if (c.mediaType !== 'image' && c.mediaType !== 'video') continue;
-    pushUnique({
-      id: `cloud-${c.id}`,
-      url: c.url,
-      mediaType: c.mediaType,
-      source: 'cloud',
-      title: c.originalName || (c.mediaType === 'video' ? 'Saved Video' : 'Saved Photo'),
-      createdAt: c.createdAt || 0,
-    });
   }
 
   const combinedPosts = [...(input.userPosts || []), ...(input.allPosts || [])].sort(

@@ -7,7 +7,6 @@ import {
   Sliders,
   Sparkles,
   Download,
-  CloudUpload,
   Send,
   Type as TypeIcon,
   PenTool,
@@ -759,7 +758,7 @@ export function SnapStudio({
     return up.items[0];
   }
 
-  async function handleAction(target: 'cloud' | 'post' | 'story' | 'reel' | 'send') {
+  async function handleAction(target: 'post' | 'story' | 'reel' | 'send') {
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -773,9 +772,7 @@ export function SnapStudio({
         ? `${selectedFilter.name} + ${selectedEffect.name}`
         : selectedFilter.name;
 
-      if (target === 'cloud') {
-        onNotify('Saved securely to your VIBE TRIBE Cloud Library.');
-      } else if (target === 'post' || target === 'reel') {
+      if (target === 'post' || target === 'reel') {
         await apiFetch('/api/social/posts', {
           method: 'POST',
           body: JSON.stringify({
@@ -2266,10 +2263,10 @@ export function SnapStudio({
             />
 
             <p className="text-[11px] text-slate-400">
-              Captured photos &amp; videos stay private in Studio preview until you choose Save or Share.
+              Captured photos &amp; videos stay in Studio preview until you publish or export.
             </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={handleSaveToDevice}
@@ -2277,15 +2274,6 @@ export function SnapStudio({
               >
                 <Download className="w-4 h-4" />
                 {t.saveToDevice}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleAction('cloud')}
-                className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-              >
-                <CloudUpload className="w-4 h-4" />
-                {t.saveToCloud}
               </button>
               <button
                 type="button"

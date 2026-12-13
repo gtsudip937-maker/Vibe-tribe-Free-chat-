@@ -161,8 +161,8 @@ export function buildAppSharePayload(input: {
   url: string;
   apkShareUrl: string;
 } {
-  const cleanOrigin = (input.origin || '').replace(/\/+$/, '');
-  const apkShareUrl = cleanOrigin ? `${cleanOrigin}/download-apk` : '/download-apk';
+  const cleanOrigin = (input.origin || 'https://vibetribeofficial.in').replace(/\/+$/, '');
+  const apkShareUrl = `${cleanOrigin}/download-apk`;
   const text = input.hasApkDownload
     ? `Join me on VIBE TRIBE by Sudip Dutta! Open website or download Android APK directly: ${apkShareUrl}`
     : 'Join me on VIBE TRIBE by Sudip Dutta! Open & tap Install App to add VIBE TRIBE to your phone.';

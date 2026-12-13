@@ -94,8 +94,22 @@ export function isOriginAllowedForRequest(input: OriginCheckInput): {
   return { allowed: false, isApkOrigin: false };
 }
 
+export const OFFICIAL_APP_DOMAIN = 'vibetribeofficial.in';
+export const OFFICIAL_PUBLIC_URL = 'https://vibetribeofficial.in';
+export const OFFICIAL_ANDROID_PACKAGE_ID = 'com.VibeTribeOfficial.app';
+export const OFFICIAL_APP_PACKAGE_LABEL = 'VibeTribeOfficial';
+
+export function normalizeAndroidPackageName(rawPkg: string): string {
+  const trimmed = (rawPkg || '').trim();
+  if (!trimmed) return OFFICIAL_ANDROID_PACKAGE_ID;
+  if (/^vibetribeofficial$/i.test(trimmed)) {
+    return OFFICIAL_ANDROID_PACKAGE_ID;
+  }
+  return trimmed;
+}
+
 export function isValidAndroidPackageName(pkg: string): boolean {
-  return /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(pkg.trim());
+  return /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(pkg.trim());
 }
 
 export function normalizeSha256Fingerprint(fp: string): string {
@@ -110,7 +124,7 @@ export function buildAndroidAssetLinks(params: {
   packageName?: string;
   sha256Fingerprints?: string[];
 }) {
-  const pkg = (params.packageName || '').trim();
+  const pkg = normalizeAndroidPackageName(params.packageName || '');
   if (!isValidAndroidPackageName(pkg)) {
     return [];
   }

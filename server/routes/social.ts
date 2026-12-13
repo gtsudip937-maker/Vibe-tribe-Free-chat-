@@ -21,6 +21,7 @@ import { sanitizeBioLinks } from '../../src/lib/bioLinks.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
 import { parseStoredUserTags } from '../../src/lib/mentions.ts';
 import { validateCustomNickname } from '../../src/lib/nicknames.ts';
+import { getUserActivityHistory, recordUserActivity } from '../activityUtils.ts';
 
 export const socialRouter = Router();
 
@@ -301,6 +302,17 @@ socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
     }
   }
 
+  recordUserActivity({
+    userId: req.user!.id,
+    category: 'posts',
+    action: 'post_created',
+    title: reelFlag ? 'Published a Reel' : 'Published a Post',
+    details: cleanCaption ? cleanCaption.slice(0, 120) : reelFlag ? 'Video / Photo Reel' : 'Photo Post',
+    targetId: id,
+    targetType: reelFlag ? 'reel' : 'post',
+    createdAt: now,
+  });
+
   res.status(201).json({ id, isReel: Boolean(reelFlag), taggedUsers, createdAt: now });
 });
 
@@ -413,6 +425,15 @@ socialRouter.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
   }
 
   db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
+  recordUserActivity({
+    userId: user.id,
+    category: 'posts',
+    action: 'post_deleted',
+    title: post.is_reel ? 'Deleted a Reel' : 'Deleted a Post',
+    details: `Removed ${post.is_reel ? 'reel' : 'post'} (${postId})`,
+    targetId: postId,
+    targetType: post.is_reel ? 'reel' : 'post',
+  });
   res.json({ ok: true, id: postId, isReel: Boolean(post.is_reel) });
 });
 
@@ -465,6 +486,15 @@ socialRouter.post('/posts/:id/like', requireAuth, (req: AuthedRequest, res) => {
   if (existing) {
     db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(postId, userId);
     db.prepare('UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?').run(postId);
+    recordUserActivity({
+      userId,
+      category: 'interactions',
+      action: 'post_unliked',
+      title: isReel ? 'Removed like from Reel' : 'Removed like from Post',
+      details: `Unliked ${isReel ? 'reel' : 'post'}`,
+      targetId: postId,
+      targetType: isReel ? 'reel' : 'post',
+    });
     res.json({ liked: false });
   } else {
     db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
@@ -473,6 +503,15 @@ socialRouter.post('/posts/:id/like', requireAuth, (req: AuthedRequest, res) => {
       Date.now()
     );
     db.prepare('UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?').run(postId);
+    recordUserActivity({
+      userId,
+      category: 'interactions',
+      action: 'post_liked',
+      title: isReel ? 'Liked a Reel' : 'Liked a Post',
+      details: `Liked ${isReel ? 'reel' : 'post'}`,
+      targetId: postId,
+      targetType: isReel ? 'reel' : 'post',
+    });
     if (post.user_id !== userId) {
       createNotification(
         post.user_id,
@@ -573,6 +612,16 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
     'INSERT INTO post_comments (id, post_id, user_id, text, is_pinned, created_at) VALUES (?, ?, ?, ?, 0, ?)'
   ).run(id, postId, user.id, cleanText, now);
   db.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').run(postId);
+  recordUserActivity({
+    userId: user.id,
+    category: 'interactions',
+    action: 'comment_created',
+    title: isReel ? 'Commented on a Reel' : 'Commented on a Post',
+    details: cleanText.slice(0, 120),
+    targetId: id,
+    targetType: 'comment',
+    createdAt: now,
+  });
 
   if (post.user_id !== user.id) {
     createNotification(
@@ -1314,6 +1363,23 @@ socialRouter.patch('/profile', requireAuth, (req: AuthedRequest, res) => {
     userId
   );
 
+  recordUserActivity({
+    userId,
+    category: 'account',
+    action: 'profile_updated',
+    title: 'Updated Profile & Preferences',
+    details: [
+      typeof language === 'string' && language !== u.language ? `Language: ${language}` : '',
+      typeof avatarUrl === 'string' && avatarUrl !== u.avatar_url ? 'Updated DP' : '',
+      typeof bio === 'string' && bio !== u.bio ? 'Updated bio' : '',
+      typeof profilePrivacy === 'string' && profilePrivacy !== u.profile_privacy ? `Privacy: ${profilePrivacy}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Saved profile / settings preferences',
+    targetId: userId,
+    targetType: 'profile',
+  });
+
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as AuthUser;
   res.json({ user: sanitizeUserPublic(updated, true) });
 });
@@ -1405,11 +1471,24 @@ socialRouter.post('/users/:id/follow', requireAuth, (req: AuthedRequest, res) =>
   const exists = db
     .prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?')
     .get(followerId, followingId);
+  const targetUser = db
+    .prepare('SELECT username, display_name FROM users WHERE id = ?')
+    .get(followingId) as { username: string; display_name: string } | undefined;
+
   if (exists) {
     db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(
       followerId,
       followingId
     );
+    recordUserActivity({
+      userId: followerId,
+      category: 'connections',
+      action: 'user_unfollowed',
+      title: targetUser ? `Unfollowed @${targetUser.username}` : 'Unfollowed creator',
+      details: targetUser?.display_name || '',
+      targetId: followingId,
+      targetType: 'user',
+    });
     res.json({ following: false });
   } else {
     db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(
@@ -1417,6 +1496,15 @@ socialRouter.post('/users/:id/follow', requireAuth, (req: AuthedRequest, res) =>
       followingId,
       Date.now()
     );
+    recordUserActivity({
+      userId: followerId,
+      category: 'connections',
+      action: 'user_followed',
+      title: targetUser ? `Followed @${targetUser.username}` : 'Followed creator',
+      details: targetUser?.display_name || '',
+      targetId: followingId,
+      targetType: 'user',
+    });
     createNotification(
       followingId,
       followerId,
@@ -1507,6 +1595,11 @@ export function getSupportSettings() {
     configured: Boolean(whatsappUrl || instagramUrl || telegramUrl),
   };
 }
+
+socialRouter.get('/activity-history', requireAuth, (req: AuthedRequest, res) => {
+  const history = getUserActivityHistory(req.user!.id, 250);
+  res.json(history);
+});
 
 socialRouter.get('/support', (_req, res) => {
   res.json({ support: getSupportSettings() });

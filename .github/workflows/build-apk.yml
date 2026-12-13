@@ -6,11 +6,11 @@ on:
       app_url:
         description: 'VIBE TRIBE Website URL'
         required: true
-        default: 'https://vibe-tribe-3or6.onrender.com/?autostart=1'
+        default: 'https://vibetribeofficial.in/?autostart=1'
       package_id:
-        description: 'Android Package ID'
+        description: 'Android Package ID (VibeTribeOfficial)'
         required: true
-        default: 'com.vibetribe.app'
+        default: 'com.VibeTribeOfficial.app'
   push:
     branches:
       - main
@@ -48,11 +48,11 @@ jobs:
         run: |
           APP_URL="${{ inputs.app_url }}"
           if [ -z "$APP_URL" ]; then
-            APP_URL="https://vibe-tribe-3or6.onrender.com/?autostart=1"
+            APP_URL="https://vibetribeofficial.in/?autostart=1"
           fi
           PKG_ID="${{ inputs.package_id }}"
           if [ -z "$PKG_ID" ]; then
-            PKG_ID="com.vibetribe.app"
+            PKG_ID="com.VibeTribeOfficial.app"
           fi
           gradle assembleDebug \
             -PVIBE_TRIBE_URL="$APP_URL" \
@@ -80,5 +80,5 @@ jobs:
           else
             gh release create latest-apk apk-release/VIBE-TRIBE.apk \
               --title "VIBE TRIBE Android APK (Latest)" \
-              --notes "Public direct download APK for VIBE TRIBE (https://vibe-tribe-3or6.onrender.com)."
+              --notes "Public direct download APK for VIBE TRIBE (https://vibetribeofficial.in)."
           fi

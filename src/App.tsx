@@ -1175,15 +1175,19 @@ export default function App() {
           refreshAll();
         } else if (event === 'user:entitlements_updated' && payload.user) {
           setCurrentUser(payload.user as unknown as UserProfile);
-          notify('Owner verified your payment! Your VIBE TRIBE Premium is active now.');
+          notify('Payment verified & approved! Your VIBE TRIBE Premium is active now.');
           refreshAll();
           window.dispatchEvent(new CustomEvent('vibe:payment-sync'));
+          window.dispatchEvent(new CustomEvent('vibe:payment-verified', { detail: payload }));
         } else if (event === 'user:payment_rejected') {
-          notify(String(payload.note || 'Payment verification was rejected by Owner.'));
+          notify(String(payload.note || 'Payment verification was rejected.'));
           refreshAll();
           window.dispatchEvent(new CustomEvent('vibe:payment-sync'));
         } else if (event === 'owner:payment_request') {
-          notify(`New Paytm request: @${String(payload.username || 'user')} · ₹${String(payload.amountInr || '')} (UTR ${String(payload.utr || '')})`);
+          const msg = payload.type === 'bank_credit_logged'
+            ? `Bank credit logged: ₹${String(payload.amountInr || '')} (UTR ${String(payload.utr || '')})`
+            : `New Paytm request: @${String(payload.username || 'user')} · ₹${String(payload.amountInr || '')} (UTR ${String(payload.utr || '')})`;
+          notify(msg);
           window.dispatchEvent(new CustomEvent('vibe:payment-sync'));
         }
       } catch {
@@ -2341,7 +2345,7 @@ export default function App() {
 
       <PromoVideoModal
         open={promoVideoOpen}
-        shareUrl={typeof window !== 'undefined' ? window.location.origin : 'https://vibe-tribe-3or6.onrender.com'}
+        shareUrl={typeof window !== 'undefined' ? window.location.origin : 'https://vibetribeofficial.in'}
         onClose={() => setPromoVideoOpen(false)}
         onNotify={notify}
       />

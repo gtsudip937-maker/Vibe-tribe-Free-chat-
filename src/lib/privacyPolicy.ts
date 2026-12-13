@@ -5,7 +5,7 @@ export interface PrivacyPolicySection {
 }
 
 export const VIBE_TRIBE_PRIVACY_UPDATED = 'December 12, 2026';
-export const VIBE_TRIBE_PRIVACY_CONTACT_EMAIL = 'support@vibetribe.app';
+export const VIBE_TRIBE_PRIVACY_CONTACT_EMAIL = 'support@vibetribeofficial.in';
 export const VIBE_TRIBE_APP_NAME = 'VIBE TRIBE';
 
 export const PRIVACY_POLICY_SECTIONS: PrivacyPolicySection[] = [
@@ -65,7 +65,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacyPolicySection[] = [
     id: 'contact',
     title: '7. Contact & Support',
     bullets: [
-      'For privacy requests, data inquiries, or policy questions, reach out via the in-app Help & Support center (Settings ☰ → Help & Support) or email support@vibetribe.app.',
+      'For privacy requests, data inquiries, or policy questions, reach out via the in-app Help & Support center (Settings ☰ → Help & Support) or email support@vibetribeofficial.in.',
       'We may update this Privacy Policy periodically as new features launch; the latest revision date is always displayed at the top.',
     ],
   },

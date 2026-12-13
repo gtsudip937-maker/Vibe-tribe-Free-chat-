@@ -40,7 +40,7 @@ const REEL_1_CAPTIONS = [
   'Crystal-Clear HD Voice & Live Video Calls · Zero Lag',
   'Verified Blue Tick, Creator Store & 22 Indian Languages',
   'Built-In App Lock PIN, Fast OTP & Android APK v1.2.0',
-  'Join Now · vibe-tribe-3or6.onrender.com/download-apk',
+  'Join Now · vibetribeofficial.in/download-apk',
 ];
 
 const REEL_2_STARTS_MS = [0, 4976, 13425, 20948, 28089, 34091, 42568, 49848];
@@ -1074,11 +1074,11 @@ export function PromoVideoModal({
     try {
       const host = new URL(shareUrl).host;
       if (!host || host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
-        return 'vibe-tribe-3or6.onrender.com';
+        return 'vibetribeofficial.in';
       }
       return host;
     } catch {
-      return 'vibe-tribe-3or6.onrender.com';
+      return 'vibetribeofficial.in';
     }
   })();
 

@@ -177,7 +177,7 @@ async function startServer() {
       .map((s) => s.trim())
       .filter(Boolean);
     const links = buildAndroidAssetLinks({
-      packageName: cfg.androidPackageName || 'com.vibetribe.app',
+      packageName: cfg.androidPackageName || 'com.VibeTribeOfficial.app',
       sha256Fingerprints: fingerprints,
     });
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -202,22 +202,108 @@ async function startServer() {
     });
   });
 
-  // Permanent Android APK Download endpoint (redirects to Owner-configured APK URL, bundled file, or instant mobile install guide)
-  const handleApkDownload = (_req: express.Request, res: express.Response) => {
+  // Same-origin APK streamer (keeps Android WebView & in-app update inside app without opening Chrome)
+  const extractDriveConfirmUrl = (html: string, baseUrl: string): string | null => {
+    const formMatch = html.match(/<form[^>]+action=["']([^"']+)["']/i);
+    const actionRaw = formMatch?.[1]?.replace(/&amp;/g, '&');
+    if (actionRaw) {
+      const target = new URL(actionRaw, baseUrl);
+      const inputs = html.match(/<input[^>]+type=["']hidden["'][^>]*>/gi) || [];
+      for (const tag of inputs) {
+        const name = tag.match(/name=["']([^"']+)["']/i)?.[1];
+        const value = tag.match(/value=["']([^"']*)["']/i)?.[1] ?? '';
+        if (name) target.searchParams.set(name, value);
+      }
+      return target.toString();
+    }
+    const hrefRaw = html.match(/href=["']([^"']*confirm=[^"']+)["']/i)?.[1]?.replace(/&amp;/g, '&');
+    return hrefRaw ? new URL(hrefRaw, baseUrl).toString() : null;
+  };
+
+  const fetchApkStreamFollowRedirects = async (startUrl: string): Promise<Response | null> => {
+    let currentUrl = startUrl;
+    for (let hop = 0; hop < 8; hop++) {
+      const upstream = await fetch(currentUrl, {
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'VibeTribeOfficial-Updater/1.4',
+          Accept: 'application/vnd.android.package-archive,application/octet-stream,*/*',
+        },
+      });
+      if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+        const loc = upstream.headers.get('location');
+        if (!loc) return null;
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      if (!upstream.ok) return null;
+      const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (ctype.includes('text/html')) {
+        const html = (await upstream.text()).slice(0, 64_000);
+        const nextUrl = extractDriveConfirmUrl(html, currentUrl);
+        if (nextUrl && nextUrl !== currentUrl) {
+          currentUrl = nextUrl;
+          continue;
+        }
+        return null;
+      }
+      return upstream;
+    }
+    return null;
+  };
+
+  const streamApkToClient = async (req: express.Request, res: express.Response, forceStream: boolean) => {
     const cfg = getServerDeploymentConfig();
+    const bundledApk = path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk');
+
     if (cfg.apkDownloadUrl) {
+      const wantsSameOriginStream =
+        forceStream ||
+        req.query.stream === '1' ||
+        /VibeTribeAPK|VibeTribeCode/i.test(String(req.headers['user-agent'] || '')) ||
+        Boolean(req.headers['x-requested-with']);
+
+      if (wantsSameOriginStream) {
+        try {
+          const upstream = await fetchApkStreamFollowRedirects(cfg.apkDownloadUrl);
+          if (upstream?.body) {
+            const len = upstream.headers.get('content-length');
+            res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+            res.setHeader('Content-Disposition', 'attachment; filename="VibeTribeOfficial.apk"');
+            res.setHeader('Cache-Control', 'no-store, no-cache');
+            if (len) res.setHeader('Content-Length', len);
+            const { Readable } = await import('node:stream');
+            Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+            return;
+          }
+        } catch {
+          // Fall back to bundled APK or redirect below
+        }
+      }
       res.redirect(302, cfg.apkDownloadUrl);
       return;
     }
-    const bundledApk = path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk');
+
     if (fs.existsSync(bundledApk)) {
-      res.download(bundledApk, 'VIBE-TRIBE.apk');
+      res.download(bundledApk, 'VibeTribeOfficial.apk');
+      return;
+    }
+    if (forceStream) {
+      res.status(404).json({ error: 'APK binary is not uploaded yet.' });
       return;
     }
     res.redirect(302, '/?install=1');
   };
-  app.get('/download-apk', handleApkDownload);
-  app.get('/api/apk/download', handleApkDownload);
+
+  app.get('/download-apk', (req, res) => {
+    void streamApkToClient(req, res, false);
+  });
+  app.get('/api/apk/download', (req, res) => {
+    void streamApkToClient(req, res, false);
+  });
+  app.get('/api/apk/stream', (req, res) => {
+    void streamApkToClient(req, res, true);
+  });
 
   const handlePromoVideoDownload = (_req: express.Request, res: express.Response) => {
     const candidates = [

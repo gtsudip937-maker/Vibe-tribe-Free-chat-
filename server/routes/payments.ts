@@ -7,9 +7,12 @@ import {
   recordSecurityEvent,
   sanitizeUserPublic,
   syncExpiredSubscriptions,
+  encryptSecret,
+  decryptSecret,
   type AuthedRequest,
   type AuthUser,
 } from '../authUtils.ts';
+import { recordUserActivity } from '../activityUtils.ts';
 import { createNotification, sendToUser } from '../ws.ts';
 import {
   PREMIUM_BENEFITS,
@@ -19,6 +22,13 @@ import {
   isValidSubscriptionPlanId,
 } from '../../src/lib/subscriptions.ts';
 import { validateManualPaytmSubmission } from '../../src/lib/security.ts';
+import {
+  doesGatewayPaymentMatchOrder,
+  doesVerifiedBankCreditMatchTransaction,
+  generateAutoVerifyWebhookToken,
+  normalizeUtrCode,
+  parseBankCreditAlert,
+} from '../../src/lib/paymentVerification.ts';
 
 export const OFFICIAL_PAYTM_QR_SQUARE_URL = '/assets/payments/paytm_qr_square.jpg';
 export const OFFICIAL_PAYTM_QR_URL = '/assets/payments/paytm_qr_full.jpg';
@@ -56,11 +66,89 @@ export function getSubscriptionPlans() {
   }));
 }
 
-function getRazorpayConfig() {
-  const keyId = process.env.RAZORPAY_KEY_ID?.trim();
-  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
+export function getRazorpayConfig() {
+  const row = db
+    .prepare(
+      "SELECT razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc FROM payment_settings WHERE id = 'default'"
+    )
+    .get() as
+    | {
+        razorpay_key_id?: string;
+        razorpay_key_secret_enc?: string;
+        razorpay_webhook_secret_enc?: string;
+      }
+    | undefined;
+
+  const keyId = (process.env.RAZORPAY_KEY_ID || row?.razorpay_key_id || '').trim() || undefined;
+  const keySecret =
+    (process.env.RAZORPAY_KEY_SECRET || (row?.razorpay_key_secret_enc ? decryptSecret(row.razorpay_key_secret_enc) : '')).trim() ||
+    undefined;
+  const webhookSecret =
+    (
+      process.env.RAZORPAY_WEBHOOK_SECRET ||
+      (row?.razorpay_webhook_secret_enc ? decryptSecret(row.razorpay_webhook_secret_enc) : '')
+    ).trim() || undefined;
   return { keyId, keySecret, webhookSecret };
+}
+
+export function getOrCreateAutoVerifySecret(forceRegenerate = false): string {
+  if (!forceRegenerate && process.env.AUTO_PAYMENT_WEBHOOK_SECRET?.trim()) {
+    return process.env.AUTO_PAYMENT_WEBHOOK_SECRET.trim();
+  }
+  const row = db
+    .prepare("SELECT auto_verify_secret_enc FROM payment_settings WHERE id = 'default'")
+    .get() as { auto_verify_secret_enc?: string } | undefined;
+  const existing = !forceRegenerate && row?.auto_verify_secret_enc ? decryptSecret(row.auto_verify_secret_enc).trim() : '';
+  if (existing) return existing;
+
+  const fresh = generateAutoVerifyWebhookToken();
+  const enc = encryptSecret(fresh);
+  db.prepare(
+    `INSERT INTO payment_settings (id, auto_verify_secret_enc, auto_verify_enabled, updated_at)
+     VALUES ('default', ?, 1, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       auto_verify_secret_enc = excluded.auto_verify_secret_enc,
+       updated_at = excluded.updated_at`
+  ).run(enc, Date.now());
+  return fresh;
+}
+
+export function getPaymentAutoVerifyStatus() {
+  const row = db
+    .prepare(
+      "SELECT razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc, auto_verify_secret_enc, auto_verify_enabled FROM payment_settings WHERE id = 'default'"
+    )
+    .get() as
+    | {
+        razorpay_key_id?: string;
+        razorpay_key_secret_enc?: string;
+        razorpay_webhook_secret_enc?: string;
+        auto_verify_secret_enc?: string;
+        auto_verify_enabled?: number;
+      }
+    | undefined;
+
+  const { keyId, keySecret, webhookSecret } = getRazorpayConfig();
+  const bankSecret = getOrCreateAutoVerifySecret(false);
+  const maskedBankSecret = bankSecret.length > 10 ? `${bankSecret.slice(0, 6)}••••${bankSecret.slice(-4)}` : '••••••••';
+
+  const recentBankCredits = db
+    .prepare(
+      'SELECT id, utr_reference, amount_inr, payer_upi_id, source, matched_order_id, matched_user_id, received_at, redeemed_at FROM verified_bank_credits ORDER BY received_at DESC LIMIT 30'
+    )
+    .all();
+
+  return {
+    autoVerifyEnabled: row?.auto_verify_enabled !== 0,
+    gatewayConfigured: Boolean(keyId && keySecret),
+    razorpayKeyId: keyId || '',
+    hasRazorpaySecret: Boolean(keySecret),
+    hasRazorpayWebhookSecret: Boolean(webhookSecret),
+    webhookPath: '/api/payments/bank-credit-webhook',
+    razorpayWebhookPath: '/api/payments/webhook',
+    maskedBankWebhookSecret: maskedBankSecret,
+    recentBankCredits,
+  };
 }
 
 export function getManualPaymentSettings() {
@@ -84,7 +172,7 @@ export function getManualPaymentSettings() {
     qrImageUrl === OFFICIAL_PAYTM_QR_URL ? OFFICIAL_PAYTM_QR_SQUARE_URL : OFFICIAL_PAYTM_QR_URL;
   const instructions =
     row?.instructions ||
-    'Scan this Paytm QR code (or pay to sudip0007@ptyes), enter the exact plan amount, and submit your UTR number + optional screenshot for Owner bank verification.';
+    'Scan this Paytm QR code (or pay to sudip0007@ptyes), enter the exact plan amount, and submit your UTR number + optional screenshot for instant auto-verification.';
 
   return {
     upiId,
@@ -215,12 +303,30 @@ export function activateVerifiedSubscriptionForUser(
     `Your ${planName} (${durationDays} Days) subscription is active until ${expiryStr}. Your Premium Blue Badge is live!`
   );
 
+  recordUserActivity({
+    userId,
+    category: 'account',
+    action: 'subscription_purchased',
+    title: `Activated ${planName} Premium`,
+    details: `₹${priceInr} (${durationDays} Days) · ${ownerNote || `Order ${orderId}`}`,
+    targetId: orderId,
+    targetType: 'subscription',
+  });
+
   const freshUser = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as AuthUser | undefined;
   if (freshUser) {
+    const cleanUser = sanitizeUserPublic(freshUser, true);
     sendToUser(userId, 'user:entitlements_updated', {
       purpose: 'premium_subscription',
       planId: effectivePlanId,
-      user: sanitizeUserPublic(freshUser, true),
+      orderId,
+      user: cleanUser,
+    });
+    sendToUser(userId, 'user:payment_verified', {
+      orderId,
+      planId: effectivePlanId,
+      planName,
+      user: cleanUser,
     });
   }
 }
@@ -263,17 +369,319 @@ export function unlockFeatureForUser(
   }
 }
 
+export async function tryAutoVerifyWithBankCreditOrGateway(txnIdOrOrderId: string): Promise<{
+  verified: boolean;
+  method: 'bank_credit_auto_match' | 'razorpay_api' | null;
+  note?: string;
+}> {
+  const cfgRow = db
+    .prepare("SELECT auto_verify_enabled FROM payment_settings WHERE id = 'default'")
+    .get() as { auto_verify_enabled?: number } | undefined;
+  if (cfgRow && cfgRow.auto_verify_enabled === 0) {
+    return { verified: false, method: null };
+  }
+
+  const txn = db
+    .prepare('SELECT * FROM transactions WHERE id = ? OR order_id = ? LIMIT 1')
+    .get(txnIdOrOrderId, txnIdOrOrderId) as
+    | {
+        id: string;
+        user_id: string;
+        order_id: string;
+        payment_id: string;
+        purpose: string;
+        plan_id: string;
+        duration_days: number;
+        amount_paise: number;
+        submitted_amount_inr: number;
+        status: string;
+        gateway: string;
+        utr_reference: string;
+      }
+    | undefined;
+
+  if (!txn) return { verified: false, method: null };
+  if (txn.status === 'verified') return { verified: true, method: 'bank_credit_auto_match' };
+  if (txn.status !== 'pending' && txn.status !== 'pending_approval') {
+    return { verified: false, method: null };
+  }
+
+  const effectivePlanId = isValidSubscriptionPlanId(txn.plan_id) ? txn.plan_id : 'monthly';
+  const plan = db
+    .prepare('SELECT * FROM subscription_plans WHERE id = ?')
+    .get(effectivePlanId) as unknown as DbSubscriptionPlan | undefined;
+  const expectedPriceInr = plan?.price_inr || Math.round((txn.amount_paise || 0) / 100);
+  const expectedPaise = Math.max(100, Math.round(expectedPriceInr * 100));
+
+  // 1. Check verified incoming Bank / Paytm credit ledger by exact UTR + exact plan amount
+  if (txn.utr_reference) {
+    const cleanUtr = normalizeUtrCode(txn.utr_reference);
+    const credit = db
+      .prepare('SELECT * FROM verified_bank_credits WHERE utr_reference = ? AND redeemed_at IS NULL LIMIT 1')
+      .get(cleanUtr) as
+      | {
+          id: string;
+          utr_reference: string;
+          amount_inr: number;
+          payer_upi_id: string;
+          source: string;
+        }
+      | undefined;
+
+    if (
+      credit &&
+      doesVerifiedBankCreditMatchTransaction({
+        creditAmountInr: credit.amount_inr,
+        creditUtr: credit.utr_reference,
+        expectedPriceInr,
+        submittedUtr: txn.utr_reference,
+      })
+    ) {
+      const redeemNow = Date.now();
+      const redeemRes = db
+        .prepare(
+          'UPDATE verified_bank_credits SET redeemed_at = ?, matched_order_id = ?, matched_user_id = ? WHERE id = ? AND redeemed_at IS NULL'
+        )
+        .run(redeemNow, txn.order_id, txn.user_id, credit.id);
+
+      if (redeemRes.changes > 0) {
+        const note = `Auto-verified real bank credit (₹${credit.amount_inr}, UTR ${credit.utr_reference} via ${credit.source})`;
+        unlockFeatureForUser(
+          txn.user_id,
+          txn.purpose,
+          txn.order_id,
+          credit.utr_reference,
+          undefined,
+          note,
+          effectivePlanId
+        );
+        recordSecurityEvent(
+          txn.user_id,
+          'payment_auto_verified',
+          '',
+          `Auto-approved ${effectivePlanId} for UTR ${credit.utr_reference} (₹${credit.amount_inr})`
+        );
+        return { verified: true, method: 'bank_credit_auto_match', note };
+      }
+    }
+  }
+
+  // 2. Check live Razorpay Orders / Payments API if gateway credentials are configured
+  const { keyId, keySecret } = getRazorpayConfig();
+  if (keyId && keySecret) {
+    const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    try {
+      if (txn.gateway === 'razorpay' && txn.order_id.startsWith('order_')) {
+        const orderPmtRes = await fetch(
+          `https://api.razorpay.com/v1/orders/${encodeURIComponent(txn.order_id)}/payments`,
+          { headers: { Authorization: `Basic ${authHeader}` } }
+        );
+        if (orderPmtRes.ok) {
+          const payload = (await orderPmtRes.json()) as {
+            items?: Array<{
+              id?: string;
+              order_id?: string;
+              amount?: number;
+              currency?: string;
+              status?: string;
+              method?: string;
+            }>;
+          };
+          const matchedPmt = (payload.items || []).find((p) =>
+            doesGatewayPaymentMatchOrder({
+              gatewayStatus: p.status,
+              gatewayOrderId: p.order_id,
+              gatewayAmountPaise: p.amount,
+              gatewayCurrency: p.currency,
+              expectedOrderId: txn.order_id,
+              expectedAmountPaise: expectedPaise,
+            })
+          );
+          if (matchedPmt?.id) {
+            const note = `Auto-verified via Razorpay Orders API (${matchedPmt.method || 'UPI'})`;
+            db.prepare('UPDATE transactions SET payment_method = ?, raw_event_json = ? WHERE id = ?').run(
+              matchedPmt.method || 'razorpay',
+              JSON.stringify(matchedPmt),
+              txn.id
+            );
+            unlockFeatureForUser(
+              txn.user_id,
+              txn.purpose,
+              txn.order_id,
+              matchedPmt.id,
+              undefined,
+              note,
+              effectivePlanId
+            );
+            return { verified: true, method: 'razorpay_api', note };
+          }
+        }
+      } else if (txn.utr_reference) {
+        const cleanUtr = normalizeUtrCode(txn.utr_reference);
+        const recentPmtRes = await fetch('https://api.razorpay.com/v1/payments?count=25', {
+          headers: { Authorization: `Basic ${authHeader}` },
+        });
+        if (recentPmtRes.ok) {
+          const payload = (await recentPmtRes.json()) as {
+            items?: Array<{
+              id?: string;
+              amount?: number;
+              currency?: string;
+              status?: string;
+              method?: string;
+              acquirer_data?: {
+                rrn?: string;
+                upi_transaction_id?: string;
+              };
+            }>;
+          };
+          const matchedRrn = (payload.items || []).find((p) => {
+            const st = (p.status || '').toLowerCase();
+            if (st !== 'captured' && st !== 'authorized') return false;
+            if (p.amount !== expectedPaise) return false;
+            if (p.currency && p.currency.toUpperCase() !== 'INR') return false;
+            const rrn = normalizeUtrCode(p.acquirer_data?.rrn || '');
+            const upiTxnId = normalizeUtrCode(p.acquirer_data?.upi_transaction_id || '');
+            return (rrn && rrn === cleanUtr) || (upiTxnId && upiTxnId === cleanUtr);
+          });
+          if (matchedRrn?.id) {
+            const note = `Auto-verified UPI RRN via Razorpay (${matchedRrn.id})`;
+            db.prepare('UPDATE transactions SET payment_method = ?, raw_event_json = ? WHERE id = ?').run(
+              matchedRrn.method || 'upi',
+              JSON.stringify(matchedRrn),
+              txn.id
+            );
+            unlockFeatureForUser(
+              txn.user_id,
+              txn.purpose,
+              txn.order_id,
+              matchedRrn.id,
+              undefined,
+              note,
+              effectivePlanId
+            );
+            return { verified: true, method: 'razorpay_api', note };
+          }
+        }
+      }
+    } catch {
+      // Non-fatal gateway probe failure; keep transaction pending safely
+    }
+  }
+
+  return { verified: false, method: null };
+}
+
+export async function processVerifiedBankCredit(input: {
+  utr: string;
+  amountInr: number;
+  payerUpi?: string;
+  source?: string;
+  rawPayload?: unknown;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  creditId?: string;
+  utr?: string;
+  amountInr?: number;
+  autoApproved: boolean;
+  matchedOrderId?: string;
+  matchedUserId?: string;
+}> {
+  const cleanUtr = normalizeUtrCode(input.utr);
+  const amountInr = Math.round(Number(input.amountInr));
+  if (cleanUtr.length < 8) {
+    return { ok: false, error: 'Valid UTR / Reference number (8+ chars) is required.', autoApproved: false };
+  }
+  if (!Number.isFinite(amountInr) || amountInr <= 0) {
+    return { ok: false, error: 'Valid credited amount (INR) is required.', autoApproved: false };
+  }
+
+  const now = Date.now();
+  const cleanUpi = (input.payerUpi || '').trim().toLowerCase().slice(0, 80);
+  const source = (input.source || 'bank_webhook').trim().slice(0, 48);
+  const existing = db
+    .prepare('SELECT id, redeemed_at, matched_order_id, matched_user_id FROM verified_bank_credits WHERE utr_reference = ? LIMIT 1')
+    .get(cleanUtr) as
+    | { id: string; redeemed_at: number | null; matched_order_id: string; matched_user_id: string }
+    | undefined;
+
+  let creditId = existing?.id;
+  if (existing && existing.redeemed_at) {
+    return {
+      ok: true,
+      creditId: existing.id,
+      utr: cleanUtr,
+      amountInr,
+      autoApproved: true,
+      matchedOrderId: existing.matched_order_id,
+      matchedUserId: existing.matched_user_id,
+    };
+  }
+
+  if (!existing) {
+    creditId = `crd_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO verified_bank_credits
+         (id, utr_reference, amount_inr, payer_upi_id, source, raw_payload_json, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(creditId, cleanUtr, amountInr, cleanUpi, source, JSON.stringify(input.rawPayload || {}), now);
+  }
+
+  // Immediately scan pending transactions for an exact UTR + plan price match
+  const pendingCandidates = db
+    .prepare("SELECT id, order_id, user_id, utr_reference FROM transactions WHERE status IN ('pending', 'pending_approval')")
+    .all() as Array<{ id: string; order_id: string; user_id: string; utr_reference: string }>;
+
+  for (const cand of pendingCandidates) {
+    if (normalizeUtrCode(cand.utr_reference) === cleanUtr) {
+      const outcome = await tryAutoVerifyWithBankCreditOrGateway(cand.id);
+      if (outcome.verified) {
+        return {
+          ok: true,
+          creditId,
+          utr: cleanUtr,
+          amountInr,
+          autoApproved: true,
+          matchedOrderId: cand.order_id,
+          matchedUserId: cand.user_id,
+        };
+      }
+    }
+  }
+
+  // Notify owner(s) that bank credit was logged and is ready to auto-match when user submits UTR
+  const owners = db.prepare("SELECT id FROM users WHERE role = 'owner'").all() as Array<{ id: string }>;
+  for (const owner of owners) {
+    sendToUser(owner.id, 'owner:payment_request', {
+      type: 'bank_credit_logged',
+      utr: cleanUtr,
+      amountInr,
+    });
+  }
+
+  return {
+    ok: true,
+    creditId,
+    utr: cleanUtr,
+    amountInr,
+    autoApproved: false,
+  };
+}
+
 paymentsRouter.get('/catalog', (_req, res) => {
   const items = db.prepare('SELECT * FROM premium_items ORDER BY created_at ASC').all();
   const { keyId, keySecret } = getRazorpayConfig();
   const subscriptionPlans = getSubscriptionPlans();
+  const autoStatus = getPaymentAutoVerifyStatus();
   res.json({
     items,
     subscriptionPlans,
     benefits: PREMIUM_BENEFITS,
     gatewayConfigured: Boolean(keyId && keySecret),
+    autoVerifyEnabled: autoStatus.autoVerifyEnabled,
     manualPayment: getManualPaymentSettings(),
-    supportedMethods: ['Paytm QR (UPI)', 'GPay / PhonePe', 'UTR Verification'],
+    supportedMethods: ['Instant Razorpay UPI / Card', 'Paytm QR + Auto-UTR Verify', 'GPay / PhonePe'],
   });
 });
 
@@ -337,6 +745,7 @@ paymentsRouter.get('/subscription-status', requireAuth, (req: AuthedRequest, res
     ? getRemainingDays(activeSub?.expiresAt ?? freshUser.premium_expires_at, now)
     : 0;
   const { keyId, keySecret } = getRazorpayConfig();
+  const autoStatus = getPaymentAutoVerifyStatus();
 
   res.json({
     user: sanitizeUserPublic(freshUser, true),
@@ -350,13 +759,14 @@ paymentsRouter.get('/subscription-status', requireAuth, (req: AuthedRequest, res
     subscriptionPlans: getSubscriptionPlans(),
     benefits: PREMIUM_BENEFITS,
     gatewayConfigured: Boolean(keyId && keySecret),
+    autoVerifyEnabled: autoStatus.autoVerifyEnabled,
     manualPayment: getManualPaymentSettings(),
   });
 });
 
-// Temporary Manual Paytm QR Submission -> creates a PENDING request for Owner verification ONLY.
-// NEVER unlocks premium until Owner manually verifies real Paytm/Bank credit and approves.
-paymentsRouter.post('/manual-submit', requireAuth, (req: AuthedRequest, res) => {
+// Paytm QR / UPI Submission -> checks verified bank credit ledger & live payment gateway immediately.
+// NEVER fakes approval: auto-unlocks ONLY when real bank credit / gateway capture matches exact amount & UTR.
+paymentsRouter.post('/manual-submit', requireAuth, async (req: AuthedRequest, res) => {
   const user = req.user!;
   const { planId, amountInr, utr, utrReference, payerUpiId, screenshotUrl } = req.body as {
     planId?: string;
@@ -395,18 +805,19 @@ paymentsRouter.post('/manual-submit', requireAuth, (req: AuthedRequest, res) => 
     return;
   }
 
+  const cleanUtrNormalized = normalizeUtrCode(check.cleanUtr);
   const existingUtr = db
     .prepare(
       "SELECT id, status FROM transactions WHERE utr_reference = ? AND status IN ('pending', 'pending_approval', 'verified') LIMIT 1"
     )
-    .get(check.cleanUtr) as { id: string; status: string } | undefined;
+    .get(cleanUtrNormalized) as { id: string; status: string } | undefined;
 
   if (existingUtr) {
     res.status(409).json({
       error:
         existingUtr.status === 'verified'
           ? 'This UTR number has already been verified and redeemed.'
-          : 'A payment request with this UTR number is already pending Owner verification.',
+          : 'A payment request with this UTR number is already pending verification.',
     });
     return;
   }
@@ -430,21 +841,39 @@ paymentsRouter.post('/manual-submit', requireAuth, (req: AuthedRequest, res) => 
     plan.duration_days,
     amountPaise,
     check.amountInr,
-    check.cleanUtr,
+    cleanUtrNormalized,
     check.cleanPayerUpi || '',
     check.cleanScreenshotUrl || '',
     now
   );
 
-  // Notify Owner(s) for real bank credit check (never auto-activates premium)
+  // Immediately run real bank-credit / payment-gateway auto-verification
+  const autoCheck = await tryAutoVerifyWithBankCreditOrGateway(txnId);
+  if (autoCheck.verified) {
+    const freshUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as unknown as AuthUser;
+    const verifiedTxn = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txnId);
+    res.status(201).json({
+      submitted: true,
+      verified: true,
+      autoApproved: true,
+      status: 'verified',
+      orderId,
+      user: sanitizeUserPublic(freshUser, true),
+      message: `Payment verified automatically! Your ${plan.name} (${plan.duration_days} Days) plan & Blue Badge are now active.`,
+      transaction: verifiedTxn,
+    });
+    return;
+  }
+
+  // Not matched yet -> notify Owner(s) & keep polling / waiting for incoming bank credit alert
   const owners = db.prepare("SELECT id FROM users WHERE role = 'owner'").all() as Array<{ id: string }>;
   for (const owner of owners) {
     createNotification(
       owner.id,
       user.id,
       'payment',
-      'New Paytm Payment Request',
-      `@${user.username} submitted ₹${check.amountInr} (${plan.name}) · UTR ${check.cleanUtr}. Check Paytm/Bank before approving.`
+      'New Paytm Payment Awaiting Auto/Bank Check',
+      `@${user.username} submitted ₹${check.amountInr} (${plan.name}) · UTR ${cleanUtrNormalized}. Will auto-approve on bank credit match.`
     );
     sendToUser(owner.id, 'owner:payment_request', {
       txnId,
@@ -452,7 +881,7 @@ paymentsRouter.post('/manual-submit', requireAuth, (req: AuthedRequest, res) => 
       username: user.username,
       planId: plan.id,
       amountInr: check.amountInr,
-      utr: check.cleanUtr,
+      utr: cleanUtrNormalized,
     });
   }
 
@@ -460,17 +889,116 @@ paymentsRouter.post('/manual-submit', requireAuth, (req: AuthedRequest, res) => 
     user.id,
     'manual_paytm_submitted',
     req.ip,
-    `Pending Paytm QR request ₹${check.amountInr} (${plan.id}) UTR ${check.cleanUtr}`
+    `Pending Paytm QR request ₹${check.amountInr} (${plan.id}) UTR ${cleanUtrNormalized}`
   );
 
   const createdTxn = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txnId);
   res.status(201).json({
     submitted: true,
+    verified: false,
+    autoApproved: false,
     status: 'pending',
+    orderId,
     message:
-      'Payment details submitted! Your Premium will activate immediately once Admin verifies actual credit in Paytm / bank.',
+      'Payment submitted! Live payment detection is verifying credit against your bank/Paytm account — your plan will activate automatically once matched.',
     transaction: createdTxn,
   });
+});
+
+// Live polling / manual re-check endpoint for a pending payment order
+paymentsRouter.post('/verify-status/:orderId', requireAuth, async (req: AuthedRequest, res) => {
+  const orderId = String(req.params.orderId || '').trim();
+  const txn = db
+    .prepare('SELECT * FROM transactions WHERE (order_id = ? OR id = ?) AND user_id = ? LIMIT 1')
+    .get(orderId, orderId, req.user!.id) as
+    | {
+        id: string;
+        order_id: string;
+        status: string;
+        owner_note: string;
+        plan_id: string;
+      }
+    | undefined;
+
+  if (!txn) {
+    res.status(404).json({ error: 'Payment transaction not found.' });
+    return;
+  }
+
+  if (txn.status === 'pending' || txn.status === 'pending_approval') {
+    await tryAutoVerifyWithBankCreditOrGateway(txn.id);
+  }
+
+  const latest = db
+    .prepare('SELECT id, order_id, status, owner_note, plan_id FROM transactions WHERE id = ?')
+    .get(txn.id) as { id: string; order_id: string; status: string; owner_note: string; plan_id: string };
+
+  const verified = latest.status === 'verified';
+  const freshUser = verified
+    ? (db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as AuthUser | undefined)
+    : undefined;
+
+  res.json({
+    orderId: latest.order_id,
+    status: latest.status,
+    verified,
+    autoApproved: verified,
+    planId: latest.plan_id,
+    note: latest.owner_note || '',
+    user: freshUser ? sanitizeUserPublic(freshUser, true) : undefined,
+  });
+});
+
+// Authenticated Bank / Paytm SMS Credit Webhook (for MacroDroid / Tasker / SMS Forwarder / Payment Relay)
+paymentsRouter.post('/bank-credit-webhook', async (req, res) => {
+  const secret = getOrCreateAutoVerifySecret(false);
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const headerToken = String(req.headers['x-vibe-webhook-secret'] || bearerToken || '').trim();
+
+  const a = Buffer.from(headerToken, 'utf8');
+  const b = Buffer.from(secret, 'utf8');
+  if (!headerToken || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(401).json({ error: 'Invalid or missing webhook authorization secret.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    utr?: string;
+    rrn?: string;
+    amountInr?: number | string;
+    amount?: number | string;
+    payerUpi?: string;
+    message?: string;
+    text?: string;
+    source?: string;
+  };
+
+  let utr = String(body.utr || body.rrn || '').trim();
+  let amountInr = Number(body.amountInr ?? body.amount ?? 0);
+  let payerUpi = String(body.payerUpi || '').trim();
+
+  if ((!utr || !amountInr) && (body.message || body.text)) {
+    const parsed = parseBankCreditAlert(String(body.message || body.text || ''));
+    if (!utr && parsed.utr) utr = parsed.utr;
+    if ((!Number.isFinite(amountInr) || amountInr <= 0) && parsed.amountInr) amountInr = parsed.amountInr;
+    if (!payerUpi && parsed.payerUpi) payerUpi = parsed.payerUpi;
+  }
+
+  const result = await processVerifiedBankCredit({
+    utr,
+    amountInr,
+    payerUpi,
+    source: body.source || 'bank_webhook',
+    rawPayload: body,
+  });
+
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+
+  res.status(200).json(result);
 });
 
 paymentsRouter.post('/create-order', requireAuth, async (req: AuthedRequest, res) => {

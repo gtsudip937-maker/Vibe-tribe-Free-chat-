@@ -139,6 +139,14 @@ export function PremiumStore({
   const [zoomedQrOpen, setZoomedQrOpen] = useState(false);
 
   const [processingCheckout, setProcessingCheckout] = useState(false);
+  const [verifyingNow, setVerifyingNow] = useState(false);
+  const [pendingVerification, setPendingVerification] = useState<{
+    orderId: string;
+    planName: string;
+    priceInr: number;
+    utr: string;
+    startedAt: number;
+  } | null>(null);
   const [paymentResult, setPaymentResult] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -221,9 +229,78 @@ export function PremiumStore({
     const onSync = () => {
       loadData();
     };
+    const onVerified = () => {
+      setPendingVerification((prev) => {
+        if (!prev) return null;
+        setPaymentResult({
+          type: 'success',
+          message: `Real payment detected & verified! Your ${prev.planName} (₹${prev.priceInr}) plan and Blue Badge are now active.`,
+        });
+        return null;
+      });
+      loadData();
+    };
     window.addEventListener('vibe:payment-sync', onSync);
-    return () => window.removeEventListener('vibe:payment-sync', onSync);
+    window.addEventListener('vibe:payment-verified', onVerified);
+    return () => {
+      window.removeEventListener('vibe:payment-sync', onSync);
+      window.removeEventListener('vibe:payment-verified', onVerified);
+    };
   }, [currentUser?.id]);
+
+  async function checkPendingVerification(orderId: string, silent = false) {
+    if (!currentUser || !orderId) return;
+    if (!silent) setVerifyingNow(true);
+    try {
+      const checkRes = await apiFetch<{
+        orderId: string;
+        status: string;
+        verified: boolean;
+        autoApproved: boolean;
+        note?: string;
+        user?: UserProfile;
+      }>(`/api/payments/verify-status/${encodeURIComponent(orderId)}`, {
+        method: 'POST',
+      });
+
+      if (checkRes.verified) {
+        if (checkRes.user) {
+          onUserUpdated(checkRes.user);
+        }
+        setPendingVerification((prev) => {
+          const planTitle = prev?.planName || 'Premium';
+          setPaymentResult({
+            type: 'success',
+            message: `Real payment detected & verified automatically! Your ${planTitle} subscription and Premium Blue Badge are now active.`,
+          });
+          return null;
+        });
+        onNotify('Payment verified & auto-approved! Your Premium plan is live.');
+        loadData();
+      } else if (checkRes.status === 'rejected' || checkRes.status === 'failed') {
+        setPendingVerification(null);
+        setPaymentResult({
+          type: 'error',
+          message: checkRes.note || 'Payment verification failed or was rejected.',
+        });
+        loadData();
+      } else if (!silent) {
+        onNotify('Still waiting for bank/UPI credit confirmation. Checking automatically...');
+      }
+    } catch {
+      // Keep polling on transient network issue
+    } finally {
+      if (!silent) setVerifyingNow(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!pendingVerification?.orderId || !currentUser) return;
+    const timer = window.setInterval(() => {
+      void checkPendingVerification(pendingVerification.orderId, true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [pendingVerification?.orderId, currentUser?.id]);
 
   function openPlanCheckout(plan: SubscriptionPlanItem) {
     if (!currentUser) {
@@ -300,7 +377,11 @@ export function PremiumStore({
     try {
       const res = await apiFetch<{
         submitted: boolean;
+        verified?: boolean;
+        autoApproved?: boolean;
         status: string;
+        orderId?: string;
+        user?: UserProfile;
         message: string;
       }>('/api/payments/manual-submit', {
         method: 'POST',
@@ -314,16 +395,44 @@ export function PremiumStore({
       });
 
       const planLabel = `${selectedPlan.name} (₹${selectedPlan.priceInr})`;
+      const submittedPlanName = selectedPlan.name;
+      const submittedPrice = selectedPlan.priceInr;
+      const submittedUtr = utrInput.trim().toUpperCase();
+
       setSelectedPlan(null);
       setUtrInput('');
       setScreenshotUrl('');
-      setPaymentResult({
-        type: 'success',
-        message:
-          res.message ||
-          `Request submitted for ${planLabel}. Waiting for Admin to verify actual credit in Paytm / bank.`,
-      });
-      onNotify('Payment request submitted! Waiting for Admin bank credit verification.');
+
+      if (res.verified || res.autoApproved || res.status === 'verified') {
+        if (res.user) {
+          onUserUpdated(res.user);
+        }
+        setPendingVerification(null);
+        setPaymentResult({
+          type: 'success',
+          message:
+            res.message ||
+            `Payment verified automatically! ${planLabel} is now active with your Blue Badge.`,
+        });
+        onNotify(`Payment verified! ${submittedPlanName} Premium is active now.`);
+      } else {
+        if (res.orderId) {
+          setPendingVerification({
+            orderId: res.orderId,
+            planName: submittedPlanName,
+            priceInr: submittedPrice,
+            utr: submittedUtr,
+            startedAt: Date.now(),
+          });
+        }
+        setPaymentResult({
+          type: 'success',
+          message:
+            res.message ||
+            `Payment submitted for ${planLabel}. Auto-verification is scanning for real credit confirmation now.`,
+        });
+        onNotify('Live payment detection started! Plan unlocks automatically once verified.');
+      }
       loadData();
     } catch (err) {
       setPaymentResult({
@@ -480,10 +589,10 @@ export function PremiumStore({
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                Admin Credit-Verified Activation
+                Live Payment Verification &amp; Auto-Approval
               </span>
               <span className="text-slate-500">·</span>
-              <span>Paytm QR ({manualConfig.upiId}) · UTR Verification</span>
+              <span>Paytm QR ({manualConfig.upiId}) · Instant Plan Activation</span>
             </div>
           </div>
 
@@ -542,6 +651,7 @@ export function PremiumStore({
         {paymentResult && (
           <div
             role="status"
+            data-testid="payment-result-banner"
             className={`relative z-10 mt-5 p-4 rounded-2xl border text-xs flex items-start gap-2.5 ${
               paymentResult.type === 'success'
                 ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100'
@@ -554,6 +664,35 @@ export function PremiumStore({
               <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
             )}
             <span className="leading-relaxed">{paymentResult.message}</span>
+          </div>
+        )}
+
+        {pendingVerification && (
+          <div
+            data-testid="live-payment-verification-card"
+            className="relative z-10 mt-4 p-4 rounded-2xl bg-[#0B0918]/95 border border-sky-400/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl"
+          >
+            <div className="flex items-start gap-3">
+              <RefreshCw className="w-5 h-5 text-sky-300 animate-spin shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-white">
+                  Live Payment Detection Active · {pendingVerification.planName} (₹{pendingVerification.priceInr})
+                </p>
+                <p className="text-[11px] text-slate-300">
+                  Checking UTR <span className="font-mono text-sky-300">{pendingVerification.utr}</span> against verified bank/UPI credits. Your plan unlocks automatically the moment payment is confirmed.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="verify-payment-now-btn"
+              disabled={verifyingNow}
+              onClick={() => void checkPendingVerification(pendingVerification.orderId, false)}
+              className="min-h-[38px] px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {verifyingNow ? 'Verifying...' : 'Verify Now'}
+            </button>
           </div>
         )}
       </section>
@@ -765,7 +904,7 @@ export function PremiumStore({
             </p>
           </div>
           <span className="text-[11px] text-sky-200 bg-sky-500/10 border border-sky-400/25 px-3 py-1.5 rounded-xl">
-            Official Paytm QR Checkout · Instant activation on Admin verification
+            Live Payment Verification · Instant Auto-Activation on Real Credit
           </span>
         </div>
 
@@ -1138,7 +1277,7 @@ export function PremiumStore({
               <div>
                 <p className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  Official Paytm QR Checkout (Temporary)
+                  Verified Payment Checkout · Auto-Activation
                 </p>
                 <h3 className="font-display text-xl font-bold mt-1">
                   {selectedPlan.name} · ₹{selectedPlan.priceInr} ({selectedPlan.durationDays} Days)
@@ -1153,6 +1292,30 @@ export function PremiumStore({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {gatewayConfigured && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-sky-500/10 to-violet-500/15 border border-emerald-400/35 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-emerald-200">
+                      Instant Auto-Verify Payment (Recommended)
+                    </p>
+                    <p className="text-[11px] text-slate-300">
+                      Pay via GPay, PhonePe, Paytm, UPI or Card — verified live &amp; unlocked in seconds.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={processingCheckout}
+                  onClick={handleProceedCheckout}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-emerald-400 to-sky-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Pay ₹{selectedPlan.priceInr} &amp; Auto-Activate Instantly
+                </button>
+              </div>
+            )}
 
             {/* Step 1: Enter Amount */}
             <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2">
@@ -1354,8 +1517,7 @@ export function PremiumStore({
               </div>
 
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Your Premium activates as soon as Admin confirms actual credit received in Paytm /
-                Sarva Haryana Gramin Bank.
+                Real payments are verified automatically against incoming bank/UPI credits or payment gateway settlement and activate your exact purchased plan immediately.
               </p>
             </div>
 
@@ -1376,34 +1538,21 @@ export function PremiumStore({
               </button>
               <button
                 type="submit"
+                data-testid="submit-payment-proof-btn"
                 disabled={processingCheckout || uploadingScreenshot}
                 className="flex-1 min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 {processingCheckout ? (
                   <>
-                    <Clock className="w-4 h-4 animate-spin" /> Submitting Verification...
+                    <Clock className="w-4 h-4 animate-spin" /> Detecting &amp; Verifying...
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="w-4 h-4" /> Submit ₹{selectedPlan.priceInr} Payment Proof
+                    <ShieldCheck className="w-4 h-4" /> Verify ₹{selectedPlan.priceInr} &amp; Activate
                   </>
                 )}
               </button>
             </div>
-
-            {gatewayConfigured && (
-              <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                <span>Prefer instant Razorpay card/UPI checkout?</span>
-                <button
-                  type="button"
-                  disabled={processingCheckout}
-                  onClick={handleProceedCheckout}
-                  className="text-violet-300 hover:text-violet-200 font-semibold underline"
-                >
-                  Pay via Razorpay
-                </button>
-              </div>
-            )}
           </form>
         </div>
       )}

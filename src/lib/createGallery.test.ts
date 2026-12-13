@@ -10,7 +10,7 @@ import {
   pickDefaultGallerySelection,
   type CreateGalleryItem,
 } from './createGallery';
-import type { FeedPost, MediaAsset } from '../types/vibe';
+import type { FeedPost } from '../types/vibe';
 
 function makePost(overrides: Partial<FeedPost> = {}): FeedPost {
   return {
@@ -51,7 +51,7 @@ test('detects image and video files reliably even without browser mime hints', (
   assert.equal(isImageFileOrMime('clip.mp4', 'video/mp4'), false);
 });
 
-test('merges and deduplicates device, cloud, post/reel, and starter items in priority order', () => {
+test('merges and deduplicates device, post/reel, and starter items in priority order', () => {
   const deviceItems: CreateGalleryItem[] = [
     {
       id: 'dev-1',
@@ -62,30 +62,8 @@ test('merges and deduplicates device, cloud, post/reel, and starter items in pri
       createdAt: 5000,
     },
   ];
-  const cloudItems: MediaAsset[] = [
-    {
-      id: 'm1',
-      url: '/api/media/file/m1',
-      mediaType: 'image',
-      source: 'gallery',
-      privacy: 'public',
-      originalName: 'cloud_pic.jpg',
-      sizeBytes: 1200,
-      createdAt: 3000,
-    },
-    {
-      id: 'm2',
-      url: '/api/media/file/m2',
-      mediaType: 'file',
-      source: 'chat',
-      privacy: 'private',
-      originalName: 'doc.pdf',
-      sizeBytes: 1000,
-      createdAt: 4000,
-    },
-  ];
   const userPosts: FeedPost[] = [
-    makePost({ id: 'p-dup', mediaUrl: '/api/media/file/m1', createdAt: 3500 }),
+    makePost({ id: 'p-photo', mediaUrl: '/uploads/pic1.jpg', createdAt: 3500 }),
     makePost({
       id: 'p-reel',
       mediaUrl: '/uploads/reel1.mp4',
@@ -97,22 +75,22 @@ test('merges and deduplicates device, cloud, post/reel, and starter items in pri
 
   const merged = buildUnifiedGalleryItems({
     deviceItems,
-    cloudItems,
     userPosts,
+    allPosts: [makePost({ id: 'p-dup', mediaUrl: '/uploads/pic1.jpg', createdAt: 2000 })],
     starterItems: [{ id: 'st-1', url: '/starter.jpg', title: 'Studio Sample' }],
   });
 
   assert.equal(merged.length, 4);
   assert.equal(merged[0].id, 'dev-1');
-  assert.equal(merged[1].url, '/api/media/file/m1');
-  assert.equal(merged[2].url, '/uploads/reel1.mp4');
+  assert.equal(merged[1].url, '/uploads/reel1.mp4');
+  assert.equal(merged[2].url, '/uploads/pic1.jpg');
   assert.equal(merged[3].url, '/starter.jpg');
 });
 
 test('filters gallery tabs accurately for all, photos, videos, and reels', () => {
   const items: CreateGalleryItem[] = [
-    { id: '1', url: '/1.jpg', mediaType: 'image', source: 'cloud', title: 'Photo', createdAt: 1 },
-    { id: '2', url: '/2.mp4', mediaType: 'video', source: 'cloud', title: 'Video', createdAt: 2 },
+    { id: '1', url: '/1.jpg', mediaType: 'image', source: 'post', title: 'Photo', createdAt: 1 },
+    { id: '2', url: '/2.mp4', mediaType: 'video', source: 'device', title: 'Video', createdAt: 2 },
     { id: '3', url: '/3.jpg', mediaType: 'image', source: 'reel', title: 'Photo Reel', createdAt: 3 },
   ];
 
@@ -134,7 +112,7 @@ test('filters gallery tabs accurately for all, photos, videos, and reels', () =>
 test('selects sensible defaults and header labels per creation format', () => {
   const items: CreateGalleryItem[] = [
     { id: 'img', url: '/a.jpg', mediaType: 'image', source: 'starter', title: 'Img', createdAt: 1 },
-    { id: 'vid', url: '/b.mp4', mediaType: 'video', source: 'cloud', title: 'Vid', createdAt: 2 },
+    { id: 'vid', url: '/b.mp4', mediaType: 'video', source: 'device', title: 'Vid', createdAt: 2 },
   ];
 
   assert.equal(pickDefaultGallerySelection(items, 'post')?.id, 'img');

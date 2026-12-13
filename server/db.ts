@@ -346,6 +346,38 @@ db.exec(`
     details TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS user_activity_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    action TEXT NOT NULL,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    target_type TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_user_activity_user_time
+    ON user_activity_history(user_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS verified_bank_credits (
+    id TEXT PRIMARY KEY,
+    utr_reference TEXT UNIQUE NOT NULL,
+    amount_inr INTEGER NOT NULL,
+    payer_upi_id TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'webhook',
+    raw_payload_json TEXT NOT NULL DEFAULT '{}',
+    matched_order_id TEXT NOT NULL DEFAULT '',
+    matched_user_id TEXT NOT NULL DEFAULT '',
+    received_at INTEGER NOT NULL,
+    redeemed_at INTEGER
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_verified_bank_credits_utr
+    ON verified_bank_credits(utr_reference, redeemed_at);
 `);
 
 for (const alterSql of [
@@ -390,6 +422,11 @@ for (const alterSql of [
   "ALTER TABLE stories ADD COLUMN shared_reel_author_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE stories ADD COLUMN shared_reel_caption TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE posts ADD COLUMN tagged_users_json TEXT NOT NULL DEFAULT '[]'",
+  "ALTER TABLE payment_settings ADD COLUMN razorpay_key_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE payment_settings ADD COLUMN razorpay_key_secret_enc TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE payment_settings ADD COLUMN razorpay_webhook_secret_enc TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE payment_settings ADD COLUMN auto_verify_secret_enc TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE payment_settings ADD COLUMN auto_verify_enabled INTEGER NOT NULL DEFAULT 1",
 ]) {
   try {
     db.exec(alterSql);
@@ -675,7 +712,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     custom_domain TEXT NOT NULL DEFAULT '',
     public_url TEXT NOT NULL DEFAULT '',
-    android_package_name TEXT NOT NULL DEFAULT 'com.vibetribe.app',
+    android_package_name TEXT NOT NULL DEFAULT 'com.VibeTribeOfficial.app',
     android_sha256 TEXT NOT NULL DEFAULT '',
     apk_download_url TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
@@ -752,7 +789,11 @@ export function getServerDeploymentConfig(): ServerDeploymentConfig {
   return {
     customDomain: (row?.custom_domain || process.env.CUSTOM_DOMAIN || '').trim(),
     publicUrl: (row?.public_url || envUrl || '').trim(),
-    androidPackageName: (row?.android_package_name || process.env.ANDROID_PACKAGE_NAME || 'com.vibetribe.app').trim(),
+    androidPackageName: (
+      row?.android_package_name && row.android_package_name !== 'com.vibetribe.app'
+        ? row.android_package_name
+        : process.env.ANDROID_PACKAGE_NAME || 'com.VibeTribeOfficial.app'
+    ).trim(),
     androidSha256: (row?.android_sha256 || process.env.ANDROID_SHA256_FINGERPRINTS || '').trim(),
     apkDownloadUrl: (row?.apk_download_url || process.env.APK_DOWNLOAD_URL || '').trim(),
     updatedAt: Number(row?.updated_at || 0),

@@ -16,9 +16,13 @@ import {
 import { createNotification, isUserOnline, sendToUser } from '../ws.ts';
 import {
   getManualPaymentSettings,
+  getOrCreateAutoVerifySecret,
+  getPaymentAutoVerifyStatus,
   getSubscriptionPlans,
+  processVerifiedBankCredit,
   unlockFeatureForUser,
 } from './payments.ts';
+import { parseBankCreditAlert } from '../../src/lib/paymentVerification.ts';
 import { getSupportSettings } from './social.ts';
 import {
   getEmailDeliveryStatus,
@@ -40,8 +44,10 @@ import {
   validatePlanUpdate,
 } from '../../src/lib/subscriptions.ts';
 import {
+  OFFICIAL_ANDROID_PACKAGE_ID,
   isValidAndroidPackageName,
   isValidSha256Fingerprint,
+  normalizeAndroidPackageName,
   normalizeSha256Fingerprint,
 } from '../../src/lib/standalone.ts';
 import { normalizeApkDownloadUrl } from '../../src/lib/apkDistribution.ts';
@@ -134,6 +140,7 @@ ownerRouter.get('/overview', (_req, res) => {
     communities: db.prepare('SELECT * FROM communities ORDER BY created_at DESC').all(),
     premiumItems: db.prepare('SELECT * FROM premium_items ORDER BY created_at DESC').all(),
     paymentSettings: getManualPaymentSettings(),
+    autoVerifyStatus: getPaymentAutoVerifyStatus(),
     supportSettings: getSupportSettings(),
     emailSettings: getEmailDeliveryStatus(),
     serverConfig: {
@@ -364,20 +371,53 @@ ownerRouter.post('/subscriptions/manage', (req: AuthedRequest, res) => {
 });
 
 ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
-  const { upiId, payeeName, qrImageUrl, instructions } = req.body as {
+  const {
+    upiId,
+    payeeName,
+    qrImageUrl,
+    instructions,
+    razorpayKeyId,
+    razorpayKeySecret,
+    razorpayWebhookSecret,
+    autoVerifyEnabled,
+    regenerateWebhookSecret,
+  } = req.body as {
     upiId?: string;
     payeeName?: string;
     qrImageUrl?: string;
     instructions?: string;
+    razorpayKeyId?: string;
+    razorpayKeySecret?: string;
+    razorpayWebhookSecret?: string;
+    autoVerifyEnabled?: boolean;
+    regenerateWebhookSecret?: boolean;
   };
 
-  const cleanUpi = (upiId || '').trim();
+  const existing = db
+    .prepare(
+      "SELECT upi_id, payee_name, qr_image_url, instructions, razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc, auto_verify_secret_enc, auto_verify_enabled FROM payment_settings WHERE id = 'default'"
+    )
+    .get() as
+    | {
+        upi_id?: string;
+        payee_name?: string;
+        qr_image_url?: string;
+        instructions?: string;
+        razorpay_key_id?: string;
+        razorpay_key_secret_enc?: string;
+        razorpay_webhook_secret_enc?: string;
+        auto_verify_secret_enc?: string;
+        auto_verify_enabled?: number;
+      }
+    | undefined;
+
+  const cleanUpi = upiId !== undefined ? upiId.trim() : (existing?.upi_id || 'sudip0007@ptyes');
   if (cleanUtrOrUpiEmptyCheck(cleanUpi) && !isValidUpiId(cleanUpi)) {
     res.status(400).json({ error: 'Enter a valid UPI ID (e.g. yourname@okicici).' });
     return;
   }
 
-  const cleanQr = (qrImageUrl || '').trim();
+  const cleanQr = qrImageUrl !== undefined ? qrImageUrl.trim() : (existing?.qr_image_url || '');
   if (
     cleanQr &&
     cleanQr !== '/owner-upi-qr.png' &&
@@ -389,24 +429,138 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
     return;
   }
 
-  const cleanPayee = (payeeName || 'Sudip Dutta').trim().slice(0, 60);
+  const cleanPayee =
+    payeeName !== undefined ? payeeName.trim().slice(0, 60) || 'Sudip Dutta' : existing?.payee_name || 'Sudip Dutta';
   const cleanInstr =
-    (instructions || '').trim().slice(0, 300) ||
-    'Scan the QR code with GPay, PhonePe, Paytm, or BHIM, pay the exact amount, and submit your 12-digit UTR / Reference ID for instant verification.';
+    instructions !== undefined
+      ? instructions.trim().slice(0, 300) ||
+        'Scan the QR code with GPay, PhonePe, Paytm, or BHIM, pay the exact amount, and submit your 12-digit UTR / Reference ID for instant auto-verification.'
+      : existing?.instructions ||
+        'Scan the QR code with GPay, PhonePe, Paytm, or BHIM, pay the exact amount, and submit your 12-digit UTR / Reference ID for instant auto-verification.';
+
+  const nextRazorpayKeyId =
+    razorpayKeyId !== undefined ? razorpayKeyId.trim().slice(0, 80) : existing?.razorpay_key_id || '';
+  const nextRazorpaySecretEnc =
+    razorpayKeySecret && razorpayKeySecret.trim()
+      ? encryptSecret(razorpayKeySecret.trim())
+      : existing?.razorpay_key_secret_enc || '';
+  const nextRazorpayWebhookEnc =
+    razorpayWebhookSecret && razorpayWebhookSecret.trim()
+      ? encryptSecret(razorpayWebhookSecret.trim())
+      : existing?.razorpay_webhook_secret_enc || '';
+  const nextAutoEnabled =
+    typeof autoVerifyEnabled === 'boolean'
+      ? autoVerifyEnabled
+        ? 1
+        : 0
+      : existing?.auto_verify_enabled ?? 1;
 
   db.prepare(
-    `INSERT INTO payment_settings (id, upi_id, payee_name, qr_image_url, instructions, updated_at)
-     VALUES ('default', ?, ?, ?, ?, ?)
+    `INSERT INTO payment_settings (
+       id, upi_id, payee_name, qr_image_url, instructions,
+       razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc,
+       auto_verify_enabled, updated_at
+     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        upi_id = excluded.upi_id,
        payee_name = excluded.payee_name,
        qr_image_url = excluded.qr_image_url,
        instructions = excluded.instructions,
+       razorpay_key_id = excluded.razorpay_key_id,
+       razorpay_key_secret_enc = excluded.razorpay_key_secret_enc,
+       razorpay_webhook_secret_enc = excluded.razorpay_webhook_secret_enc,
+       auto_verify_enabled = excluded.auto_verify_enabled,
        updated_at = excluded.updated_at`
-  ).run(cleanUpi, cleanPayee, cleanQr, cleanInstr, Date.now());
+  ).run(
+    cleanUpi,
+    cleanPayee,
+    cleanQr,
+    cleanInstr,
+    nextRazorpayKeyId,
+    nextRazorpaySecretEnc,
+    nextRazorpayWebhookEnc,
+    nextAutoEnabled,
+    Date.now()
+  );
 
-  logAdminAction(req.user!.id, 'update_payment_qr', 'payment_settings', 'default', `Updated UPI QR (${cleanUpi || 'custom QR image'})`);
-  res.json({ paymentSettings: getManualPaymentSettings() });
+  const revealedSecret = regenerateWebhookSecret ? getOrCreateAutoVerifySecret(true) : undefined;
+
+  logAdminAction(
+    req.user!.id,
+    'update_payment_qr',
+    'payment_settings',
+    'default',
+    `Updated Payment & Auto-Verify settings (${cleanUpi || 'custom QR'}${nextRazorpayKeyId ? ' + Razorpay' : ''})`
+  );
+  res.json({
+    paymentSettings: getManualPaymentSettings(),
+    autoVerifyStatus: getPaymentAutoVerifyStatus(),
+    revealedSecret,
+  });
+});
+
+ownerRouter.post('/auto-verify-secret/reveal', (req: AuthedRequest, res) => {
+  const { regenerate } = (req.body || {}) as { regenerate?: boolean };
+  const secret = getOrCreateAutoVerifySecret(Boolean(regenerate));
+  if (regenerate) {
+    logAdminAction(req.user!.id, 'regenerate_bank_webhook_secret', 'payment_settings', 'default', 'Regenerated bank credit auto-verify Bearer token');
+  }
+  res.json({
+    secret,
+    autoVerifyStatus: getPaymentAutoVerifyStatus(),
+  });
+});
+
+ownerRouter.post('/bank-credits', async (req: AuthedRequest, res) => {
+  const { rawText, message, utr, amountInr, payerUpi } = (req.body || {}) as {
+    rawText?: string;
+    message?: string;
+    utr?: string;
+    amountInr?: number | string;
+    payerUpi?: string;
+  };
+
+  let resolvedUtr = String(utr || '').trim();
+  let resolvedAmount = Number(amountInr || 0);
+  let resolvedPayerUpi = String(payerUpi || '').trim();
+
+  const smsInput = String(rawText || message || '').trim();
+  if (smsInput) {
+    const parsed = parseBankCreditAlert(smsInput);
+    if (!resolvedUtr && parsed.utr) resolvedUtr = parsed.utr;
+    if ((!Number.isFinite(resolvedAmount) || resolvedAmount <= 0) && parsed.amountInr) {
+      resolvedAmount = parsed.amountInr;
+    }
+    if (!resolvedPayerUpi && parsed.payerUpi) resolvedPayerUpi = parsed.payerUpi;
+  }
+
+  const outcome = await processVerifiedBankCredit({
+    utr: resolvedUtr,
+    amountInr: resolvedAmount,
+    payerUpi: resolvedPayerUpi,
+    source: 'owner_bank_sms_entry',
+    rawPayload: { smsInput, utr: resolvedUtr, amountInr: resolvedAmount },
+  });
+
+  if (!outcome.ok) {
+    res.status(400).json({ error: outcome.error });
+    return;
+  }
+
+  logAdminAction(
+    req.user!.id,
+    outcome.autoApproved ? 'bank_credit_auto_approved' : 'bank_credit_recorded',
+    'verified_bank_credit',
+    outcome.utr || '',
+    outcome.autoApproved
+      ? `Verified bank credit ₹${outcome.amountInr} (UTR ${outcome.utr}) & auto-approved order ${outcome.matchedOrderId}`
+      : `Logged verified bank credit ₹${outcome.amountInr} (UTR ${outcome.utr}) ready for auto-match`
+  );
+
+  res.status(201).json({
+    ...outcome,
+    autoVerifyStatus: getPaymentAutoVerifyStatus(),
+  });
 });
 
 ownerRouter.put('/support-settings', (req: AuthedRequest, res) => {
@@ -1051,7 +1205,7 @@ ownerRouter.put('/server-config', (req: AuthedRequest, res) => {
   let cleanDomain = (customDomain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
   let cleanPublicUrl = (publicUrl || '').trim().replace(/\/+$/, '');
   if (cleanPublicUrl && !/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(cleanPublicUrl)) {
-    res.status(400).json({ error: 'Public URL must start with https:// or http:// (e.g. https://vibetribe.in).' });
+    res.status(400).json({ error: 'Public URL must start with https:// or http:// (e.g. https://vibetribeofficial.in).' });
     return;
   }
   if (!cleanDomain && cleanPublicUrl) {
@@ -1062,13 +1216,13 @@ ownerRouter.put('/server-config', (req: AuthedRequest, res) => {
     }
   }
   if (cleanDomain && !/^[a-z0-9.-]+(:\d+)?$/i.test(cleanDomain)) {
-    res.status(400).json({ error: 'Enter a valid domain name (e.g. vibetribe.in).' });
+    res.status(400).json({ error: 'Enter a valid domain name (e.g. vibetribeofficial.in).' });
     return;
   }
 
-  const cleanPkg = (androidPackageName || 'com.vibetribe.app').trim() || 'com.vibetribe.app';
+  const cleanPkg = normalizeAndroidPackageName(androidPackageName || OFFICIAL_ANDROID_PACKAGE_ID);
   if (!isValidAndroidPackageName(cleanPkg)) {
-    res.status(400).json({ error: 'Android package name must look like com.vibetribe.app.' });
+    res.status(400).json({ error: 'Android package name must look like com.VibeTribeOfficial.app.' });
     return;
   }
 

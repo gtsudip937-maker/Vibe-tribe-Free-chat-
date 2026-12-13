@@ -128,6 +128,9 @@ class MainActivity : AppCompatActivity() {
         fun canRequestPackageInstalls(): Boolean {
             return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
         }
+
+        @JavascriptInterface
+        fun getPackageName(): String = BuildConfig.APPLICATION_ID
     }
 
     private fun emitApkInstallProgress(status: String, progress: Int, message: String) {
@@ -847,7 +850,22 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
 
+                val lowerUrlStr = url.toString().lowercase()
                 val host = url.host?.lowercase() ?: ""
+                val isApkDownloadTarget =
+                    lowerUrlStr.contains("/download-apk") ||
+                    lowerUrlStr.contains("/api/apk/download") ||
+                    lowerUrlStr.contains("/api/apk/stream") ||
+                    lowerUrlStr.endsWith(".apk") ||
+                    lowerUrlStr.contains(".apk?") ||
+                    (host == "drive.google.com" && lowerUrlStr.contains("export=download")) ||
+                    (host.contains("github.com") && lowerUrlStr.contains("/releases/"))
+
+                if (isApkDownloadTarget) {
+                    startInAppApkDownloadAndInstall(url.toString())
+                    return true
+                }
+
                 val isAppOrAuthHost =
                     host == configuredHost.lowercase() ||
                     host == "www.${configuredHost.lowercase()}"

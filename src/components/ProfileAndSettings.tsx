@@ -251,7 +251,7 @@ export function ProfileAndSettings({
   async function handleShareProfile() {
     if (!currentUser) return;
     const payload = buildProfileSharePayload({
-      origin: typeof window !== 'undefined' ? window.location.origin : 'https://vibetribe.app',
+      origin: typeof window !== 'undefined' ? window.location.origin : 'https://vibetribeofficial.in',
       username: currentUser.username,
       displayName: currentUser.displayName,
     });

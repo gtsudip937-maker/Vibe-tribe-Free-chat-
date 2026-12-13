@@ -79,7 +79,7 @@ export function buildProfileSharePayload(params: {
   username: string;
   displayName: string;
 }) {
-  const cleanOrigin = (params.origin || 'https://vibetribe.app').replace(/\/+$/, '');
+  const cleanOrigin = (params.origin || 'https://vibetribeofficial.in').replace(/\/+$/, '');
   const cleanUser = (params.username || '').replace(/^@+/, '').trim();
   const profileUrl = cleanUser ? `${cleanOrigin}/?profile=${encodeURIComponent(cleanUser)}` : cleanOrigin;
   return {

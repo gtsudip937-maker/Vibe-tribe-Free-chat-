@@ -97,19 +97,84 @@ export function UpdateAvailableModal({
 
   function handleDownloadApk() {
     if (!apkUpdate?.downloadUrl) return;
-    const targetUrl = apkUpdate.downloadUrl;
+    const streamUrl = '/api/apk/stream';
     if (hasInAppInstaller && nativeBridge?.downloadAndInstallApk) {
       setApkStage('downloading');
       setApkProgress(2);
       setApkStatusMsg(`Downloading v${apkUpdate.versionName} inside app...`);
       nativeBridge.downloadAndInstallApk(
-        targetUrl,
-        `VIBE-TRIBE-v${apkUpdate.versionName}.apk`
+        streamUrl,
+        `VibeTribeOfficial-v${apkUpdate.versionName}.apk`
       );
       return;
     }
-    onApkDownloadStarted?.();
-    window.location.href = targetUrl;
+
+    // Fallback inside older APK WebView or standalone PWA: stream inside app without opening Chrome
+    void (async () => {
+      setApkStage('downloading');
+      setApkProgress(4);
+      setApkStatusMsg(`Downloading v${apkUpdate.versionName} inside app...`);
+      try {
+        const res = await fetch(`${streamUrl}?_ts=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const total = Number(res.headers.get('content-length') || 0);
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        if (res.body) {
+          const reader = res.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              const pct = total > 0
+                ? Math.min(97, Math.max(6, Math.round((received * 97) / total)))
+                : Math.min(92, 10 + Math.floor(received / 250_000) * 6);
+              const mbDone = (received / (1024 * 1024)).toFixed(1);
+              setApkProgress(pct);
+              setApkStatusMsg(
+                total > 0
+                  ? `Downloading inside app (${mbDone} / ${(total / (1024 * 1024)).toFixed(1)} MB)...`
+                  : `Downloading inside app (${mbDone} MB)...`
+              );
+            }
+          }
+        } else {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          chunks.push(buf);
+        }
+
+        const blobParts = chunks.map((c) => c.slice().buffer as ArrayBuffer);
+        const blob = new Blob(blobParts, { type: 'application/vnd.android.package-archive' });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `VibeTribeOfficial-v${apkUpdate.versionName}.apk`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+
+        setApkStage('installer_opened');
+        setApkProgress(100);
+        setApkStatusMsg('Update ready — tap Install on your phone notification to finish.');
+        onApkDownloadStarted?.();
+      } catch {
+        // Last-resort same-origin download link (intercepted by native WebView DownloadListener, never external Chrome)
+        setApkStage('installing');
+        setApkProgress(100);
+        setApkStatusMsg('Starting in-app package installer...');
+        const a = document.createElement('a');
+        a.href = apkUpdate.downloadUrl;
+        a.download = `VibeTribeOfficial-v${apkUpdate.versionName}.apk`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    })();
   }
 
   const hasWebUpdate = Boolean(serverBuildId && serverBuildId !== 'dev');
@@ -143,10 +208,8 @@ export function UpdateAvailableModal({
               </h3>
               <p className="text-xs text-violet-200/90 mt-0.5 truncate">
                 {isApkPrompt
-                  ? hasInAppInstaller
-                    ? 'In-App Auto Download & Install · Stay Signed In'
-                    : 'Android App Upgrade · Keep App Installed'
-                  : `Released ${formatReleaseTimestamp(builtAt)} · Live OTA Update`}
+                  ? 'Direct In-App Auto Update · No Chrome Needed'
+                  : `Released ${formatReleaseTimestamp(builtAt)} · Instant In-App Update`}
               </p>
             </div>
           </div>
@@ -165,15 +228,13 @@ export function UpdateAvailableModal({
         {isApkPrompt ? (
           <p className="text-sm text-slate-200 leading-relaxed">
             A newer VIBE TRIBE Android app (<strong className="text-white">v{apkUpdate?.versionName}</strong>) is ready.{' '}
-            {hasInAppInstaller
-              ? 'Tap Update Now — the app will download automatically and open Android Install right here without leaving the app or opening Chrome.'
-              : 'Tap Update Now to download and install directly over your current app — your login and chats stay saved.'}
+            Tap <strong className="text-white">Update Now</strong> — it downloads &amp; installs right inside the app without opening Chrome, keeping your login and chats intact.
           </p>
         ) : (
           <p className="text-sm text-slate-200 leading-relaxed">
             Fresh features and improvements are ready on VIBE TRIBE. Tap{' '}
-            <strong className="text-white">Update Now</strong> to load the newest version right inside your app —{' '}
-            <span className="text-emerald-300 font-medium">no uninstall, no Chrome download, and you stay signed in</span>.
+            <strong className="text-white">Update Now</strong> to update automatically right inside the app —{' '}
+            <span className="text-emerald-300 font-medium">no Chrome browser needed, and you stay signed in</span>.
           </p>
         )}
 
@@ -182,7 +243,7 @@ export function UpdateAvailableModal({
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-white flex items-center gap-1.5">
                 {apkStage === 'installer_opened' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-                <span>{apkStatusMsg || 'Preparing update...'}</span>
+                <span>{apkStatusMsg || 'Preparing in-app update...'}</span>
               </span>
               <span className="font-mono text-pink-300 tabular-nums">{apkProgress}%</span>
             </div>
@@ -207,6 +268,7 @@ export function UpdateAvailableModal({
           {isApkPrompt && (
             <button
               type="button"
+              data-testid="update-apk-now-btn"
               disabled={apkBusy}
               onClick={handleDownloadApk}
               className="flex-1 min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] hover:opacity-95 text-xs font-bold text-white flex items-center justify-center gap-2 shadow-lg whitespace-nowrap disabled:opacity-70"
@@ -215,19 +277,18 @@ export function UpdateAvailableModal({
               {apkStage === 'downloading'
                 ? `Downloading ${apkProgress}%...`
                 : apkStage === 'installing'
-                  ? 'Opening Installer...'
+                  ? 'Installing Inside App...'
                   : apkStage === 'permission_needed'
                     ? 'Allow & Install'
                     : apkStage === 'installer_opened'
-                      ? 'Re-open Installer'
-                      : hasInAppInstaller
-                        ? `Update Now (v${apkUpdate?.versionName})`
-                        : `Download APK v${apkUpdate?.versionName}`}
+                      ? 'Install Again'
+                      : `Update Now (v${apkUpdate?.versionName})`}
             </button>
           )}
           {hasWebUpdate && !apkBusy && (
             <button
               type="button"
+              data-testid="update-web-now-btn"
               disabled={updating}
               onClick={handleUpdateNow}
               className={`${
@@ -237,7 +298,7 @@ export function UpdateAvailableModal({
               } flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-75`}
             >
               <RefreshCw className={`w-4 h-4 ${updating ? 'animate-spin' : ''}`} />
-              {updating ? 'Updating App...' : isApkPrompt ? 'Refresh Web Features Only' : 'Update Now'}
+              {updating ? 'Updating App...' : isApkPrompt ? 'Apply Instant Live Update' : 'Update Now'}
             </button>
           )}
         </div>

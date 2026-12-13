@@ -131,6 +131,10 @@ test('isRunningInsideVibeTribeApk shows Get App on websites/social browsers and 
   );
 
   assert.equal(
+    isApkWebViewRequestHeader('com.VibeTribeOfficial.app', 'Mozilla/5.0 Chrome/130.0'),
+    true
+  );
+  assert.equal(
     isApkWebViewRequestHeader('com.vibetribe.app', 'Mozilla/5.0 Chrome/130.0'),
     true
   );

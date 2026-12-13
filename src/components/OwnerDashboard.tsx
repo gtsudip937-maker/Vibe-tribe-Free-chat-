@@ -24,6 +24,7 @@ import {
   Check,
   AlertTriangle,
   Film,
+  Phone,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
@@ -36,6 +37,11 @@ import type {
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { formatSubscriptionDate, getRemainingDays } from '../lib/subscriptions';
 import { GITHUB_DEFAULT_APK_RELEASE_URL } from '../lib/apkDistribution';
+import {
+  filterOwnerUsers,
+  getOwnerUserStatusMeta,
+  type OwnerUserStatusFilter,
+} from '../lib/ownerUsers';
 
 interface OwnerDashboardProps {
   currentUser: UserProfile | null;
@@ -113,6 +119,27 @@ interface OwnerOverviewData {
     created_at: number;
   }>;
   paymentSettings: ManualPaymentConfig;
+  autoVerifyStatus?: {
+    autoVerifyEnabled: boolean;
+    gatewayConfigured: boolean;
+    razorpayKeyId: string;
+    hasRazorpaySecret: boolean;
+    hasRazorpayWebhookSecret: boolean;
+    webhookPath: string;
+    razorpayWebhookPath: string;
+    maskedBankWebhookSecret: string;
+    recentBankCredits: Array<{
+      id: string;
+      utr_reference: string;
+      amount_inr: number;
+      payer_upi_id: string;
+      source: string;
+      matched_order_id: string;
+      matched_user_id: string;
+      received_at: number;
+      redeemed_at: number | null;
+    }>;
+  };
   supportSettings?: SupportSettings;
   emailSettings?: {
     configured: boolean;
@@ -194,6 +221,11 @@ export function OwnerDashboard({
   const [premCat, setPremCat] = useState('Filters');
   const [error, setError] = useState<string | null>(null);
 
+  // Users Search & Moderation State
+  const [userSearchInput, setUserSearchInput] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<OwnerUserStatusFilter>('all');
+  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
+
   // Premium Admin Management State
   const [premSearch, setPremSearch] = useState('');
   const [premFilter, setPremFilter] = useState<'all' | 'active' | 'expired' | 'cancelled' | 'suspended'>('all');
@@ -210,6 +242,18 @@ export function OwnerDashboard({
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [qrInstructions, setQrInstructions] = useState('');
   const [savingQr, setSavingQr] = useState(false);
+
+  // Automatic Payment Verification & Bank SMS Credit Matcher State
+  const [autoVerifyEnabled, setAutoVerifyEnabled] = useState(true);
+  const [razorpayKeyIdInput, setRazorpayKeyIdInput] = useState('');
+  const [razorpayKeySecretInput, setRazorpayKeySecretInput] = useState('');
+  const [razorpayWebhookSecretInput, setRazorpayWebhookSecretInput] = useState('');
+  const [savingAutoVerify, setSavingAutoVerify] = useState(false);
+  const [revealedBankSecret, setRevealedBankSecret] = useState<string | null>(null);
+  const [bankSmsInput, setBankSmsInput] = useState('');
+  const [bankUtrInput, setBankUtrInput] = useState('');
+  const [bankAmountInput, setBankAmountInput] = useState('');
+  const [submittingBankCredit, setSubmittingBankCredit] = useState(false);
 
   // Manual Paytm QR verification queue state
   const [bankVerifiedByTx, setBankVerifiedByTx] = useState<Record<string, boolean>>({});
@@ -255,7 +299,7 @@ export function OwnerDashboard({
   // Standalone Server & Android APK config state
   const [customDomainInput, setCustomDomainInput] = useState('');
   const [publicUrlInput, setPublicUrlInput] = useState('');
-  const [androidPackageInput, setAndroidPackageInput] = useState('com.vibetribe.app');
+  const [androidPackageInput, setAndroidPackageInput] = useState('com.VibeTribeOfficial.app');
   const [androidSha256Input, setAndroidSha256Input] = useState('');
   const [apkDownloadUrlInput, setApkDownloadUrlInput] = useState('');
   const [savingServerCfg, setSavingServerCfg] = useState(false);
@@ -297,10 +341,14 @@ export function OwnerDashboard({
         setGmailUser(res.emailSettings.gmailUser || 'gtsudip937@gmail.com');
         onEmailConfigChange?.(res.emailSettings.externalOtpReady ?? res.emailSettings.configured);
       }
+      if (res.autoVerifyStatus) {
+        setAutoVerifyEnabled(res.autoVerifyStatus.autoVerifyEnabled);
+        setRazorpayKeyIdInput(res.autoVerifyStatus.razorpayKeyId || '');
+      }
       if (res.serverConfig) {
         setCustomDomainInput(res.serverConfig.customDomain || '');
         setPublicUrlInput(res.serverConfig.publicUrl || '');
-        setAndroidPackageInput(res.serverConfig.androidPackageName || 'com.vibetribe.app');
+        setAndroidPackageInput(res.serverConfig.androidPackageName || 'com.VibeTribeOfficial.app');
         setAndroidSha256Input(res.serverConfig.androidSha256 || '');
         setApkDownloadUrlInput(res.serverConfig.apkDownloadUrl || '');
         onApkConfigChange?.(Boolean(res.serverConfig.apkDownloadUrl));
@@ -412,6 +460,78 @@ export function OwnerDashboard({
       onNotify(err instanceof Error ? err.message : 'Unable to save payment settings');
     } finally {
       setSavingQr(false);
+    }
+  }
+
+  async function handleSaveAutoVerifyConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingAutoVerify(true);
+    try {
+      await apiFetch('/api/owner/payment-settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          autoVerifyEnabled,
+          razorpayKeyId: razorpayKeyIdInput,
+          razorpayKeySecret: razorpayKeySecretInput || undefined,
+          razorpayWebhookSecret: razorpayWebhookSecretInput || undefined,
+        }),
+      });
+      setRazorpayKeySecretInput('');
+      setRazorpayWebhookSecretInput('');
+      onNotify('Automatic payment verification settings saved!');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save auto-verify settings');
+    } finally {
+      setSavingAutoVerify(false);
+    }
+  }
+
+  async function handleRevealWebhookSecret(regenerate = false) {
+    try {
+      const res = await apiFetch<{ secret: string }>('/api/owner/auto-verify-secret/reveal', {
+        method: 'POST',
+        body: JSON.stringify({ regenerate }),
+      });
+      setRevealedBankSecret(res.secret);
+      onNotify(regenerate ? 'Generated new Webhook Bearer token!' : 'Webhook Bearer token revealed.');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to load webhook secret');
+    }
+  }
+
+  async function handleRecordBankCredit(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmittingBankCredit(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        utr?: string;
+        amountInr?: number;
+        autoApproved?: boolean;
+        matchedOrderId?: string;
+      }>('/api/owner/bank-credits', {
+        method: 'POST',
+        body: JSON.stringify({
+          rawText: bankSmsInput.trim() || undefined,
+          utr: bankUtrInput.trim() || undefined,
+          amountInr: bankAmountInput ? Number(bankAmountInput) : undefined,
+        }),
+      });
+      setBankSmsInput('');
+      setBankUtrInput('');
+      setBankAmountInput('');
+      onNotify(
+        res.autoApproved
+          ? `Verified bank credit ₹${res.amountInr} (UTR ${res.utr}) matched & auto-approved immediately!`
+          : `Bank credit ₹${res.amountInr} (UTR ${res.utr}) logged — will auto-approve user immediately when submitted.`
+      );
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not parse or record bank credit');
+    } finally {
+      setSubmittingBankCredit(false);
     }
   }
 
@@ -834,100 +954,228 @@ export function OwnerDashboard({
             </div>
           </div>
 
-          {/* Users Moderation Table */}
-          {section === 'users' && (
-            <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="text-slate-400 border-b border-white/10">
-                  <tr>
-                    <th className="py-2.5 pr-4">User</th>
-                    <th className="py-2.5 pr-4">Status</th>
-                    <th className="py-2.5 pr-4">Plans</th>
-                    <th className="py-2.5">Moderation Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {data.users.map((u) => (
-                    <tr key={u.id}>
-                      <td className="py-3 pr-4">
-                        <p className="font-semibold text-white flex items-center gap-1.5">
-                          <span>{u.displayName}</span>
-                          {u.isPremium && <VerifiedBlueBadge size="xs" />}
-                        </p>
-                        <p className="text-slate-400">
-                          @{u.username} · {u.online ? 'Online' : 'Offline'}
-                        </p>
-                      </td>
-                      <td className="py-3 pr-4 font-medium">
-                        <span
-                          className={
-                            u.status === 'active'
-                              ? 'text-emerald-300'
-                              : u.status === 'banned'
-                                ? 'text-rose-400'
-                                : 'text-amber-300'
-                          }
-                        >
-                          {u.status}
-                        </span>
-                      </td>
-                      <td className="py-3 pr-4 text-slate-300">
-                        {u.isPremium ? `${u.premiumPlanName || 'Premium'}` : 'Free'}
-                      </td>
-                      <td className="py-3">
-                        {u.role === 'owner' ? (
-                          <span className="text-violet-300 font-medium">Primary Owner</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {u.status !== 'active' ? (
-                              <button
-                                type="button"
-                                onClick={() => handleUserAction(u.id, 'unblock')}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-200"
-                              >
-                                Unblock
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleUserAction(u.id, 'suspend')}
-                                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-200"
-                                >
-                                  Suspend
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleUserAction(u.id, 'temp_block')}
-                                  className="px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-200"
-                                >
-                                  Block 24h
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleUserAction(u.id, 'ban')}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 text-rose-200"
-                                >
-                                  Ban
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleUserAction(u.id, 'delete')}
-                              className="px-2.5 py-1.5 rounded-lg bg-white/10 text-rose-300"
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
+          {/* Users Moderation Table with Search (ID / Phone / Email / Username) */}
+          {section === 'users' && (() => {
+            const filteredUsers = filterOwnerUsers(data.users, userSearchInput, userStatusFilter);
+            return (
+              <div className="rounded-3xl bg-[#131026] border border-white/10 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-white">
+                      Registered Users ({filteredUsers.length} of {data.users.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Search by User ID, Phone Number, Email ID, or @username · Suspend, 24h Block, Ban or Restore
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void loadOverview();
+                    }}
+                    className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto lg:min-w-[420px]"
+                  >
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        data-testid="owner-users-search-input"
+                        value={userSearchInput}
+                        onChange={(e) => setUserSearchInput(e.target.value)}
+                        placeholder="Search ID, phone number, email or @username..."
+                        className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#0B0918] border border-white/15 text-xs text-white placeholder:text-slate-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      data-testid="owner-users-search-btn"
+                      className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center gap-1.5 shrink-0"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      Search
+                    </button>
+                    {userSearchInput && (
+                      <button
+                        type="button"
+                        onClick={() => setUserSearchInput('')}
+                        className="h-10 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-slate-200 shrink-0"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </form>
+                </div>
+
+                {/* Status Filter Bar */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ['all', 'All Users'],
+                      ['active', 'Active'],
+                      ['suspended', 'Suspended'],
+                      ['temp_blocked', '24h Blocked'],
+                      ['banned', 'Banned'],
+                    ] as const
+                  ).map(([stKey, stLabel]) => (
+                    <button
+                      key={stKey}
+                      type="button"
+                      data-testid={`owner-users-status-${stKey}`}
+                      onClick={() => setUserStatusFilter(stKey)}
+                      className={`h-8 px-3 rounded-xl text-[11px] font-semibold transition-colors ${
+                        userStatusFilter === stKey
+                          ? 'bg-white text-[#0B0918]'
+                          : 'bg-[#0B0918] border border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {stLabel}
+                    </button>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                </div>
+
+                {filteredUsers.length === 0 ? (
+                  <div className="rounded-2xl bg-[#0B0918] border border-white/10 p-8 text-center text-xs text-slate-400">
+                    No user found matching "{userSearchInput || userStatusFilter}".
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs min-w-[780px]">
+                      <thead className="text-slate-400 border-b border-white/10">
+                        <tr>
+                          <th className="py-2.5 pr-4">User &amp; ID</th>
+                          <th className="py-2.5 pr-4">Phone &amp; Email</th>
+                          <th className="py-2.5 pr-4">Status</th>
+                          <th className="py-2.5 pr-4">Plan</th>
+                          <th className="py-2.5">Moderation Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {filteredUsers.map((u) => {
+                          const statusMeta = getOwnerUserStatusMeta(u.status, u.suspendedUntil);
+                          return (
+                            <tr key={u.id} data-testid={`owner-user-row-${u.id}`}>
+                              <td className="py-3 pr-4 align-top">
+                                <p className="font-semibold text-white flex items-center gap-1.5 flex-wrap">
+                                  <span>{u.displayName}</span>
+                                  {u.isPremium && <VerifiedBlueBadge size="xs" />}
+                                  {u.role === 'owner' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 text-[10px]">
+                                      Owner
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-slate-400 mt-0.5">
+                                  @{u.username} ·{' '}
+                                  <span className={u.online ? 'text-emerald-300' : 'text-slate-500'}>
+                                    {u.online ? 'Online' : 'Offline'}
+                                  </span>
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(u.id);
+                                      setCopiedUserId(u.id);
+                                      window.setTimeout(() => setCopiedUserId(null), 1500);
+                                    } catch {
+                                      onNotify(`User ID: ${u.id}`);
+                                    }
+                                  }}
+                                  title="Copy User ID"
+                                  className="mt-1 inline-flex items-center gap-1 text-[10px] font-mono text-slate-400 hover:text-violet-300 bg-white/5 px-1.5 py-0.5 rounded"
+                                >
+                                  <span>ID: {u.id}</span>
+                                  {copiedUserId === u.id ? (
+                                    <Check className="w-3 h-3 text-emerald-300" />
+                                  ) : (
+                                    <Copy className="w-2.5 h-2.5" />
+                                  )}
+                                </button>
+                              </td>
+
+                              <td className="py-3 pr-4 align-top space-y-1">
+                                <p className="text-slate-200 flex items-center gap-1.5 font-mono">
+                                  <Phone className="w-3 h-3 text-emerald-300 shrink-0" />
+                                  <span>{u.phoneE164 || 'No phone'}</span>
+                                </p>
+                                <p className="text-slate-300 flex items-center gap-1.5 break-all">
+                                  <Mail className="w-3 h-3 text-sky-300 shrink-0" />
+                                  <span>{u.email || 'No email'}</span>
+                                </p>
+                              </td>
+
+                              <td className="py-3 pr-4 align-top font-medium">
+                                <span className={`inline-block px-2 py-1 rounded-lg text-[11px] font-semibold ${statusMeta.toneClass}`}>
+                                  {statusMeta.label}
+                                </span>
+                              </td>
+
+                              <td className="py-3 pr-4 align-top text-slate-300 whitespace-nowrap">
+                                {u.isPremium ? `${u.premiumPlanName || 'Premium'}` : 'Free'}
+                              </td>
+
+                              <td className="py-3 align-top">
+                                {u.role === 'owner' ? (
+                                  <span className="text-violet-300 font-medium">Primary Owner</span>
+                                ) : (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {u.status !== 'active' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUserAction(u.id, 'unblock')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold"
+                                      >
+                                        {statusMeta.unlockLabel}
+                                      </button>
+                                    )}
+                                    {u.status !== 'suspended' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUserAction(u.id, 'suspend')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-medium"
+                                      >
+                                        Suspend
+                                      </button>
+                                    )}
+                                    {u.status !== 'temp_blocked' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUserAction(u.id, 'temp_block')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-200 font-medium"
+                                      >
+                                        Block 24h
+                                      </button>
+                                    )}
+                                    {u.status !== 'banned' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUserAction(u.id, 'ban')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-medium"
+                                      >
+                                        Ban
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUserAction(u.id, 'delete')}
+                                      className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-rose-500/25 text-rose-300"
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Premium Subscription & Plans Management Panel */}
           {section === 'premium' && (
@@ -1293,9 +1541,230 @@ export function OwnerDashboard({
             </div>
           )}
 
-          {/* Pending Paytm Verification Queue, QR Setup & Payment Ledger */}
+          {/* Pending Paytm Verification Queue, Auto-Verification Engine, QR Setup & Payment Ledger */}
           {section === 'payments' && (
             <div className="space-y-6">
+              {/* Automatic Real-Time Payment Verification & Auto-Approval Engine */}
+              <div className="rounded-3xl bg-[#131026] border border-emerald-400/30 p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                      Automatic Payment Verification &amp; Auto-Approval
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Verifies real Razorpay UPI/card captures OR incoming Paytm/Bank SMS credit alerts by exact UTR &amp; ₹ amount and activates the purchased subscription automatically.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-full text-[11px] font-semibold border ${
+                      data.autoVerifyStatus?.autoVerifyEnabled !== false
+                        ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                        : 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                    }`}
+                  >
+                    {data.autoVerifyStatus?.autoVerifyEnabled !== false
+                      ? 'Auto-Verify Active'
+                      : 'Auto-Verify Paused'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  {/* Live Bank / Paytm SMS Credit Entry + Webhook Setup */}
+                  <div className="space-y-4">
+                    <form
+                      onSubmit={handleRecordBankCredit}
+                      className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3"
+                    >
+                      <div>
+                        <p className="text-xs font-bold text-sky-200">
+                          Instant Bank / Paytm Credit Matcher (SMS Paste or UTR)
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Paste a real Bank/Paytm credit SMS (or enter UTR &amp; ₹ amount) to auto-match &amp; approve any matching subscription instantly.
+                        </p>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        data-testid="owner-bank-sms-input"
+                        value={bankSmsInput}
+                        onChange={(e) => setBankSmsInput(e.target.value)}
+                        placeholder="Paste bank credit SMS e.g. Rs.49.00 credited to a/c via UPI Ref 887766554433"
+                        className="w-full p-3 rounded-xl bg-[#131026] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                      />
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          data-testid="owner-bank-utr-input"
+                          value={bankUtrInput}
+                          onChange={(e) => setBankUtrInput(e.target.value)}
+                          placeholder="Or UTR (12 digits)"
+                          className="h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          data-testid="owner-bank-amount-input"
+                          value={bankAmountInput}
+                          onChange={(e) => setBankAmountInput(e.target.value)}
+                          placeholder="Amount ₹ (e.g. 49)"
+                          className="h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        data-testid="owner-bank-credit-submit-btn"
+                        disabled={submittingBankCredit}
+                        className="w-full h-10 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold disabled:opacity-60"
+                      >
+                        {submittingBankCredit
+                          ? 'Matching & Auto-Approving...'
+                          : 'Record Verified Bank Credit & Auto-Approve'}
+                      </button>
+                    </form>
+
+                    {/* Automated SMS Relay Webhook Endpoint Info */}
+                    <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2.5 text-xs">
+                      <p className="font-bold text-white">
+                        24/7 Automatic SMS Relay Webhook (MacroDroid / Tasker)
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Forward incoming Bank/Paytm credit SMS messages to this POST endpoint with header <code className="text-sky-300">Authorization: Bearer &lt;token&gt;</code> for zero-touch automatic plan activation:
+                      </p>
+                      <code className="block p-2 rounded-lg bg-black/50 text-[11px] font-mono text-emerald-300 break-all">
+                        {typeof window !== 'undefined'
+                          ? `${window.location.origin}${data.autoVerifyStatus?.webhookPath || '/api/payments/bank-credit-webhook'}`
+                          : '/api/payments/bank-credit-webhook'}
+                      </code>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg bg-black/40 text-[11px] font-mono text-violet-200 truncate">
+                          {revealedBankSecret || data.autoVerifyStatus?.maskedBankWebhookSecret || 'vtpay_••••'}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleRevealWebhookSecret(false)}
+                          className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white"
+                        >
+                          Reveal Token
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRevealWebhookSecret(true)}
+                          className="h-8 px-3 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-[11px] font-semibold text-violet-200"
+                        >
+                          Regenerate
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live Razorpay Gateway Config + Recent Bank Credits */}
+                  <div className="space-y-4">
+                    <form
+                      onSubmit={handleSaveAutoVerifyConfig}
+                      className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-white">
+                          Razorpay Instant UPI / Card Gateway
+                        </p>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-emerald-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={autoVerifyEnabled}
+                            onChange={(e) => setAutoVerifyEnabled(e.target.checked)}
+                            className="accent-emerald-500"
+                          />
+                          Enable Auto-Verify
+                        </label>
+                      </div>
+
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={razorpayKeyIdInput}
+                          onChange={(e) => setRazorpayKeyIdInput(e.target.value)}
+                          placeholder="Razorpay Key ID (rzp_live_... or rzp_test_...)"
+                          className="w-full h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                        <input
+                          type="password"
+                          value={razorpayKeySecretInput}
+                          onChange={(e) => setRazorpayKeySecretInput(e.target.value)}
+                          placeholder={
+                            data.autoVerifyStatus?.hasRazorpaySecret
+                              ? 'Razorpay Key Secret saved (enter to replace)'
+                              : 'Razorpay Key Secret'
+                          }
+                          className="w-full h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                        <input
+                          type="password"
+                          value={razorpayWebhookSecretInput}
+                          onChange={(e) => setRazorpayWebhookSecretInput(e.target.value)}
+                          placeholder={
+                            data.autoVerifyStatus?.hasRazorpayWebhookSecret
+                              ? 'Razorpay Webhook Secret saved (enter to replace)'
+                              : 'Razorpay Webhook Secret (Optional)'
+                          }
+                          className="w-full h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={savingAutoVerify}
+                        className="w-full h-10 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-60"
+                      >
+                        {savingAutoVerify ? 'Saving Gateway...' : 'Save Razorpay & Auto-Verify Settings'}
+                      </button>
+                    </form>
+
+                    {/* Recent Verified Bank Credits Log */}
+                    <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2">
+                      <p className="text-xs font-bold text-white">
+                        Verified Bank Credit Feed ({data.autoVerifyStatus?.recentBankCredits?.length || 0})
+                      </p>
+                      {!data.autoVerifyStatus?.recentBankCredits?.length ? (
+                        <p className="text-[11px] text-slate-400">
+                          No incoming bank credit alerts logged yet.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {data.autoVerifyStatus.recentBankCredits.map((c) => (
+                            <div
+                              key={c.id}
+                              className="p-2 rounded-xl bg-[#131026] border border-white/5 flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-mono text-sky-300 truncate">
+                                  UTR {c.utr_reference} · ₹{c.amount_inr}
+                                </p>
+                                <p className="text-[10px] text-slate-400 truncate">
+                                  {c.source} · {formatRelativeTime(c.received_at)}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  c.redeemed_at
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-sky-500/20 text-sky-200'
+                                }`}
+                              >
+                                {c.redeemed_at ? 'Auto-Approved' : 'Ready to Match'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               {/* Pending Paytm QR Payment Requests Requiring Real Bank Credit Verification */}
               <div className="rounded-3xl bg-[#131026] border border-amber-400/30 p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1951,7 +2420,7 @@ export function OwnerDashboard({
                           type="text"
                           value={resendFrom}
                           onChange={(e) => setResendFrom(e.target.value)}
-                          placeholder="VIBE TRIBE <otp@yourdomain.com>"
+                          placeholder="VIBE TRIBE <otp@vibetribeofficial.in>"
                           className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-500"
                         />
                       </div>
@@ -1967,7 +2436,7 @@ export function OwnerDashboard({
                           type="text"
                           value={smtpHost}
                           onChange={(e) => setSmtpHost(e.target.value)}
-                          placeholder="smtp.hostinger.com / mail.vibetribe.in"
+                          placeholder="smtp.hostinger.com / mail.vibetribeofficial.in"
                           className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
                         />
                       </div>
@@ -1998,7 +2467,7 @@ export function OwnerDashboard({
                           type="text"
                           value={smtpUser}
                           onChange={(e) => setSmtpUser(e.target.value)}
-                          placeholder="noreply@vibetribe.in"
+                          placeholder="noreply@vibetribeofficial.in"
                           className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
                         />
                       </div>
@@ -2050,7 +2519,7 @@ export function OwnerDashboard({
                             type="email"
                             value={gmailUser}
                             onChange={(e) => setGmailUser(e.target.value)}
-                            placeholder="noreply@yourdomain.com"
+                            placeholder="noreply@vibetribeofficial.in"
                             className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-sm text-white"
                           />
                         </div>
@@ -2129,7 +2598,7 @@ export function OwnerDashboard({
                     required
                     value={testOtpEmail}
                     onChange={(e) => setTestOtpEmail(e.target.value)}
-                    placeholder="you@yourdomain.com"
+                    placeholder="you@vibetribeofficial.in"
                     className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
                   />
                 </div>
@@ -2448,7 +2917,7 @@ export function OwnerDashboard({
                     type="text"
                     value={customDomainInput}
                     onChange={(e) => setCustomDomainInput(e.target.value)}
-                    placeholder="vibetribe.in"
+                    placeholder="vibetribeofficial.in"
                     className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
                   />
                 </div>
@@ -2462,7 +2931,7 @@ export function OwnerDashboard({
                     type="url"
                     value={publicUrlInput}
                     onChange={(e) => setPublicUrlInput(e.target.value)}
-                    placeholder="https://vibetribe.in"
+                    placeholder="https://vibetribeofficial.in"
                     className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white placeholder:text-slate-500"
                   />
                 </div>
@@ -2477,7 +2946,7 @@ export function OwnerDashboard({
                       type="text"
                       value={androidPackageInput}
                       onChange={(e) => setAndroidPackageInput(e.target.value)}
-                      placeholder="com.vibetribe.app"
+                      placeholder="com.VibeTribeOfficial.app"
                       className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white font-mono"
                     />
                   </div>
@@ -2566,7 +3035,7 @@ export function OwnerDashboard({
                   <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-1.5">
                     <p className="font-semibold text-violet-200">1. Separate Custom-Domain VPS Auto-Setup</p>
                     <code className="block p-2 rounded-lg bg-black/50 text-[11px] font-mono text-emerald-300 break-all">
-                      sudo bash deploy/setup-vps.sh {customDomainInput || 'yourdomain.com'}
+                      sudo bash deploy/setup-vps.sh {customDomainInput || 'vibetribeofficial.in'}
                     </code>
                     <p className="text-[11px] text-slate-400">
                       Or run via Docker Compose (`docker compose up -d --build`) / PM2 (`pm2 start ecosystem.config.cjs`). Persistent SQLite &amp; uploads stay in <span className="font-mono text-slate-200">{data.serverConfig?.dataDir || './data'}</span>.
@@ -2576,7 +3045,7 @@ export function OwnerDashboard({
                   <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-1.5">
                     <p className="font-semibold text-pink-200">2. Compile Native Android `.apk` (`android-apk/`)</p>
                     <code className="block p-2 rounded-lg bg-black/50 text-[11px] font-mono text-emerald-300 break-all">
-                      cd android-apk &amp;&amp; ./gradlew assembleDebug -PVIBE_TRIBE_URL={publicUrlInput || `https://${customDomainInput || 'yourdomain.com'}`}
+                      cd android-apk &amp;&amp; ./gradlew assembleDebug -PVIBE_TRIBE_URL={publicUrlInput || `https://${customDomainInput || 'vibetribeofficial.in'}`}
                     </code>
                     <p className="text-[11px] text-slate-400">
                       Or push to GitHub and trigger the included <span className="font-mono text-slate-200">Build VIBE TRIBE APK</span> Action to download a compiled `.apk` directly without installing Android Studio locally.

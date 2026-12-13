@@ -10,12 +10,16 @@ import {
   Film,
   Globe,
   Headphones,
+  Heart,
+  History,
   KeyRound,
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
   Phone,
   RefreshCw,
+  Search,
   Share2,
   Shield,
   ShieldCheck,
@@ -47,9 +51,17 @@ import {
   resolveClientApkVersionCode,
 } from '../lib/appVersion';
 import { registerChildBackHandler } from '../lib/backNavigation';
+import {
+  computeActivitySummary,
+  filterActivityHistory,
+  formatActivityDateTime,
+  type ActivityFilterTab,
+  type UserActivityHistoryItem,
+} from '../lib/activityHistory';
 
 type SettingsSectionId =
   | 'menu'
+  | 'activity'
   | 'personal'
   | 'security'
   | 'language'
@@ -140,6 +152,12 @@ export function ProfileSettingsDrawer({
   const [newPinInput, setNewPinInput] = useState('');
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
 
+  // Activity & History State
+  const [activityItems, setActivityItems] = useState<UserActivityHistoryItem[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityFilter, setActivityFilter] = useState<ActivityFilterTab>('all');
+  const [activityQuery, setActivityQuery] = useState('');
+
   useEffect(() => {
     if (open) {
       setSection(initialSection);
@@ -186,6 +204,28 @@ export function ProfileSettingsDrawer({
         .catch(() => {});
     }
   }, [open, currentUser]);
+
+  async function loadActivityHistory() {
+    if (!currentUser) {
+      setActivityItems([]);
+      return;
+    }
+    setActivityLoading(true);
+    try {
+      const res = await apiFetch<{ items: UserActivityHistoryItem[] }>('/api/social/activity-history');
+      setActivityItems(res.items || []);
+    } catch {
+      setActivityItems([]);
+    } finally {
+      setActivityLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (open && section === 'activity' && currentUser) {
+      void loadActivityHistory();
+    }
+  }, [open, section, currentUser?.id]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -377,6 +417,7 @@ export function ProfileSettingsDrawer({
 
   const SECTION_TITLES: Record<SettingsSectionId, string> = {
     menu: 'Settings & Activity',
+    activity: 'Your Activity & History',
     personal: 'Personal Information',
     security: 'Password, Forgot & Security',
     language: 'Language (22 Languages)',
@@ -384,6 +425,9 @@ export function ProfileSettingsDrawer({
     appearance: 'Premium & Appearance',
     app: 'Share App, Updates & Support',
   };
+
+  const activitySummary = computeActivitySummary(activityItems);
+  const filteredActivity = filterActivityHistory(activityItems, activityFilter, activityQuery);
 
   return (
     <div
@@ -442,6 +486,24 @@ export function ProfileSettingsDrawer({
                     Your Account
                   </p>
                   <div className="rounded-2xl bg-[#15112B] border border-white/10 divide-y divide-white/10 overflow-hidden">
+                    <button
+                      type="button"
+                      data-testid="settings-open-activity"
+                      onClick={() => setSection('activity')}
+                      className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/5 text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <History className="w-4 h-4 text-pink-300 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white">Your Activity &amp; History</p>
+                          <p className="text-[11px] text-slate-400 truncate">
+                            Saved history · Posts, likes, comments, follows &amp; logins
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setSection('personal')}
@@ -1317,6 +1379,163 @@ export function ProfileSettingsDrawer({
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Section: Your Activity & History */}
+          {section === 'activity' && (
+            <div data-testid="settings-activity-panel" className="space-y-4">
+              {!currentUser ? (
+                <div className="rounded-2xl bg-[#15112B] border border-white/10 p-6 text-center space-y-3">
+                  <History className="w-8 h-8 text-pink-300 mx-auto" />
+                  <p className="text-xs text-slate-300">
+                    Sign in to view all your saved account activity and history.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuth('password');
+                    }}
+                    className="min-h-[40px] px-5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
+                  >
+                    Sign In
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Summary Cards */}
+                  <div className="grid grid-cols-4 gap-2 text-center">
+                    <div className="rounded-xl bg-[#15112B] border border-white/10 p-2">
+                      <p className="text-sm font-bold text-white tabular-nums">{activitySummary.total}</p>
+                      <p className="text-[10px] text-slate-400">Saved</p>
+                    </div>
+                    <div className="rounded-xl bg-[#15112B] border border-white/10 p-2">
+                      <p className="text-sm font-bold text-violet-200 tabular-nums">{activitySummary.posts}</p>
+                      <p className="text-[10px] text-slate-400">Posts</p>
+                    </div>
+                    <div className="rounded-xl bg-[#15112B] border border-white/10 p-2">
+                      <p className="text-sm font-bold text-pink-200 tabular-nums">{activitySummary.interactions}</p>
+                      <p className="text-[10px] text-slate-400">Likes</p>
+                    </div>
+                    <div className="rounded-xl bg-[#15112B] border border-white/10 p-2">
+                      <p className="text-sm font-bold text-emerald-200 tabular-nums">
+                        {activitySummary.connections + activitySummary.account}
+                      </p>
+                      <p className="text-[10px] text-slate-400">Account</p>
+                    </div>
+                  </div>
+
+                  {/* Search & Refresh */}
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        data-testid="activity-search-input"
+                        value={activityQuery}
+                        onChange={(e) => setActivityQuery(e.target.value)}
+                        placeholder="Search your history (likes, posts, logins)..."
+                        className="w-full h-10 pl-8 pr-3 rounded-xl bg-[#15112B] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadActivityHistory()}
+                      aria-label="Refresh activity history"
+                      className="h-10 w-10 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center shrink-0"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${activityLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+
+                  {/* Category Tabs */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {(
+                      [
+                        ['all', 'All'],
+                        ['posts', 'Posts & Stories'],
+                        ['interactions', 'Likes & Comments'],
+                        ['connections', 'Follows'],
+                        ['account', 'Account & Calls'],
+                      ] as const
+                    ).map(([catId, catLabel]) => (
+                      <button
+                        key={catId}
+                        type="button"
+                        data-testid={`activity-filter-${catId}`}
+                        onClick={() => setActivityFilter(catId)}
+                        className={`h-8 px-3 rounded-xl text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                          activityFilter === catId
+                            ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                            : 'bg-[#15112B] border border-white/10 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {catLabel}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Saved Activity List */}
+                  {activityLoading && activityItems.length === 0 ? (
+                    <div className="space-y-2">
+                      {[1, 2, 3].map((i) => (
+                        <div key={i} className="h-16 rounded-2xl bg-[#15112B] animate-pulse border border-white/5" />
+                      ))}
+                    </div>
+                  ) : filteredActivity.length === 0 ? (
+                    <div className="rounded-2xl bg-[#15112B] border border-white/10 p-6 text-center space-y-1">
+                      <p className="text-xs font-medium text-slate-300">
+                        No activity history found for this filter yet.
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Posts, reels, stories, likes, comments, follows, and logins are automatically saved here.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredActivity.map((item) => (
+                        <div
+                          key={item.id}
+                          data-testid="activity-history-item"
+                          className="rounded-2xl bg-[#15112B] border border-white/10 p-3 flex items-start gap-3"
+                        >
+                          <div className="w-8 h-8 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
+                            {item.category === 'posts' ? (
+                              <Film className="w-4 h-4 text-violet-300" />
+                            ) : item.category === 'interactions' ? (
+                              item.action.includes('comment') ? (
+                                <MessageCircle className="w-4 h-4 text-sky-300" />
+                              ) : (
+                                <Heart className="w-4 h-4 text-pink-400" />
+                              )
+                            ) : item.category === 'connections' ? (
+                              <UserCheck className="w-4 h-4 text-emerald-300" />
+                            ) : (
+                              <ShieldCheck className="w-4 h-4 text-amber-300" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-semibold text-white truncate">
+                                {item.title}
+                              </p>
+                              <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                                {formatActivityDateTime(item.createdAt)}
+                              </span>
+                            </div>
+                            {item.details && (
+                              <p className="text-[11px] text-slate-300 break-words leading-snug">
+                                {item.details}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>

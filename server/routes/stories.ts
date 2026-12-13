@@ -5,6 +5,7 @@ import { optionalAuth, requireAuth, syncExpiredSubscriptions, type AuthedRequest
 import { createNotification } from '../ws.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
 import { parseStoredUserTags } from '../../src/lib/mentions.ts';
+import { recordUserActivity } from '../activityUtils.ts';
 
 export const storiesRouter = Router();
 
@@ -307,6 +308,17 @@ storiesRouter.post('/', requireAuth, (req: AuthedRequest, res) => {
     );
   }
 
+  recordUserActivity({
+    userId: req.user!.id,
+    category: 'posts',
+    action: 'story_created',
+    title: reelId ? 'Shared a Reel to Story' : 'Added a 24h Story',
+    details: cleanCaption || (cleanMediaType === 'video' ? 'Video story' : 'Photo story'),
+    targetId: id,
+    targetType: 'story',
+    createdAt: now,
+  });
+
   res.status(201).json({
     id,
     expiresAt,
@@ -367,11 +379,30 @@ storiesRouter.post('/:id/react', requireAuth, (req: AuthedRequest, res) => {
     );
   }
 
+  recordUserActivity({
+    userId: req.user!.id,
+    category: 'interactions',
+    action: replyText?.trim() ? 'story_replied' : 'story_reacted',
+    title: replyText?.trim() ? 'Replied to a Story' : 'Reacted to a Story',
+    details: replyText?.trim() ? replyText.trim().slice(0, 120) : `Reaction: ${emoji || '❤️'}`,
+    targetId: storyId,
+    targetType: 'story',
+  });
+
   res.status(201).json({ ok: true });
 });
 
 storiesRouter.delete('/:id', requireAuth, (req: AuthedRequest, res) => {
   const storyId = String(req.params.id);
   db.prepare('DELETE FROM stories WHERE id = ? AND user_id = ?').run(storyId, req.user!.id);
+  recordUserActivity({
+    userId: req.user!.id,
+    category: 'posts',
+    action: 'story_deleted',
+    title: 'Deleted a Story',
+    details: `Removed story (${storyId})`,
+    targetId: storyId,
+    targetType: 'story',
+  });
   res.json({ ok: true });
 });

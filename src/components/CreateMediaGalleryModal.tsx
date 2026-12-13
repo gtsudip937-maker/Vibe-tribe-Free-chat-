@@ -11,8 +11,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import type { FeedPost, MediaAsset, UserProfile } from '../types/vibe';
-import { apiFetch } from '../utils/api';
+import type { FeedPost, UserProfile } from '../types/vibe';
 import { registerChildBackHandler } from '../lib/backNavigation';
 import {
   buildUnifiedGalleryItems,
@@ -61,11 +60,9 @@ export function CreateMediaGalleryModal({
   const [filterTab, setFilterTab] = useState<GalleryFilterTab>(
     initialFormat === 'reel' ? 'videos' : 'all'
   );
-  const [cloudItems, setCloudItems] = useState<MediaAsset[]>([]);
   const [deviceItems, setDeviceItems] = useState<CreateGalleryItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [fitContain, setFitContain] = useState<boolean>(true);
-  const [loadingCloud, setLoadingCloud] = useState(false);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -75,18 +72,6 @@ export function CreateMediaGalleryModal({
     setFormat(initialFormat);
     setFilterTab(initialFormat === 'reel' ? 'videos' : 'all');
   }, [open, initialFormat]);
-
-  useEffect(() => {
-    if (!open || !currentUser) {
-      if (!currentUser) setCloudItems([]);
-      return;
-    }
-    setLoadingCloud(true);
-    apiFetch<{ items: MediaAsset[] }>('/api/media/my')
-      .then((res) => setCloudItems(res.items || []))
-      .catch(() => setCloudItems([]))
-      .finally(() => setLoadingCloud(false));
-  }, [open, currentUser?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -113,12 +98,11 @@ export function CreateMediaGalleryModal({
     () =>
       buildUnifiedGalleryItems({
         deviceItems,
-        cloudItems,
         userPosts,
         allPosts: posts,
         starterItems: STARTER_GALLERY_MEDIA,
       }),
-    [deviceItems, cloudItems, userPosts, posts]
+    [deviceItems, userPosts, posts]
   );
 
   const visibleItems = useMemo(
@@ -383,12 +367,7 @@ export function CreateMediaGalleryModal({
 
           {/* Edge-to-Edge 3-Column Gallery Grid */}
           <div className="flex-1 overflow-y-auto p-1">
-            {loadingCloud && allItems.length === 0 ? (
-              <p className="text-xs text-slate-400 text-center py-10">
-                Loading your creator gallery...
-              </p>
-            ) : (
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-1">
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-1">
                 {/* First Quick Tile: Pro Camera */}
                 <button
                   type="button"
@@ -470,7 +449,6 @@ export function CreateMediaGalleryModal({
                   );
                 })}
               </div>
-            )}
 
             {visibleItems.length === 0 && (
               <div className="py-10 px-6 text-center space-y-3">
