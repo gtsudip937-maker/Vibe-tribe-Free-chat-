@@ -86,6 +86,9 @@ export interface FeedPost {
   sharesCount: number;
   isReel?: boolean;
   isTrending: boolean;
+  isPromotion?: boolean;
+  promoUrl?: string;
+  promoLabel?: string;
   songTitle?: string;
   songArtist?: string;
   songUrl?: string;

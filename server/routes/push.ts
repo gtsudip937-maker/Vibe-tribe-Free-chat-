@@ -64,12 +64,17 @@ export interface WebPushNotificationPayload {
   category: 'call' | 'message' | 'social';
   url: string;
   isCall?: boolean;
+  tag?: string;
+  callId?: string;
+  peerId?: string;
+  groupId?: string;
+  messageId?: string;
 }
 
 export async function sendWebPushToUser(
   userId: string,
   payload: WebPushNotificationPayload
-): Promise<void> {
+): Promise<number> {
   try {
     const subs = db
       .prepare('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?')
@@ -79,10 +84,11 @@ export async function sendWebPushToUser(
       p256dh: string;
       auth: string;
     }>;
-    if (subs.length === 0) return;
+    if (subs.length === 0) return 0;
 
     const { webpush: wp } = getConfiguredWebPush();
     const jsonPayload = JSON.stringify(payload);
+    let delivered = 0;
 
     await Promise.allSettled(
       subs.map(async (sub) => {
@@ -101,6 +107,7 @@ export async function sendWebPushToUser(
               urgency: payload.isCall || payload.category === 'message' ? 'high' : 'normal',
             }
           );
+          delivered += 1;
         } catch (err) {
           const statusCode =
             typeof err === 'object' && err !== null && 'statusCode' in err
@@ -112,8 +119,10 @@ export async function sendWebPushToUser(
         }
       })
     );
+    return delivered;
   } catch {
     // Never let push delivery errors crash core messaging/social flows
+    return 0;
   }
 }
 
@@ -121,6 +130,35 @@ pushRouter.get('/vapid-key', (_req, res) => {
   const keys = getOrCreateVapidKeys();
   res.setHeader('Cache-Control', 'no-store');
   res.json({ publicKey: keys.publicKey });
+});
+
+pushRouter.get('/status', requireAuth, (req: AuthedRequest, res) => {
+  const row = db
+    .prepare('SELECT COUNT(*) AS count FROM push_subscriptions WHERE user_id = ?')
+    .get(req.user!.id) as { count: number } | undefined;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    vapidConfigured: true,
+    subscribedDevices: Number(row?.count || 0),
+  });
+});
+
+pushRouter.post('/test', requireAuth, async (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const row = db
+    .prepare('SELECT COUNT(*) AS count FROM push_subscriptions WHERE user_id = ?')
+    .get(userId) as { count: number } | undefined;
+  const subscribedDevices = Number(row?.count || 0);
+  const sentToDevices = await sendWebPushToUser(userId, {
+    id: `test_${Date.now()}`,
+    type: 'test',
+    title: 'VIBE TRIBE Alerts Active',
+    body: 'Calls, messages, likes, follows & comments will notify you outside the app.',
+    category: 'social',
+    url: '/',
+    tag: `vt-test-${Date.now()}`,
+  });
+  res.json({ ok: true, subscribedDevices, sentToDevices });
 });
 
 pushRouter.post('/subscribe', requireAuth, (req: AuthedRequest, res) => {

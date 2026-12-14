@@ -4,7 +4,7 @@ import { db } from '../db.ts';
 import { requireAuth, syncExpiredSubscriptions, type AuthedRequest } from '../authUtils.ts';
 import { createNotification, sendToGroupMembers } from '../ws.ts';
 import { canEditGroupSettings, canUseGroupTheme } from '../../src/lib/groupThemes.ts';
-import { buildReplyPreview, parseReactionsMap, toggleReactionMap } from '../../src/lib/chatHelpers.ts';
+import { buildReplyPreview, parseReactionsMap, stripVoiceWaveToken, toggleReactionMap } from '../../src/lib/chatHelpers.ts';
 
 export const groupsRouter = Router();
 
@@ -47,14 +47,14 @@ groupsRouter.get('/', requireAuth, (req: AuthedRequest, res) => {
   const groups = rows.map((g) => {
     const lastMsg = db
       .prepare(
-        `SELECT m.id, m.text, m.created_at, u.display_name
+        `SELECT m.id, m.text, m.media_type, m.created_at, u.display_name
          FROM group_messages m
          JOIN users u ON u.id = m.sender_id
          WHERE m.group_id = ?
          ORDER BY m.created_at DESC
          LIMIT 1`
       )
-      .get(g.id) as { id: string; text: string; created_at: number; display_name: string } | undefined;
+      .get(g.id) as { id: string; text: string; media_type?: string; created_at: number; display_name: string } | undefined;
 
     return {
       id: g.id,
@@ -75,7 +75,10 @@ groupsRouter.get('/', requireAuth, (req: AuthedRequest, res) => {
       lastMessage: lastMsg
         ? {
             id: lastMsg.id,
-            text: lastMsg.text,
+            text:
+              lastMsg.media_type === 'audio'
+                ? buildReplyPreview({ text: lastMsg.text, mediaType: 'audio' })
+                : stripVoiceWaveToken(lastMsg.text) || (lastMsg.media_type ? `[${lastMsg.media_type}]` : ''),
             senderName: lastMsg.display_name,
             createdAt: lastMsg.created_at,
           }
@@ -576,8 +579,12 @@ groupsRouter.post('/:groupId/messages', requireAuth, (req: AuthedRequest, res) =
   const otherMembers = db
     .prepare('SELECT user_id FROM group_members WHERE group_id = ? AND user_id != ?')
     .all(groupId, user.id) as Array<{ user_id: string }>;
-  const notifBody = cleanText
-    ? cleanText.slice(0, 80)
+  const cleanPreview =
+    mediaType === 'audio'
+      ? buildReplyPreview({ text: cleanText, mediaType: 'audio' })
+      : stripVoiceWaveToken(cleanText);
+  const notifBody = cleanPreview
+    ? cleanPreview.slice(0, 80)
     : `Shared a ${mediaType || 'file'}`;
   for (const m of otherMembers) {
     createNotification(
@@ -614,8 +621,8 @@ groupsRouter.post('/:groupId/messages/:messageId/react', requireAuth, (req: Auth
   }
 
   const row = db
-    .prepare('SELECT id, reactions_json FROM group_messages WHERE id = ? AND group_id = ?')
-    .get(messageId, groupId) as { id: string; reactions_json: string } | undefined;
+    .prepare('SELECT id, sender_id, reactions_json FROM group_messages WHERE id = ? AND group_id = ?')
+    .get(messageId, groupId) as { id: string; sender_id: string; reactions_json: string } | undefined;
   if (!row) {
     res.status(404).json({ error: 'Group message not found.' });
     return;
@@ -629,6 +636,27 @@ groupsRouter.post('/:groupId/messages/:messageId/react', requireAuth, (req: Auth
     messageId: row.id,
     reactions: updated,
   });
+
+  if (
+    row.sender_id !== userId &&
+    Array.isArray(updated[cleanEmoji]) &&
+    updated[cleanEmoji].includes(userId)
+  ) {
+    const reactor = db.prepare('SELECT display_name FROM users WHERE id = ?').get(userId) as
+      | { display_name: string }
+      | undefined;
+    const grp = db.prepare('SELECT name FROM groups WHERE id = ?').get(groupId) as
+      | { name: string }
+      | undefined;
+    createNotification(
+      row.sender_id,
+      userId,
+      'message',
+      `${grp?.name || 'Group'} · ${reactor?.display_name || 'Someone'} reacted ${cleanEmoji}`,
+      'Reacted to your group message',
+      { groupId, chatTab: 'groups', messageId: row.id }
+    );
+  }
 
   res.json({ messageId: row.id, reactions: updated });
 });

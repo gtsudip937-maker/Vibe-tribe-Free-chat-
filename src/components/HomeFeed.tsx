@@ -38,6 +38,7 @@ import { formatNotificationActorHandle } from '../lib/notifications';
 import { vibeSongPlayer } from '../utils/audioPlayer';
 import { apiFetch, formatRelativeTime, triggerDeviceDownload } from '../utils/api';
 import { registerChildBackHandler } from '../lib/backNavigation';
+import { PromotionProductCta, PromotionReelBadge } from './PromotionProductCta';
 
 interface HomeFeedProps {
   t: TranslationKeys;
@@ -490,6 +491,7 @@ export function HomeFeed({
                           )}
                         </button>
                       )}
+                      {post.isPromotion && post.promoUrl && <PromotionReelBadge />}
                       {post.isTrending && (
                         <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-400/25 text-[10px] font-semibold text-violet-200 shrink-0">
                           Trending
@@ -624,6 +626,14 @@ export function HomeFeed({
                         </div>
                       )}
                     </div>
+
+                    {post.isPromotion && post.promoUrl && (
+                      <PromotionProductCta
+                        promoUrl={post.promoUrl}
+                        promoLabel={post.promoLabel}
+                        variant="card"
+                      />
+                    )}
 
                     <div className="text-sm text-slate-100 leading-relaxed pt-0.5">
                       <button

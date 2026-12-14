@@ -1576,6 +1576,35 @@ export function PromoVideoModal({
                 </button>
               )}
 
+              <div className="p-3 rounded-2xl bg-[#0B0918] border border-cyan-400/25 space-y-2">
+                <p className="text-[11px] font-bold text-cyan-200">
+                  Uptodown Store Kit (3 Pics + 16:9 Landscape Video)
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[1, 2, 3].map((n) => (
+                    <a
+                      key={n}
+                      href={`/api/uptodown/asset/screen-${n}.png?download=1`}
+                      download={`VIBE-TRIBE-Uptodown-Screenshot-${n}.png`}
+                      onClick={() => onNotify(`Downloading Uptodown Screenshot ${n} (PNG)...`)}
+                      className="min-h-[34px] px-2 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white flex items-center justify-center gap-1"
+                    >
+                      <Download className="w-3 h-3" />
+                      Pic {n}
+                    </a>
+                  ))}
+                </div>
+                <a
+                  href="/api/uptodown/asset/promo-video.mp4?download=1"
+                  download="VIBE-TRIBE-Uptodown-Promo-16x9.mp4"
+                  onClick={() => onNotify('Downloading Uptodown 16:9 Promo Video (1280×720 MP4)...')}
+                  className="w-full min-h-[36px] px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-[11px] font-bold text-cyan-100 flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Uptodown 16:9 Promo Video (MP4)
+                </a>
+              </div>
+
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 Both 1080×1920 30fps HD Reels include synced Hindi-English studio voiceovers, upbeat music &amp; APK link (<span className="text-slate-200 font-mono">{cleanHost}/download-apk</span>).
               </p>

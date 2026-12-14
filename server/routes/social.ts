@@ -21,6 +21,12 @@ import { sanitizeBioLinks } from '../../src/lib/bioLinks.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
 import { parseStoredUserTags } from '../../src/lib/mentions.ts';
 import { validateCustomNickname } from '../../src/lib/nicknames.ts';
+import {
+  PROMO_REEL_MIN_FOLLOWERS,
+  canCreatePromotionReel,
+  sanitizePromoLabel,
+  validatePromotionLink,
+} from '../../src/lib/promoReels.ts';
 import { getUserActivityHistory, recordUserActivity } from '../activityUtils.ts';
 
 export const socialRouter = Router();
@@ -86,6 +92,9 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
       shares_count: number;
       is_reel: number;
       is_trending: number;
+      is_promotion?: number;
+      promo_url?: string;
+      promo_label?: string;
       song_title?: string;
       song_artist?: string;
       song_url?: string;
@@ -181,6 +190,9 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
         sharesCount: p.shares_count || 0,
         isReel: Boolean(p.is_reel || p.media_type === 'video'),
         isTrending: Boolean(p.is_trending),
+        isPromotion: Boolean(p.is_promotion && p.promo_url),
+        promoUrl: p.is_promotion ? p.promo_url || '' : '',
+        promoLabel: p.is_promotion ? p.promo_label || '' : '',
         songTitle: p.song_title || '',
         songArtist: p.song_artist || '',
         songUrl: p.song_url || '',
@@ -248,18 +260,33 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
 });
 
 socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
-  const { caption, mediaUrl, mediaType, filterName, isReel, songTitle, songArtist, songUrl, taggedUserIds } =
-    req.body as {
-      caption?: string;
-      mediaUrl?: string;
-      mediaType?: string;
-      filterName?: string;
-      isReel?: boolean;
-      songTitle?: string;
-      songArtist?: string;
-      songUrl?: string;
-      taggedUserIds?: string[];
-    };
+  const {
+    caption,
+    mediaUrl,
+    mediaType,
+    filterName,
+    isReel,
+    isPromotion,
+    promoUrl,
+    promoLabel,
+    songTitle,
+    songArtist,
+    songUrl,
+    taggedUserIds,
+  } = req.body as {
+    caption?: string;
+    mediaUrl?: string;
+    mediaType?: string;
+    filterName?: string;
+    isReel?: boolean;
+    isPromotion?: boolean;
+    promoUrl?: string;
+    promoLabel?: string;
+    songTitle?: string;
+    songArtist?: string;
+    songUrl?: string;
+    taggedUserIds?: string[];
+  };
   const cleanCaption = (caption || '').trim();
   if (!cleanCaption && !mediaUrl) {
     res.status(400).json({ error: 'Write a caption or attach a photo/video.' });
@@ -268,12 +295,47 @@ socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
 
   const normalizedType = mediaType === 'video' ? 'video' : 'image';
   const reelFlag = Boolean(isReel || normalizedType === 'video') ? 1 : 0;
+
+  const wantsPromotion = Boolean(isPromotion) || Boolean(typeof promoUrl === 'string' && promoUrl.trim());
+  let finalPromoFlag = 0;
+  let finalPromoUrl = '';
+  let finalPromoLabel = '';
+
+  if (wantsPromotion) {
+    if (!reelFlag) {
+      res.status(400).json({ error: 'Product promotion links are only supported on Reels.' });
+      return;
+    }
+
+    const followerRow = db
+      .prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?')
+      .get(req.user!.id) as { c: number } | undefined;
+    const realFollowersCount = Number(followerRow?.c || 0);
+
+    if (!canCreatePromotionReel({ role: req.user!.role, followersCount: realFollowersCount })) {
+      res.status(403).json({
+        error: `Promotion Reels unlock at ${PROMO_REEL_MIN_FOLLOWERS.toLocaleString()} followers (always active for Admin). You currently have ${realFollowersCount} followers.`,
+      });
+      return;
+    }
+
+    const linkCheck = validatePromotionLink(promoUrl);
+    if (!linkCheck.valid) {
+      res.status(400).json({ error: linkCheck.error || 'Enter a valid product link.' });
+      return;
+    }
+
+    finalPromoFlag = 1;
+    finalPromoUrl = linkCheck.normalizedUrl;
+    finalPromoLabel = sanitizePromoLabel(promoLabel);
+  }
+
   const song = sanitizeSongMetadata({ songTitle, songArtist, songUrl });
   const taggedUsers = resolveMentionTagsFromDb(taggedUserIds, cleanCaption, req.user!.id);
   const id = `post_${crypto.randomUUID()}`;
   const now = Date.now();
   db.prepare(
-    'INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, song_title, song_artist, song_url, tagged_users_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?, ?)'
+    'INSERT INTO posts (id, user_id, caption, media_url, media_type, filter_name, likes_count, comments_count, shares_count, is_reel, is_trending, is_promotion, promo_url, promo_label, song_title, song_artist, song_url, tagged_users_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
   ).run(
     id,
     req.user!.id,
@@ -282,6 +344,9 @@ socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
     normalizedType,
     filterName || 'Natural Glow',
     reelFlag,
+    finalPromoFlag,
+    finalPromoUrl,
+    finalPromoLabel,
     song.songTitle,
     song.songArtist,
     song.songUrl,
@@ -306,14 +371,26 @@ socialRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
     userId: req.user!.id,
     category: 'posts',
     action: 'post_created',
-    title: reelFlag ? 'Published a Reel' : 'Published a Post',
+    title: finalPromoFlag
+      ? 'Published a Promotion Reel'
+      : reelFlag
+        ? 'Published a Reel'
+        : 'Published a Post',
     details: cleanCaption ? cleanCaption.slice(0, 120) : reelFlag ? 'Video / Photo Reel' : 'Photo Post',
     targetId: id,
     targetType: reelFlag ? 'reel' : 'post',
     createdAt: now,
   });
 
-  res.status(201).json({ id, isReel: Boolean(reelFlag), taggedUsers, createdAt: now });
+  res.status(201).json({
+    id,
+    isReel: Boolean(reelFlag),
+    isPromotion: Boolean(finalPromoFlag),
+    promoUrl: finalPromoUrl,
+    promoLabel: finalPromoLabel,
+    taggedUsers,
+    createdAt: now,
+  });
 });
 
 socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
@@ -341,6 +418,9 @@ socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
         shares_count: number;
         is_reel: number;
         is_trending: number;
+        is_promotion?: number;
+        promo_url?: string;
+        promo_label?: string;
         song_title?: string;
         song_artist?: string;
         song_url?: string;
@@ -383,6 +463,9 @@ socialRouter.get('/posts/:id', optionalAuth, (req: AuthedRequest, res) => {
       sharesCount: p.shares_count || 0,
       isReel: Boolean(p.is_reel || p.media_type === 'video'),
       isTrending: Boolean(p.is_trending),
+      isPromotion: Boolean(p.is_promotion && p.promo_url),
+      promoUrl: p.is_promotion ? p.promo_url || '' : '',
+      promoLabel: p.is_promotion ? p.promo_label || '' : '',
       songTitle: p.song_title || '',
       songArtist: p.song_artist || '',
       songUrl: p.song_url || '',
@@ -1134,6 +1217,9 @@ socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
       shares_count: number;
       is_reel: number;
       is_trending: number;
+      is_promotion?: number;
+      promo_url?: string;
+      promo_label?: string;
       song_title?: string;
       song_artist?: string;
       song_url?: string;
@@ -1219,6 +1305,9 @@ socialRouter.get('/users/:id', optionalAuth, (req: AuthedRequest, res) => {
       sharesCount: p.shares_count || 0,
       isReel: Boolean(p.is_reel || p.media_type === 'video'),
       isTrending: Boolean(p.is_trending),
+      isPromotion: Boolean(p.is_promotion && p.promo_url),
+      promoUrl: p.is_promotion ? p.promo_url || '' : '',
+      promoLabel: p.is_promotion ? p.promo_label || '' : '',
       songTitle: p.song_title || '',
       songArtist: p.song_artist || '',
       songUrl: p.song_url || '',

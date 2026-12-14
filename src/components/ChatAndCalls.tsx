@@ -34,6 +34,7 @@ import {
   Play,
   Pause,
   ZoomIn,
+  ArrowDown,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import type {
@@ -61,23 +62,62 @@ import {
   QUICK_CHAT_REACTIONS,
   buildReplyPreview,
   filterMessageableUsers,
+  isScrollNearBottom,
+  resolveChatAutoScrollBehavior,
 } from '../lib/chatHelpers';
-import { formatAudioDuration, resolveChatMediaKind } from '../lib/chatMedia';
+import {
+  DEFAULT_VOICE_WAVEFORM_BARS,
+  computeSeekTimeFromRatio,
+  cycleVoicePlaybackRate,
+  encodeVoiceNoteText,
+  formatAudioDuration,
+  parseVoiceNoteText,
+  pushLiveWaveformSample,
+  resolveChatMediaKind,
+} from '../lib/chatMedia';
 import { registerChildBackHandler } from '../lib/backNavigation';
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0?: { transcript?: string };
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 function VoiceNotePlayer({
   src,
   label,
+  rawText,
   onDownload,
 }: {
   src: string;
   label: string;
+  rawText?: string;
   onDownload: () => void;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const waveBoxRef = useRef<HTMLDivElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
+
+  const parsedMeta = useMemo(() => parseVoiceNoteText(rawText), [rawText]);
+  const progress01 = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
 
   function togglePlay() {
     const el = audioRef.current;
@@ -86,15 +126,36 @@ function VoiceNotePlayer({
       el.pause();
       setPlaying(false);
     } else {
+      el.playbackRate = playbackRate;
       el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
     }
+  }
+
+  function handleCycleSpeed(e: React.MouseEvent) {
+    e.stopPropagation();
+    const next = cycleVoicePlaybackRate(playbackRate);
+    setPlaybackRate(next);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = next;
+    }
+  }
+
+  function seekAtClientX(clientX: number) {
+    const box = waveBoxRef.current;
+    const el = audioRef.current;
+    if (!box || !el || duration <= 0) return;
+    const rect = box.getBoundingClientRect();
+    const ratio = (clientX - rect.left) / Math.max(1, rect.width);
+    const nextSec = computeSeekTimeFromRatio(ratio, duration);
+    el.currentTime = nextSec;
+    setCurrentTime(nextSec);
   }
 
   return (
     <div
       data-testid="chat-voice-note-player"
       onPointerDown={(e) => e.stopPropagation()}
-      className="rounded-2xl bg-black/30 border border-white/15 px-3 py-2.5 flex items-center gap-2.5 min-w-[230px] max-w-[290px]"
+      className="rounded-2xl bg-black/30 border border-white/15 px-3 py-2.5 space-y-2 w-full min-w-[256px] sm:min-w-[288px] max-w-[340px]"
     >
       <audio
         ref={audioRef}
@@ -110,55 +171,99 @@ function VoiceNotePlayer({
           setCurrentTime(0);
         }}
       />
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          togglePlay();
-        }}
-        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
-        className="w-9 h-9 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0 shadow"
-      >
-        {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-      </button>
-      <div className="flex-1 min-w-0 space-y-1">
-        <input
-          type="range"
-          min={0}
-          max={duration > 0 ? duration : 1}
-          step={0.1}
-          value={duration > 0 ? Math.min(currentTime, duration) : 0}
-          onChange={(e) => {
-            const next = Number(e.target.value);
-            if (audioRef.current && duration > 0) {
-              audioRef.current.currentTime = next;
-              setCurrentTime(next);
-            }
+      <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePlay();
           }}
-          aria-label="Seek voice note"
-          className="w-full h-1.5 accent-pink-400 cursor-pointer"
-        />
-        <div className="flex items-center justify-between text-[10px] text-slate-200 font-mono">
-          <span className="truncate font-sans font-medium text-slate-200 max-w-[110px]">
-            {label || 'Voice Note'}
-          </span>
-          <span>
-            {formatAudioDuration(currentTime)}
-            {duration > 0 ? ` / ${formatAudioDuration(duration)}` : ''}
-          </span>
+          aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+          className="w-9 h-9 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0 shadow"
+        >
+          {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+        </button>
+
+        <div className="flex-1 min-w-0 space-y-1">
+          <div
+            ref={waveBoxRef}
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek voice note waveform"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(1, Math.round(duration))}
+            aria-valuenow={Math.round(currentTime)}
+            onClick={(e) => {
+              e.stopPropagation();
+              seekAtClientX(e.clientX);
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              seekAtClientX(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons === 1) {
+                e.stopPropagation();
+                seekAtClientX(e.clientX);
+              }
+            }}
+            className="h-7 flex items-center gap-[2px] cursor-pointer select-none px-0.5"
+          >
+            {parsedMeta.peaks.map((peak, idx) => {
+              const barPos = (idx + 0.5) / parsedMeta.peaks.length;
+              const filled = progress01 > 0 && barPos <= progress01;
+              return (
+                <span
+                  key={idx}
+                  style={{ height: `${Math.round(peak * 24)}px` }}
+                  className={`flex-1 min-w-[2px] rounded-full transition-colors ${
+                    filled
+                      ? 'bg-gradient-to-t from-[#8B5CF6] to-[#EC4899]'
+                      : 'bg-white/30 hover:bg-white/50'
+                  }`}
+                />
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-200 font-mono">
+            <span className="truncate font-sans font-medium text-slate-200">
+              {label && !/^voice-note/i.test(label) ? label : 'Voice Note'}
+            </span>
+            <span className="whitespace-nowrap shrink-0 tabular-nums">
+              {formatAudioDuration(currentTime)}
+              {duration > 0 ? ` / ${formatAudioDuration(duration)}` : ''}
+            </span>
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={handleCycleSpeed}
+          aria-label="Change playback speed"
+          title="Playback speed"
+          className="h-7 px-2 rounded-full bg-white/10 hover:bg-white/20 text-[10px] font-bold font-mono text-violet-100 shrink-0 tabular-nums"
+        >
+          {playbackRate}x
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDownload();
+          }}
+          aria-label="Download voice note"
+          className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" />
+        </button>
       </div>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onDownload();
-        }}
-        aria-label="Download voice note"
-        className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
-      >
-        <Download className="w-3.5 h-3.5" />
-      </button>
+
+      {parsedMeta.transcript && (
+        <p className="text-[11px] text-slate-200/90 leading-snug px-2 py-1.5 rounded-xl bg-white/5 border border-white/10">
+          {parsedMeta.transcript}
+        </p>
+      )}
     </div>
   );
 }
@@ -247,7 +352,14 @@ export function ChatAndCalls({
   const [lightboxMedia, setLightboxMedia] = useState<ActiveChatMediaLightbox | null>(null);
   const [voiceScope, setVoiceScope] = useState<'dm' | 'group' | null>(null);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voicePaused, setVoicePaused] = useState(false);
+  const [liveWaveBars, setLiveWaveBars] = useState<number[]>(() =>
+    Array.from({ length: DEFAULT_VOICE_WAVEFORM_BARS }, () => 0.16)
+  );
+  const [liveTranscript, setLiveTranscript] = useState('');
   const [uploadingVoice, setUploadingVoice] = useState(false);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [unreadWhileUpCount, setUnreadWhileUpCount] = useState(0);
   const [locationTarget, setLocationTarget] = useState<'dm' | 'group' | null>(null);
   const [locationPlace, setLocationPlace] = useState('');
   const [locationCoords, setLocationCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -259,7 +371,13 @@ export function ChatAndCalls({
   const [directoryMatches, setDirectoryMatches] = useState<UserProfile[]>([]);
 
   const typingTimeoutRef = useRef<number | null>(null);
+  const dmScrollRef = useRef<HTMLDivElement | null>(null);
+  const groupScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastThreadKeyRef = useRef<string>('');
+  const prevMsgCountRef = useRef<number>(0);
+  const isNearBottomRef = useRef<boolean>(true);
+  const lastMsgSentByMeRef = useRef<boolean>(false);
   const dmInputRef = useRef<HTMLInputElement | null>(null);
   const groupInputRef = useRef<HTMLInputElement | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -270,6 +388,12 @@ export function ChatAndCalls({
   const voiceTimerRef = useRef<number | null>(null);
   const cancelVoiceRef = useRef<boolean>(false);
   const voiceSecondsRef = useRef<number>(0);
+  const voicePausedRef = useRef<boolean>(false);
+  const voiceAudioCtxRef = useRef<AudioContext | null>(null);
+  const voiceWaveTimerRef = useRef<number | null>(null);
+  const recordedPeaksRef = useRef<number[]>([]);
+  const speechRecRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveTranscriptRef = useRef<string>('');
 
   // Long-press Reply / React / Delete state
   const [replyingTo, setReplyingTo] = useState<{
@@ -485,6 +609,19 @@ export function ChatAndCalls({
       if (voiceTimerRef.current) {
         window.clearInterval(voiceTimerRef.current);
       }
+      if (voiceWaveTimerRef.current) {
+        window.clearInterval(voiceWaveTimerRef.current);
+      }
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // Ignore
+      }
+      try {
+        void voiceAudioCtxRef.current?.close();
+      } catch {
+        // Ignore
+      }
       cancelVoiceRef.current = true;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
@@ -530,10 +667,75 @@ export function ChatAndCalls({
     }
   }, [activePeerId, currentUser?.id]);
 
-  // Auto-scroll to latest message
+  function scrollActiveThreadToBottom(behavior: 'instant' | 'smooth' = 'instant') {
+    const container = chatTab === 'groups' ? groupScrollRef.current : dmScrollRef.current;
+    if (!container) return;
+    const applyScroll = () => {
+      if (behavior === 'smooth') {
+        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      } else {
+        container.scrollTop = container.scrollHeight;
+      }
+    };
+    applyScroll();
+    window.requestAnimationFrame(() => {
+      applyScroll();
+      if (behavior === 'instant') {
+        // Second frame anchors cleanly after images/media cards measure heights
+        window.requestAnimationFrame(applyScroll);
+      }
+    });
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+    setUnreadWhileUpCount(0);
+  }
+
+  function handleThreadScroll(el: HTMLDivElement) {
+    const near = isScrollNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight, 120);
+    isNearBottomRef.current = near;
+    setShowJumpToBottom(!near);
+    if (near) {
+      setUnreadWhileUpCount(0);
+    }
+  }
+
+  // Professional Bottom-Anchored Chat Scroll: always start on the latest current message when entering a chat
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, groupMessages.length, activePeerId, activeGroupId, chatTab]);
+    const currentKey = `${chatTab}:${chatTab === 'groups' ? activeGroupId || '' : activePeerId || ''}:${mobileThreadOpen ? 'open' : 'list'}`;
+    const activeCount = chatTab === 'groups' ? groupMessages.length : messages.length;
+    const threadChanged = lastThreadKeyRef.current !== currentKey;
+    const arrivedNew = activeCount > prevMsgCountRef.current;
+
+    if (threadChanged) {
+      lastThreadKeyRef.current = currentKey;
+      prevMsgCountRef.current = activeCount;
+      isNearBottomRef.current = true;
+      setShowJumpToBottom(false);
+      setUnreadWhileUpCount(0);
+      scrollActiveThreadToBottom('instant');
+      return;
+    }
+
+    const behavior = resolveChatAutoScrollBehavior({
+      threadChanged: false,
+      isNearBottom: isNearBottomRef.current,
+      lastMessageSentByMe: lastMsgSentByMeRef.current,
+    });
+    lastMsgSentByMeRef.current = false;
+
+    if (activeCount !== prevMsgCountRef.current) {
+      if (behavior === 'smooth') {
+        scrollActiveThreadToBottom('smooth');
+      } else if (arrivedNew && !isNearBottomRef.current) {
+        setUnreadWhileUpCount((c) => c + Math.max(1, activeCount - prevMsgCountRef.current));
+        setShowJumpToBottom(true);
+      }
+      prevMsgCountRef.current = activeCount;
+    } else if (isNearBottomRef.current && activeCount > 0) {
+      // Snap on initial fetch resolution inside the same opened thread
+      scrollActiveThreadToBottom('instant');
+    }
+  }, [messages, groupMessages, activePeerId, activeGroupId, chatTab, mobileThreadOpen]);
 
   // Search people for DM inbox search
   useEffect(() => {
@@ -793,6 +995,7 @@ export function ChatAndCalls({
         method: 'POST',
         body: JSON.stringify({ text: outgoingText, replyToId }),
       });
+      lastMsgSentByMeRef.current = true;
       setMessages((prev) => [...prev, data.message]);
       setText('');
       if (replyingTo?.scope === 'dm') setReplyingTo(null);
@@ -851,10 +1054,45 @@ export function ChatAndCalls({
       window.clearInterval(voiceTimerRef.current);
       voiceTimerRef.current = null;
     }
+    if (voiceWaveTimerRef.current) {
+      window.clearInterval(voiceWaveTimerRef.current);
+      voiceWaveTimerRef.current = null;
+    }
+    try {
+      speechRecRef.current?.stop();
+    } catch {
+      // Ignore
+    }
+    speechRecRef.current = null;
+    try {
+      void voiceAudioCtxRef.current?.close();
+    } catch {
+      // Ignore
+    }
+    voiceAudioCtxRef.current = null;
     voiceStreamRef.current?.getTracks().forEach((tr) => tr.stop());
     voiceStreamRef.current = null;
     mediaRecorderRef.current = null;
     voiceChunksRef.current = [];
+    voicePausedRef.current = false;
+  }
+
+  function togglePauseVoiceRecording() {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    if (voicePausedRef.current) {
+      if (rec.state === 'paused' && typeof rec.resume === 'function') {
+        rec.resume();
+      }
+      voicePausedRef.current = false;
+      setVoicePaused(false);
+    } else {
+      if (rec.state === 'recording' && typeof rec.pause === 'function') {
+        rec.pause();
+      }
+      voicePausedRef.current = true;
+      setVoicePaused(true);
+    }
   }
 
   function cancelVoiceRecording() {
@@ -867,6 +1105,10 @@ export function ChatAndCalls({
     }
     setVoiceScope(null);
     setVoiceSeconds(0);
+    setVoicePaused(false);
+    setLiveTranscript('');
+    liveTranscriptRef.current = '';
+    recordedPeaksRef.current = [];
     voiceSecondsRef.current = 0;
   }
 
@@ -920,9 +1162,82 @@ export function ChatAndCalls({
       mediaRecorderRef.current = recorder;
       voiceChunksRef.current = [];
       cancelVoiceRef.current = false;
+      voicePausedRef.current = false;
       voiceSecondsRef.current = 0;
+      recordedPeaksRef.current = [];
+      liveTranscriptRef.current = '';
       setVoiceSeconds(0);
+      setVoicePaused(false);
+      setLiveTranscript('');
+      setLiveWaveBars(Array.from({ length: DEFAULT_VOICE_WAVEFORM_BARS }, () => 0.16));
       setVoiceScope(scope);
+
+      // Live real-time mic amplitude analyser for smooth scrolling waveform bars
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 128;
+          source.connect(analyser);
+          voiceAudioCtxRef.current = ctx;
+          const timeBuf = new Uint8Array(analyser.fftSize);
+          voiceWaveTimerRef.current = window.setInterval(() => {
+            if (voicePausedRef.current) return;
+            analyser.getByteTimeDomainData(timeBuf);
+            let sumSq = 0;
+            for (let i = 0; i < timeBuf.length; i++) {
+              const norm = (timeBuf[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / timeBuf.length);
+            const amp01 = Math.min(1, Math.max(0.14, rms * 3.8));
+            recordedPeaksRef.current.push(amp01);
+            setLiveWaveBars((prev) => pushLiveWaveformSample(prev, amp01, DEFAULT_VOICE_WAVEFORM_BARS));
+          }, 70);
+        }
+      } catch {
+        // Fallback pulse handled by UI if AudioContext unavailable
+      }
+
+      // Live real-time speech-to-text line updating word by word as user speaks
+      try {
+        const winSpeech = window as unknown as {
+          SpeechRecognition?: new () => SpeechRecognitionLike;
+          webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+        };
+        const SpeechCtor = winSpeech.SpeechRecognition || winSpeech.webkitSpeechRecognition;
+        if (SpeechCtor) {
+          const sr = new SpeechCtor();
+          sr.continuous = true;
+          sr.interimResults = true;
+          sr.lang = navigator.language || 'en-IN';
+          let finalized = '';
+          sr.onresult = (ev) => {
+            let interim = '';
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              const item = ev.results[i];
+              const chunk = item?.[0]?.transcript || '';
+              if (item.isFinal) {
+                finalized = `${finalized} ${chunk}`.trim();
+              } else {
+                interim = `${interim} ${chunk}`.trim();
+              }
+            }
+            const combined = `${finalized} ${interim}`.trim();
+            liveTranscriptRef.current = combined;
+            setLiveTranscript(combined);
+          };
+          sr.onerror = () => {
+            // Silent fallback: waveform keeps running cleanly
+          };
+          sr.start();
+          speechRecRef.current = sr;
+        }
+      } catch {
+        // Ignore if SpeechRecognition unavailable in embedded WebView
+      }
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -935,9 +1250,15 @@ export function ChatAndCalls({
         const durationSec = Math.max(1, voiceSecondsRef.current);
         const chunks = [...voiceChunksRef.current];
         const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+        const capturedPeaks = [...recordedPeaksRef.current];
+        const capturedTranscript = liveTranscriptRef.current;
         cleanupVoiceRecordingResources();
         setVoiceScope(null);
         setVoiceSeconds(0);
+        setVoicePaused(false);
+        setLiveTranscript('');
+        liveTranscriptRef.current = '';
+        recordedPeaksRef.current = [];
         voiceSecondsRef.current = 0;
 
         if (shouldCancel || chunks.length === 0) return;
@@ -952,6 +1273,10 @@ export function ChatAndCalls({
             : 'webm';
         const file = new File([blob], `voice-note-${Date.now()}.${ext}`, { type: mimeType });
         const replyToId = replyingTo?.scope === scope ? replyingTo.id : undefined;
+        const encodedText = encodeVoiceNoteText({
+          peaks: capturedPeaks,
+          transcript: capturedTranscript,
+        });
 
         setUploadingVoice(true);
         try {
@@ -963,13 +1288,14 @@ export function ChatAndCalls({
             const res = await apiFetch<{ message: GroupMessage }>(`/api/groups/${activeGroupId}/messages`, {
               method: 'POST',
               body: JSON.stringify({
-                text: '',
+                text: encodedText,
                 mediaUrl: item.url,
                 mediaType: 'audio',
                 fileName: label,
                 replyToId,
               }),
             });
+            lastMsgSentByMeRef.current = true;
             setGroupMessages((prev) =>
               prev.some((x) => x.id === res.message.id) ? prev : [...prev, res.message]
             );
@@ -979,13 +1305,14 @@ export function ChatAndCalls({
             const res = await apiFetch<{ message: ChatMessage }>(`/api/chat/messages/${activePeerId}`, {
               method: 'POST',
               body: JSON.stringify({
-                text: '',
+                text: encodedText,
                 mediaUrl: item.url,
                 mediaType: 'audio',
                 fileName: label,
                 replyToId,
               }),
             });
+            lastMsgSentByMeRef.current = true;
             setMessages((prev) => [...prev, res.message]);
             if (replyingTo?.scope === 'dm') setReplyingTo(null);
             loadConversations();
@@ -999,6 +1326,7 @@ export function ChatAndCalls({
 
       recorder.start(250);
       voiceTimerRef.current = window.setInterval(() => {
+        if (voicePausedRef.current) return;
         voiceSecondsRef.current += 1;
         setVoiceSeconds(voiceSecondsRef.current);
       }, 1000);
@@ -1101,7 +1429,8 @@ export function ChatAndCalls({
     mediaType: string,
     fileName: string,
     msgId: string,
-    senderName?: string
+    senderName?: string,
+    rawText?: string
   ) {
     const resolvedKind = resolveChatMediaKind(mediaType, fileName, mediaUrl);
 
@@ -1143,6 +1472,7 @@ export function ChatAndCalls({
         <VoiceNotePlayer
           src={mediaUrl}
           label={fileName || 'Voice Note'}
+          rawText={rawText}
           onDownload={() =>
             triggerDeviceDownload(mediaUrl, fileName || `vibetribe-voice-${msgId}.webm`)
               .then(() => onNotify(t.savedNotice))
@@ -1379,6 +1709,7 @@ export function ChatAndCalls({
         method: 'POST',
         body: JSON.stringify({ text: outgoing.trim(), replyToId }),
       });
+      lastMsgSentByMeRef.current = true;
       setGroupMessages((prev) =>
         prev.some((x) => x.id === res.message.id) ? prev : [...prev, res.message]
       );
@@ -2097,8 +2428,15 @@ export function ChatAndCalls({
                 </div>
               )}
 
-              {/* Group Messages Stream */}
-              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-2.5">
+              {/* Group Messages Stream (Bottom-Anchored Current Message Start) */}
+              <div className="relative flex-1 min-h-0 flex flex-col">
+              <div
+                ref={groupScrollRef}
+                data-testid="group-messages-scroll"
+                onScroll={(e) => handleThreadScroll(e.currentTarget)}
+                className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 flex flex-col"
+              >
+                <div className="mt-auto space-y-2.5">
                 {groupMessages.length === 0 ? (
                   <p className="text-xs text-slate-300 text-center py-8">
                     Welcome to {activeGroup.name}. Send a message, photo, GIF, meme, or emoji!
@@ -2168,8 +2506,8 @@ export function ChatAndCalls({
                                   Shared Vibe · @{gm.fileName.split(':')[2] || 'creator'}
                                 </div>
                               )}
-                              {gm.mediaUrl && renderAttachmentContent(gm.mediaUrl, gm.mediaType, gm.fileName, gm.id, senderLabel)}
-                              {displayCleanText && gm.mediaType !== 'location' && (
+                              {gm.mediaUrl && renderAttachmentContent(gm.mediaUrl, gm.mediaType, gm.fileName, gm.id, senderLabel, gm.text)}
+                              {displayCleanText && gm.mediaType !== 'location' && gm.mediaType !== 'audio' && (
                                 <RichMediaTextRenderer text={displayCleanText} />
                               )}
                             </div>
@@ -2217,6 +2555,20 @@ export function ChatAndCalls({
                   })
                 )}
                 <div ref={messagesEndRef} />
+                </div>
+              </div>
+              {showJumpToBottom && (
+                <button
+                  type="button"
+                  data-testid="jump-to-latest-btn"
+                  onClick={() => scrollActiveThreadToBottom('smooth')}
+                  aria-label="Scroll to latest message"
+                  className="absolute bottom-3 right-4 z-10 min-h-[36px] px-3 rounded-full bg-[#1C1638]/95 hover:bg-[#251E48] border border-violet-400/45 shadow-xl text-xs font-semibold text-white flex items-center gap-1.5 backdrop-blur-md"
+                >
+                  <ArrowDown className="w-3.5 h-3.5 text-pink-300" />
+                  <span>{unreadWhileUpCount > 0 ? `${unreadWhileUpCount} New` : 'Latest'}</span>
+                </button>
+              )}
               </div>
 
               {/* Professional Group Message Composer: Unified Pin Drawer, Full Emoji Keyboard, Voice Note */}
@@ -2338,35 +2690,58 @@ export function ChatAndCalls({
                   {voiceScope === 'group' ? (
                     <div
                       data-testid="voice-recording-bar"
-                      className="flex items-center justify-between gap-3 rounded-full bg-rose-500/15 border border-rose-400/40 px-3 py-1.5"
+                      className="rounded-2xl bg-[#1A1230] border border-pink-400/40 px-3.5 py-2.5 space-y-2"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
-                        <span className="text-xs font-semibold text-rose-100 truncate">
-                          Recording Voice Note
-                        </span>
-                        <span className="font-mono text-xs text-white tabular-nums">
-                          {formatAudioDuration(voiceSeconds)}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${voicePaused ? 'bg-amber-400' : 'bg-rose-500 animate-pulse'}`} />
+                          <span className="font-mono text-xs font-bold text-white tabular-nums shrink-0">
+                            {formatAudioDuration(voiceSeconds)}
+                          </span>
+                          <div className="flex items-center gap-[2px] h-6 flex-1 min-w-[90px] max-w-[220px] overflow-hidden">
+                            {liveWaveBars.map((amp, i) => (
+                              <span
+                                key={i}
+                                style={{ height: `${Math.round(amp * 22)}px` }}
+                                className="flex-1 min-w-[2px] rounded-full bg-gradient-to-t from-[#8B5CF6] to-[#EC4899] transition-all duration-75"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={togglePauseVoiceRecording}
+                            aria-label={voicePaused ? 'Resume voice recording' : 'Pause voice recording'}
+                            className="min-h-[34px] min-w-[34px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                          >
+                            {voicePaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelVoiceRecording}
+                            aria-label="Cancel voice note"
+                            className="min-h-[34px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={finishVoiceRecording}
+                            aria-label="Send voice note"
+                            className="min-h-[34px] px-3.5 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Send className="w-3.5 h-3.5" /> Send
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={cancelVoiceRecording}
-                          aria-label="Cancel voice note"
-                          className="min-h-[36px] px-3 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={finishVoiceRecording}
-                          aria-label="Send voice note"
-                          className="min-h-[36px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5"
-                        >
-                          <Send className="w-3.5 h-3.5" /> Send
-                        </button>
-                      </div>
+                      <p className="text-[11px] text-violet-100/90 leading-snug truncate">
+                        {liveTranscript
+                          ? `"${liveTranscript}"`
+                          : voicePaused
+                            ? 'Paused — tap play to continue speaking or Send.'
+                            : 'Listening live — speak clearly, waveform & words update automatically...'}
+                      </p>
                     </div>
                   ) : (
                     <div className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-[#16122B]/90 border border-white/15 px-2 py-1.5">
@@ -2510,8 +2885,15 @@ export function ChatAndCalls({
                 </div>
               </header>
 
-              {/* Full-Height Scrollable Message Canvas */}
-              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-2.5">
+              {/* Full-Height Scrollable Message Canvas (Bottom-Anchored Current Message Start) */}
+              <div className="relative flex-1 min-h-0 flex flex-col">
+              <div
+                ref={dmScrollRef}
+                data-testid="dm-messages-scroll"
+                onScroll={(e) => handleThreadScroll(e.currentTarget)}
+                className="flex-1 overflow-y-auto px-4 sm:px-6 py-5"
+              >
+                <div className="min-h-full flex flex-col justify-end space-y-2.5">
                 {/* Instagram DM Peer Intro at top of stream */}
                 <button
                   type="button"
@@ -2606,8 +2988,8 @@ export function ChatAndCalls({
                                   </span>
                                 </div>
                               )}
-                              {m.mediaUrl && renderAttachmentContent(m.mediaUrl, m.mediaType, m.fileName, m.id, senderLabel)}
-                              {displayCleanText && m.mediaType !== 'location' && (
+                              {m.mediaUrl && renderAttachmentContent(m.mediaUrl, m.mediaType, m.fileName, m.id, senderLabel, m.text)}
+                              {displayCleanText && m.mediaType !== 'location' && m.mediaType !== 'audio' && (
                                 <RichMediaTextRenderer text={displayCleanText} />
                               )}
                             </div>
@@ -2663,6 +3045,20 @@ export function ChatAndCalls({
                   })
                 )}
                 <div ref={messagesEndRef} />
+                </div>
+              </div>
+              {showJumpToBottom && (
+                <button
+                  type="button"
+                  data-testid="jump-to-latest-btn"
+                  onClick={() => scrollActiveThreadToBottom('smooth')}
+                  aria-label="Scroll to latest message"
+                  className="absolute bottom-3 right-4 z-10 min-h-[36px] px-3 rounded-full bg-[#1C1638]/95 hover:bg-[#251E48] border border-violet-400/45 shadow-xl text-xs font-semibold text-white flex items-center gap-1.5 backdrop-blur-md"
+                >
+                  <ArrowDown className="w-3.5 h-3.5 text-pink-300" />
+                  <span>{unreadWhileUpCount > 0 ? `${unreadWhileUpCount} New` : 'Latest'}</span>
+                </button>
+              )}
               </div>
 
               {/* Instagram-style Floating Pill Message Composer (Follow-Gated) */}
@@ -2805,35 +3201,58 @@ export function ChatAndCalls({
                 {voiceScope === 'dm' ? (
                   <div
                     data-testid="voice-recording-bar"
-                    className="flex items-center justify-between gap-3 rounded-full bg-rose-500/15 border border-rose-400/40 px-3 py-1.5"
+                    className="rounded-2xl bg-[#1A1230] border border-pink-400/40 px-3.5 py-2.5 space-y-2"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
-                      <span className="text-xs font-semibold text-rose-100 truncate">
-                        Recording Voice Note
-                      </span>
-                      <span className="font-mono text-xs text-white tabular-nums">
-                        {formatAudioDuration(voiceSeconds)}
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${voicePaused ? 'bg-amber-400' : 'bg-rose-500 animate-pulse'}`} />
+                        <span className="font-mono text-xs font-bold text-white tabular-nums shrink-0">
+                          {formatAudioDuration(voiceSeconds)}
+                        </span>
+                        <div className="flex items-center gap-[2px] h-6 flex-1 min-w-[90px] max-w-[220px] overflow-hidden">
+                          {liveWaveBars.map((amp, i) => (
+                            <span
+                              key={i}
+                              style={{ height: `${Math.round(amp * 22)}px` }}
+                              className="flex-1 min-w-[2px] rounded-full bg-gradient-to-t from-[#8B5CF6] to-[#EC4899] transition-all duration-75"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={togglePauseVoiceRecording}
+                          aria-label={voicePaused ? 'Resume voice recording' : 'Pause voice recording'}
+                          className="min-h-[34px] min-w-[34px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                        >
+                          {voicePaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelVoiceRecording}
+                          aria-label="Cancel voice note"
+                          className="min-h-[34px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={finishVoiceRecording}
+                          aria-label="Send voice note"
+                          className="min-h-[34px] px-3.5 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Send className="w-3.5 h-3.5" /> Send
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={cancelVoiceRecording}
-                        aria-label="Cancel voice note"
-                        className="min-h-[36px] px-3 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={finishVoiceRecording}
-                        aria-label="Send voice note"
-                        className="min-h-[36px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-semibold flex items-center gap-1.5"
-                      >
-                        <Send className="w-3.5 h-3.5" /> Send
-                      </button>
-                    </div>
+                    <p className="text-[11px] text-violet-100/90 leading-snug truncate">
+                      {liveTranscript
+                        ? `"${liveTranscript}"`
+                        : voicePaused
+                          ? 'Paused — tap play to continue speaking or Send.'
+                          : 'Listening live — speak clearly, waveform & words update automatically...'}
+                    </p>
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-[#16122B] border border-white/15 focus-within:border-violet-400 px-2 py-1.5">

@@ -28,6 +28,7 @@ import { RichMediaTextRenderer } from './MediaLibraryPicker';
 import { registerChildBackHandler } from '../lib/backNavigation';
 import { canMessageBetweenUsers } from '../lib/chatHelpers';
 import { FollowConnectionsModal } from './FollowConnectionsModal';
+import { PromotionProductCta, PromotionReelBadge } from './PromotionProductCta';
 
 interface ExploreDirectoryProps {
   t: TranslationKeys;
@@ -723,6 +724,7 @@ export function ExploreDirectory({
                               </span>
                             </span>
                             <div className="flex items-center gap-2">
+                              {post.isPromotion && post.promoUrl && <PromotionReelBadge />}
                               {post.filterName && (
                                 <span className="text-[10px] text-violet-300 bg-violet-500/10 px-2 py-0.5 rounded-md">
                                   {post.filterName}
@@ -764,6 +766,13 @@ export function ExploreDirectory({
                           )}
 
                           <div className="p-3.5 space-y-2.5">
+                            {post.isPromotion && post.promoUrl && (
+                              <PromotionProductCta
+                                promoUrl={post.promoUrl}
+                                promoLabel={post.promoLabel}
+                                variant="compact"
+                              />
+                            )}
                             {post.caption && (
                               <div className="text-xs text-slate-100 leading-relaxed">
                                 <RichMediaTextRenderer text={post.caption} compact />
@@ -1064,6 +1073,18 @@ export function ExploreDirectory({
                 <span className="tabular-nums">{fullscreenPost.commentsCount} Comments</span>
               </button>
             </div>
+            {fullscreenPost.isPromotion && fullscreenPost.promoUrl && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <PromotionReelBadge />
+                <div className="flex-1 min-w-[220px] max-w-md">
+                  <PromotionProductCta
+                    promoUrl={fullscreenPost.promoUrl}
+                    promoLabel={fullscreenPost.promoLabel}
+                    variant="compact"
+                  />
+                </div>
+              </div>
+            )}
             {fullscreenPost.caption && fullscreenPost.mediaUrl && (
               <p className="text-xs sm:text-sm text-slate-200 max-h-20 overflow-y-auto leading-relaxed">
                 <span className="font-semibold text-white mr-1.5">@{selectedProfile.username}</span>

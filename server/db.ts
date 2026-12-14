@@ -427,6 +427,9 @@ for (const alterSql of [
   "ALTER TABLE payment_settings ADD COLUMN razorpay_webhook_secret_enc TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE payment_settings ADD COLUMN auto_verify_secret_enc TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE payment_settings ADD COLUMN auto_verify_enabled INTEGER NOT NULL DEFAULT 1",
+  'ALTER TABLE posts ADD COLUMN is_promotion INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE posts ADD COLUMN promo_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE posts ADD COLUMN promo_label TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(alterSql);

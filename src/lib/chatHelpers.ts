@@ -1,5 +1,34 @@
 export const QUICK_CHAT_REACTIONS = ['❤️', '😂', '👍', '🔥', '🙏', '😮'] as const;
 
+export function stripVoiceWaveToken(rawText: string | undefined): string {
+  return (rawText || '')
+    .replace(/\[VT_WAVE:[0-9,]+\]\s*/g, '')
+    .trim();
+}
+
+export function isScrollNearBottom(
+  scrollTop: number,
+  scrollHeight: number,
+  clientHeight: number,
+  thresholdPx = 120
+): boolean {
+  if (!Number.isFinite(scrollHeight) || !Number.isFinite(clientHeight) || scrollHeight <= clientHeight) {
+    return true;
+  }
+  const distanceFromBottom = scrollHeight - clientHeight - Math.max(0, scrollTop);
+  return distanceFromBottom <= thresholdPx;
+}
+
+export function resolveChatAutoScrollBehavior(input: {
+  threadChanged: boolean;
+  isNearBottom: boolean;
+  lastMessageSentByMe: boolean;
+}): 'instant' | 'smooth' | 'none' {
+  if (input.threadChanged) return 'instant';
+  if (input.lastMessageSentByMe || input.isNearBottom) return 'smooth';
+  return 'none';
+}
+
 export function parseReactionsMap(rawJson: string | null | undefined): Record<string, string[]> {
   if (!rawJson) return {};
   try {
@@ -57,10 +86,13 @@ export function buildReplyPreview(msg: {
   mediaType?: string;
   fileName?: string;
 }): string {
-  const cleanText = (msg.text || '')
+  const cleanText = stripVoiceWaveToken(msg.text)
     .replace(/\[VIBE_MEDIA:[^\]]+\]/g, '')
     .replace(/https?:\/\/\S+\/\?post=\S+/gi, '')
     .trim();
+  if (msg.mediaType === 'audio') {
+    return cleanText ? `🎤 ${cleanText.slice(0, 72)}` : '🎤 Voice Note';
+  }
   if (cleanText) {
     return cleanText.length > 90 ? `${cleanText.slice(0, 87)}...` : cleanText;
   }
@@ -102,4 +134,3 @@ export function filterMessageableUsers<T extends FollowRelationFlags>(
     return canMessageBetweenUsers(u);
   });
 }
-

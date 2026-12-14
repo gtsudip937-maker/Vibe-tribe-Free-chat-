@@ -136,50 +136,13 @@ export function PWAInstallButton({
             ) : (
               <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
                 <p>
-                  <strong className="text-white">Android Chrome (Instant App Install):</strong> Open VIBE TRIBE (<span className="font-mono text-violet-200 break-all">{typeof window !== 'undefined' ? window.location.origin : ''}</span>) in Chrome, tap menu (⋮) and pick <strong>Install app</strong> / <strong>Add to Home screen</strong>. It launches full-screen with its own VIBE TRIBE icon.
+                  <strong className="text-white">Quick Standalone App Setup:</strong> Tap <strong>Install App</strong> when prompted, or choose <strong>Add to Home screen</strong> from your device menu. VIBE TRIBE runs full-screen with automatic in-app feature updates.
                 </p>
                 <div className="p-3 rounded-xl bg-[#0B0918] border border-white/10 text-slate-300 space-y-2">
-                  <strong className="text-violet-300 block">Build Signed VIBE TRIBE Android `.apk`:</strong>
+                  <strong className="text-violet-300 block">Official Package: VibeTribeOfficial (`com.VibeTribeOfficial.app`)</strong>
                   <p>
-                    Build the included native Android project (<span className="font-mono text-white">android-apk/</span>) with Android Studio or the GitHub Actions workflow pointed at your domain, or generate a TWA `.apk` via Bubblewrap:
+                    Once installed, all new app features sync live right inside the app without needing to re-install or switch browsers.
                   </p>
-                  <code className="block p-2 rounded-lg bg-black/50 text-[10px] font-mono text-emerald-300 break-all">
-                    npx @bubblewrap/cli init --manifest {typeof window !== 'undefined' ? window.location.origin : 'https://your-vibetribe-url'}/manifest.webmanifest && npx @bubblewrap/cli build
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-                      const twaConfig = {
-                        packageId: 'com.vibetribe.social',
-                        host: origin.replace(/^https?:\/\//, ''),
-                        name: 'VIBE TRIBE',
-                        launcherName: 'VIBE TRIBE',
-                        display: 'standalone',
-                        themeColor: '#8B5CF6',
-                        backgroundColor: '#0A0814',
-                        startUrl: '/?autostart=1',
-                        iconUrl: `${origin}/app-icon.png`,
-                        webManifestUrl: `${origin}/manifest.webmanifest`,
-                        generatorApp: 'VIBE TRIBE',
-                      };
-                      const blob = new Blob([JSON.stringify(twaConfig, null, 2)], {
-                        type: 'application/json',
-                      });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'vibetribe-twa-manifest.json';
-                      document.body.appendChild(a);
-                      a.click();
-                      a.remove();
-                      setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    }}
-                    className="w-full h-9 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5"
-                  >
-                    <Download className="w-3.5 h-3.5 text-pink-300" />
-                    Download `vibetribe-twa-manifest.json`
-                  </button>
                 </div>
               </div>
             )}

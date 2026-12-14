@@ -1,4 +1,9 @@
 import { apiFetch } from './api';
+import {
+  buildSystemNotificationTag,
+  resolveNotificationVibrationPattern,
+  type PushNotificationChannel,
+} from '../lib/pushNotifications';
 
 declare global {
   interface Window {
@@ -12,6 +17,45 @@ declare global {
       ) => void;
     };
   }
+}
+
+let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+
+export async function ensureNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+
+  try {
+    const existing = await navigator.serviceWorker.getRegistration('/');
+    if (existing) return existing;
+  } catch {
+    // Fall through to fresh registration
+  }
+
+  if (!swRegistrationPromise) {
+    swRegistrationPromise = (async () => {
+      const candidates = import.meta.env.PROD ? ['/sw.js', '/sw-push.js'] : ['/sw-push.js'];
+      for (const swPath of candidates) {
+        try {
+          const reg = await navigator.serviceWorker.register(swPath, { scope: '/' });
+          const ready = await Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise<ServiceWorkerRegistration>((resolve) =>
+              window.setTimeout(() => resolve(reg), 2500)
+            ),
+          ]);
+          return ready || reg;
+        } catch {
+          // Try next candidate
+        }
+      }
+      swRegistrationPromise = null;
+      return null;
+    })();
+  }
+
+  return swRegistrationPromise;
 }
 
 export function playMessageAlertSound() {
@@ -74,7 +118,9 @@ export function playCallRingtoneBurst() {
 
 export interface SystemNotificationOptions {
   tag?: string;
-  category?: 'call' | 'message' | 'social';
+  callId?: string;
+  messageId?: string;
+  category?: PushNotificationChannel;
   url?: string;
   requireInteraction?: boolean;
 }
@@ -85,10 +131,16 @@ export function triggerBrowserNotification(
   onClick?: () => void,
   options?: SystemNotificationOptions
 ) {
-  const category = options?.category || 'social';
-  const tag = options?.tag ? `vt-${options.tag}` : `vt-${category}-${Date.now()}`;
+  const category: PushNotificationChannel = options?.category || 'social';
+  const tag = buildSystemNotificationTag({
+    tag: options?.tag,
+    callId: options?.callId,
+    messageId: options?.messageId,
+    type: category,
+  });
   const targetUrl = options?.url || '/';
   const isCall = category === 'call' || Boolean(options?.requireInteraction);
+  const vibrate = resolveNotificationVibrationPattern(category);
 
   // 1. Native Android APK NotificationManager bridge (shows outside the app even on Android WebView)
   try {
@@ -106,18 +158,37 @@ export function triggerBrowserNotification(
     if (Notification.permission !== 'granted') return;
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker
-        .getRegistration()
-        .then((reg) => {
+      void ensureNotificationServiceWorker()
+        .then(async (reg) => {
           if (reg && 'showNotification' in reg) {
-            return reg.showNotification(title, {
+            const baseOpts: NotificationOptions & {
+              renotify?: boolean;
+              vibrate?: number[];
+              actions?: Array<{ action: string; title: string }>;
+            } = {
               body,
               icon: '/app-icon.png',
               badge: '/pwa-192x192.png',
               tag,
+              renotify: true,
               requireInteraction: isCall,
-              data: { url: targetUrl, category },
-            });
+              vibrate,
+              data: { url: targetUrl, category, callId: options?.callId || '' },
+            };
+            if (isCall) {
+              baseOpts.actions = [
+                { action: 'answer', title: 'Answer' },
+                { action: 'open', title: 'Open Chat' },
+              ];
+            }
+            try {
+              await reg.showNotification(title, baseOpts);
+              return;
+            } catch {
+              delete baseOpts.actions;
+              await reg.showNotification(title, baseOpts);
+              return;
+            }
           }
           throw new Error('No SW registration');
         })
@@ -170,6 +241,7 @@ export async function requestBrowserNotificationPermission(): Promise<
   if (window.VibeTribeAndroid?.showNotification) return 'granted';
   if (!('Notification' in window)) return 'unsupported';
   try {
+    void ensureNotificationServiceWorker();
     const perm = await Notification.requestPermission();
     if (perm === 'granted') {
       void syncWebPushSubscription();
@@ -204,12 +276,7 @@ export async function syncWebPushSubscription(): Promise<boolean> {
       return false;
     }
 
-    const reg =
-      (await navigator.serviceWorker.getRegistration()) ||
-      (await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 3000)),
-      ]));
+    const reg = await ensureNotificationServiceWorker();
     if (!reg || !reg.pushManager) return false;
 
     const { publicKey } = await apiFetch<{ publicKey: string }>('/api/push/vapid-key');
@@ -239,4 +306,39 @@ export async function syncWebPushSubscription(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function sendTestSystemNotification(): Promise<{
+  pushedDevices: number;
+  localShown: boolean;
+}> {
+  let pushedDevices = 0;
+  try {
+    await syncWebPushSubscription();
+    const res = await apiFetch<{ ok: boolean; sentToDevices: number }>('/api/push/test', {
+      method: 'POST',
+    });
+    pushedDevices = Number(res.sentToDevices || 0);
+  } catch {
+    // Non-fatal if push service unavailable (e.g. unauthenticated or blocked push)
+  }
+
+  const canShowLocal =
+    Boolean(window.VibeTribeAndroid?.showNotification) ||
+    (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted');
+
+  if (canShowLocal && pushedDevices === 0) {
+    triggerBrowserNotification(
+      'VIBE TRIBE Alerts Active',
+      'Incoming calls, messages, likes, follows & comments will notify you outside the app.',
+      undefined,
+      {
+        tag: `test-${Date.now()}`,
+        category: 'social',
+        url: '/',
+      }
+    );
+  }
+
+  return { pushedDevices, localShown: canShowLocal };
 }

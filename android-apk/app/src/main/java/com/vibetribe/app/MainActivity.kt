@@ -103,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         fun clearWebViewCache() {
             runOnUiThread {
                 try {
+                    CookieManager.getInstance().flush()
                     if (::webView.isInitialized) {
                         webView.clearCache(true)
                     }
@@ -868,7 +869,9 @@ class MainActivity : AppCompatActivity() {
 
                 val isAppOrAuthHost =
                     host == configuredHost.lowercase() ||
-                    host == "www.${configuredHost.lowercase()}"
+                    host == "www.${configuredHost.lowercase()}" ||
+                    host == "vibetribeofficial.in" ||
+                    host == "www.vibetribeofficial.in"
 
                 if ((scheme == "http" || scheme == "https") && !isAppOrAuthHost && configuredHost.isNotEmpty()) {
                     try {
@@ -981,11 +984,7 @@ class MainActivity : AppCompatActivity() {
                 val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                 dm.enqueue(request)
             } catch (_: Exception) {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                } catch (_: Exception) {
-                    // Ignore
-                }
+                Toast.makeText(this, "Download started or saved in app.", Toast.LENGTH_SHORT).show()
             }
         }
 

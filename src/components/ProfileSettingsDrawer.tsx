@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   ChevronRight,
   Copy,
   Crown,
@@ -89,6 +90,9 @@ interface ProfileSettingsDrawerProps {
   onOpenPrivacyPolicy?: () => void;
   onOpenPromoVideo?: () => void;
   onCheckForUpdates?: () => void;
+  notifPermission?: string;
+  onEnableAlerts?: () => void;
+  onTestAlerts?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -112,6 +116,9 @@ export function ProfileSettingsDrawer({
   onOpenPrivacyPolicy,
   onOpenPromoVideo,
   onCheckForUpdates,
+  notifPermission = 'default',
+  onEnableAlerts,
+  onTestAlerts,
   onNotify,
 }: ProfileSettingsDrawerProps) {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -157,6 +164,7 @@ export function ProfileSettingsDrawer({
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityFilter, setActivityFilter] = useState<ActivityFilterTab>('all');
   const [activityQuery, setActivityQuery] = useState('');
+  const [pushDevicesCount, setPushDevicesCount] = useState<number>(0);
 
   useEffect(() => {
     if (open) {
@@ -202,8 +210,11 @@ export function ProfileSettingsDrawer({
       apiFetch<{ activeSessions: number }>('/api/auth/sessions')
         .then((d) => setActiveSessions(d.activeSessions))
         .catch(() => {});
+      apiFetch<{ subscribedDevices: number }>('/api/push/status')
+        .then((d) => setPushDevicesCount(Number(d.subscribedDevices || 0)))
+        .catch(() => {});
     }
-  }, [open, currentUser]);
+  }, [open, currentUser, notifPermission]);
 
   async function loadActivityHistory() {
     if (!currentUser) {
@@ -619,6 +630,55 @@ export function ProfileSettingsDrawer({
                       <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
                     </button>
                   )}
+                </div>
+              </section>
+
+              <section className="space-y-2">
+                <p className="text-[11px] font-semibold text-slate-400 px-1">
+                  Calls, Messages &amp; Outside-App Alerts
+                </p>
+                <div className="rounded-2xl bg-[#15112B] border border-white/10 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <Bell className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white">
+                          Background &amp; Lock-Screen Notifications
+                        </p>
+                        <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                          {notifPermission === 'granted'
+                            ? `Active when data is ON · Calls, Messages, Likes, Follows & Comments${
+                                pushDevicesCount > 0 ? ` (${pushDevicesCount} device synced)` : ''
+                              }`
+                            : notifPermission === 'denied'
+                              ? 'Blocked by browser settings — allow notifications in site permissions.'
+                              : 'Enable to get incoming call rings, messages & likes outside the app.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {notifPermission !== 'granted' && notifPermission !== 'unsupported' && onEnableAlerts && (
+                      <button
+                        type="button"
+                        data-testid="settings-enable-alerts-btn"
+                        onClick={onEnableAlerts}
+                        className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
+                      >
+                        {notifPermission === 'denied' ? 'Retry Permission' : 'Enable Alerts'}
+                      </button>
+                    )}
+                    {notifPermission === 'granted' && onTestAlerts && (
+                      <button
+                        type="button"
+                        data-testid="settings-test-alerts-btn"
+                        onClick={onTestAlerts}
+                        className="h-9 px-3.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-xs font-semibold text-emerald-200"
+                      >
+                        Send Test Notification
+                      </button>
+                    )}
+                  </div>
                 </div>
               </section>
 

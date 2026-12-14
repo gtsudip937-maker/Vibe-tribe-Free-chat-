@@ -55,6 +55,13 @@ import {
   resolveReelPlaybackAudioState,
   saveSessionReelsMuted,
 } from '../lib/reelsAudio';
+import {
+  canCreatePromotionReel,
+  sanitizePromoLabel,
+  validatePromotionLink,
+} from '../lib/promoReels';
+import { PromotionReelControls } from './PromotionReelControls';
+import { PromotionProductCta, PromotionReelBadge } from './PromotionProductCta';
 
 interface ReelsFeedProps {
   t: TranslationKeys;
@@ -117,6 +124,9 @@ export function ReelsFeed({
     songUrl: '',
   });
   const [reelTaggedUsers, setReelTaggedUsers] = useState<UserMentionTag[]>([]);
+  const [isPromotionReel, setIsPromotionReel] = useState(false);
+  const [promoUrl, setPromoUrl] = useState('');
+  const [promoLabel, setPromoLabel] = useState('Shop Product');
   const [uploading, setUploading] = useState(false);
   const directReelVideoInputRef = useRef<HTMLInputElement | null>(null);
   const directReelPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -385,6 +395,22 @@ export function ReelsFeed({
       return;
     }
 
+    let validatedPromoUrl = '';
+    let validatedPromoLabel = '';
+    if (isPromotionReel) {
+      if (!canCreatePromotionReel(currentUser)) {
+        onNotify('Promotion Reels unlock at 1,000 followers (always active for Admin).');
+        return;
+      }
+      const linkCheck = validatePromotionLink(promoUrl);
+      if (!linkCheck.valid) {
+        onNotify(linkCheck.error || 'Enter a valid product link for your Promotion Reel.');
+        return;
+      }
+      validatedPromoUrl = linkCheck.normalizedUrl;
+      validatedPromoLabel = sanitizePromoLabel(promoLabel);
+    }
+
     setUploading(true);
     try {
       let mediaUrl = recentPickedMedia?.url || '';
@@ -404,6 +430,9 @@ export function ReelsFeed({
           mediaType,
           filterName: reelFilter,
           isReel: true,
+          isPromotion: isPromotionReel,
+          promoUrl: validatedPromoUrl,
+          promoLabel: validatedPromoLabel,
           taggedUserIds: reelTaggedUsers.map((u) => u.id),
           songTitle: reelSong.songTitle,
           songArtist: reelSong.songArtist,
@@ -416,12 +445,17 @@ export function ReelsFeed({
       setReelCaption('');
       setReelTaggedUsers([]);
       setReelSong({ songTitle: '', songArtist: '', songUrl: '' });
+      setIsPromotionReel(false);
+      setPromoUrl('');
+      setPromoLabel('Shop Product');
       setUploaderOpen(false);
       vibeSongPlayer.stop();
       onNotify(
-        reelTaggedUsers.length > 0
-          ? `Reel published & tagged ${reelTaggedUsers.length} user(s)!`
-          : 'Reel published to VIBE TRIBE!'
+        isPromotionReel
+          ? 'Promotion Reel published with product link!'
+          : reelTaggedUsers.length > 0
+            ? `Reel published & tagged ${reelTaggedUsers.length} user(s)!`
+            : 'Reel published to VIBE TRIBE!'
       );
       onRefresh();
     } catch (err) {
@@ -946,9 +980,10 @@ export function ReelsFeed({
                               frame={reel.author.profileFrame}
                             />
                             <div className="min-w-0">
-                              <p className="text-xs font-bold text-white flex items-center gap-1">
+                              <p className="text-xs font-bold text-white flex items-center gap-1 flex-wrap">
                                 <span className="truncate">@{reel.author.username}</span>
                                 {reel.author.isPremium && <VerifiedBlueBadge size="xs" />}
+                                {reel.isPromotion && reel.promoUrl && <PromotionReelBadge />}
                                 {reel.author.vipBadge ? ` · ${reel.author.vipBadge}` : ''}
                               </p>
                               <p className="text-[10px] text-slate-300">
@@ -982,6 +1017,16 @@ export function ReelsFeed({
                         <div className="text-xs text-white leading-relaxed line-clamp-3">
                           <RichMediaTextRenderer text={reel.caption} compact />
                         </div>
+
+                        {reel.isPromotion && reel.promoUrl && (
+                          <div className="pt-0.5">
+                            <PromotionProductCta
+                              promoUrl={reel.promoUrl}
+                              promoLabel={reel.promoLabel}
+                              variant="overlay"
+                            />
+                          </div>
+                        )}
 
                         {reel.taggedUsers && reel.taggedUsers.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1196,6 +1241,23 @@ export function ReelsFeed({
             <Plus className="w-4 h-4" />
             {uploaderOpen ? 'Close Uploader' : 'Upload Reel'}
           </button>
+          {onOpenProGallery && (
+            <button
+              type="button"
+              data-testid="reels-quick-upload-btn"
+              onClick={() => {
+                if (!currentUser) {
+                  onRequireAuth();
+                  return;
+                }
+                setUploaderOpen((prev) => !prev);
+              }}
+              className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5"
+            >
+              <Upload className="w-4 h-4 text-amber-300" />
+              {uploaderOpen ? 'Hide Form' : 'Quick Upload'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenStudio}
@@ -1389,6 +1451,17 @@ export function ReelsFeed({
                   selected={reelTaggedUsers}
                   onChange={setReelTaggedUsers}
                   placeholder="Search @username to tag in Reel..."
+                />
+
+                <PromotionReelControls
+                  currentUser={currentUser}
+                  isPromotion={isPromotionReel}
+                  promoUrl={promoUrl}
+                  promoLabel={promoLabel}
+                  onTogglePromotion={setIsPromotionReel}
+                  onChangePromoUrl={setPromoUrl}
+                  onChangePromoLabel={setPromoLabel}
+                  idPrefix="reels-drawer-promo"
                 />
               </div>
 
@@ -1691,6 +1764,11 @@ export function ReelsFeed({
 
                   {/* Bottom Caption & Song Scrim */}
                   <div className="absolute bottom-0 inset-x-0 p-3.5 pr-16 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-1.5">
+                    {reel.isPromotion && reel.promoUrl && (
+                      <div>
+                        <PromotionReelBadge />
+                      </div>
+                    )}
                     <div className="text-xs text-white leading-relaxed line-clamp-3">
                       <button
                         type="button"
@@ -1743,6 +1821,13 @@ export function ReelsFeed({
 
                 {/* Inline Readable Comment Preview + Expandable Full Comments Panel */}
                 <div className="p-3.5 space-y-2.5 bg-[#131026] flex-1 flex flex-col justify-between">
+                  {reel.isPromotion && reel.promoUrl && (
+                    <PromotionProductCta
+                      promoUrl={reel.promoUrl}
+                      promoLabel={reel.promoLabel}
+                      variant="compact"
+                    />
+                  )}
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <button
                       type="button"

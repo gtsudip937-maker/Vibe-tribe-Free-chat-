@@ -31,6 +31,7 @@ interface NotificationsPanelProps {
   notifications: AppNotification[];
   notifPermission: string;
   onEnableAlerts: () => void;
+  onTestAlerts?: () => void;
   onClose: () => void;
   onOpenNotification: (n: AppNotification) => void;
   onOpenUserProfile: (userId: string) => void;
@@ -152,6 +153,7 @@ export function NotificationsPanel({
   notifications,
   notifPermission,
   onEnableAlerts,
+  onTestAlerts,
   onClose,
   onOpenNotification,
   onOpenUserProfile,
@@ -171,25 +173,49 @@ export function NotificationsPanel({
       className="fixed right-3 sm:right-4 z-40 w-[calc(100vw-1.5rem)] sm:w-96 rounded-2xl bg-[#15112B]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-4 space-y-3"
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="w-7 h-7 rounded-xl bg-gradient-to-tr from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-xl bg-gradient-to-tr from-[#8B5CF6] to-[#EC4899] text-white flex items-center justify-center shrink-0">
             <Heart className="w-3.5 h-3.5 fill-white" />
           </span>
-          <div>
-            <h3 className="text-sm font-semibold text-white leading-tight">{title}</h3>
-            <p className="text-[10px] text-slate-400">Follows · Likes · Comments · @Tags</p>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-white leading-tight truncate">{title}</h3>
+            <p className="text-[10px] text-slate-400 truncate">Calls · Messages · Likes · Follows</p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          {notifPermission !== 'unsupported' && notifPermission !== 'granted' && (
+        <div className="flex items-center gap-1.5 shrink-0">
+          {notifPermission === 'granted' ? (
+            <>
+              <span
+                data-testid="notif-alerts-active-pill"
+                className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[10px] font-semibold text-emerald-200 whitespace-nowrap shrink-0"
+              >
+                Alerts ON
+              </span>
+              {onTestAlerts && (
+                <button
+                  type="button"
+                  data-testid="notif-test-btn"
+                  onClick={onTestAlerts}
+                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-semibold text-white whitespace-nowrap shrink-0"
+                >
+                  Test
+                </button>
+              )}
+            </>
+          ) : notifPermission === 'denied' ? (
+            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/30 text-[10px] font-semibold text-amber-200 whitespace-nowrap shrink-0">
+              Alerts Blocked
+            </span>
+          ) : notifPermission !== 'unsupported' ? (
             <button
               type="button"
+              data-testid="notif-enable-btn"
               onClick={onEnableAlerts}
-              className="px-2 py-1 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-[10px] font-semibold text-violet-200"
+              className="px-2 py-1 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-[10px] font-semibold text-violet-200 whitespace-nowrap shrink-0"
             >
               Enable Alerts
             </button>
-          )}
+          ) : null}
           <button
             type="button"
             onClick={onClose}

@@ -74,6 +74,12 @@ import { MediaLibraryPicker } from './MediaLibraryPicker';
 import { PeopleTagPicker } from './PeopleTagPicker';
 import { canMessageBetweenUsers } from '../lib/chatHelpers';
 import { vibeSongPlayer } from '../utils/audioPlayer';
+import {
+  canCreatePromotionReel,
+  sanitizePromoLabel,
+  validatePromotionLink,
+} from '../lib/promoReels';
+import { PromotionReelControls } from './PromotionReelControls';
 import type { CreateFormat, SelectedGalleryMedia } from '../lib/createGallery';
 import defaultStudioPhoto from '../assets/images/vibe_post_studio_1796239142815.jpg';
 
@@ -200,6 +206,9 @@ export function SnapStudio({
     songArtist: '',
     songUrl: '',
   });
+  const [isPromotionReel, setIsPromotionReel] = useState(false);
+  const [promoUrl, setPromoUrl] = useState('');
+  const [promoLabel, setPromoLabel] = useState('Shop Product');
   const [sendTargetId, setSendTargetId] = useState('');
   const [connections, setConnections] = useState<UserProfile[]>([]);
   const [busy, setBusy] = useState(false);
@@ -765,6 +774,22 @@ export function SnapStudio({
     }
     if (!checkPremiumLocksBeforeExport()) return;
 
+    let validatedPromoUrl = '';
+    let validatedPromoLabel = '';
+    if (target === 'reel' && isPromotionReel) {
+      if (!canCreatePromotionReel(currentUser)) {
+        onNotify('Promotion Reels unlock at 1,000 followers (always active for Admin).');
+        return;
+      }
+      const linkCheck = validatePromotionLink(promoUrl);
+      if (!linkCheck.valid) {
+        onNotify(linkCheck.error || 'Enter a valid product link for your Promotion Reel.');
+        return;
+      }
+      validatedPromoUrl = linkCheck.normalizedUrl;
+      validatedPromoLabel = sanitizePromoLabel(promoLabel);
+    }
+
     setBusy(true);
     try {
       const uploaded = await uploadEditedSnap(target === 'story' ? 'story' : 'camera');
@@ -781,6 +806,9 @@ export function SnapStudio({
             mediaType: uploaded.mediaType === 'video' ? 'video' : 'image',
             filterName: filterDesc,
             isReel: target === 'reel',
+            isPromotion: target === 'reel' && isPromotionReel,
+            promoUrl: validatedPromoUrl,
+            promoLabel: validatedPromoLabel,
             taggedUserIds: taggedUsers.map((u) => u.id),
             songTitle: snapSong.songTitle,
             songArtist: snapSong.songArtist,
@@ -789,9 +817,14 @@ export function SnapStudio({
         });
         vibeSongPlayer.stop();
         setTaggedUsers([]);
+        setIsPromotionReel(false);
+        setPromoUrl('');
+        setPromoLabel('Shop Product');
         onNotify(
           target === 'reel'
-            ? 'Reel published to VIBE TRIBE Reels!'
+            ? isPromotionReel
+              ? 'Promotion Reel published with product link!'
+              : 'Reel published to VIBE TRIBE Reels!'
             : 'Post published to VIBE TRIBE feed!'
         );
         onPublished();
@@ -2261,6 +2294,19 @@ export function SnapStudio({
                     : 'Post'
               }
             />
+
+            {publishFormat === 'reel' && (
+              <PromotionReelControls
+                currentUser={currentUser}
+                isPromotion={isPromotionReel}
+                promoUrl={promoUrl}
+                promoLabel={promoLabel}
+                onTogglePromotion={setIsPromotionReel}
+                onChangePromoUrl={setPromoUrl}
+                onChangePromoLabel={setPromoLabel}
+                idPrefix="studio-reel-promo"
+              />
+            )}
 
             <p className="text-[11px] text-slate-400">
               Captured photos &amp; videos stay in Studio preview until you publish or export.

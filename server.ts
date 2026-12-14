@@ -335,6 +335,56 @@ async function startServer() {
   app.get('/download-promo-video-2', handlePromoVideo2Download);
   app.get('/api/promo-video/download-2', handlePromoVideo2Download);
 
+  const UPTODOWN_ASSETS: Record<string, { file: string; downloadName: string; mime: string }> = {
+    'screen-1.png': {
+      file: 'uptodown-screen-1.png',
+      downloadName: 'VIBE-TRIBE-Uptodown-Screenshot-1.png',
+      mime: 'image/png',
+    },
+    'screen-2.png': {
+      file: 'uptodown-screen-2.png',
+      downloadName: 'VIBE-TRIBE-Uptodown-Screenshot-2.png',
+      mime: 'image/png',
+    },
+    'screen-3.png': {
+      file: 'uptodown-screen-3.png',
+      downloadName: 'VIBE-TRIBE-Uptodown-Screenshot-3.png',
+      mime: 'image/png',
+    },
+    'promo-video.mp4': {
+      file: 'uptodown-promo-16x9.mp4',
+      downloadName: 'VIBE-TRIBE-Uptodown-Promo-16x9.mp4',
+      mime: 'video/mp4',
+    },
+  };
+
+  app.get('/api/uptodown/asset/:asset', (req, res) => {
+    const assetKey = String(req.params.asset || '').trim();
+    const spec = UPTODOWN_ASSETS[assetKey];
+    if (!spec) {
+      res.status(404).json({ error: 'Uptodown media asset not found.' });
+      return;
+    }
+    const candidates = [
+      path.resolve(process.cwd(), 'public', 'uptodown', spec.file),
+      path.resolve(process.cwd(), 'dist', 'uptodown', spec.file),
+      path.resolve(process.cwd(), '.aistudio', 'artifacts', 'computer_use', spec.file),
+    ];
+    const resolved = candidates.find((p) => fs.existsSync(p));
+    if (!resolved) {
+      res.status(404).json({ error: 'Uptodown media file missing on server.' });
+      return;
+    }
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (req.query.download === '1') {
+      res.download(resolved, spec.downloadName);
+      return;
+    }
+    res.type(spec.mime);
+    res.sendFile(resolved);
+  });
+
   const resolveManualVideoFile = () => {
     const candidates = [
       path.resolve(process.cwd(), '.aistudio', 'artifacts', 'computer_use', 'vibe_tribe_user_manual_guide.mp4'),

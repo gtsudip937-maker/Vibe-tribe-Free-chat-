@@ -67,6 +67,9 @@ interface ProfileAndSettingsProps {
   onOpenUserProfile?: (userId: string) => void;
   onOpenPromoVideo?: () => void;
   onCheckForUpdates?: () => void;
+  notifPermission?: string;
+  onEnableAlerts?: () => void;
+  onTestAlerts?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -100,6 +103,9 @@ export function ProfileAndSettings({
   onOpenUserProfile,
   onOpenPromoVideo,
   onCheckForUpdates,
+  notifPermission,
+  onEnableAlerts,
+  onTestAlerts,
   onNotify,
 }: ProfileAndSettingsProps) {
   const [activeGridTab, setActiveGridTab] = useState<ProfileGridTab>('posts');
@@ -1389,6 +1395,9 @@ export function ProfileAndSettings({
         onOpenPrivacyPolicy={onOpenPrivacyPolicy}
         onOpenPromoVideo={onOpenPromoVideo}
         onCheckForUpdates={onCheckForUpdates}
+        notifPermission={notifPermission}
+        onEnableAlerts={onEnableAlerts}
+        onTestAlerts={onTestAlerts}
         onNotify={onNotify}
       />
 

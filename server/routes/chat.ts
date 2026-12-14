@@ -7,6 +7,7 @@ import {
   buildReplyPreview,
   canMessageBetweenUsers,
   parseReactionsMap,
+  stripVoiceWaveToken,
   toggleReactionMap,
 } from '../../src/lib/chatHelpers.ts';
 
@@ -153,7 +154,10 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
         lastMessage: lastMsg
           ? {
               id: lastMsg.id,
-              text: lastMsg.text || (lastMsg.media_type ? `[${lastMsg.media_type}]` : ''),
+              text:
+                lastMsg.media_type === 'audio'
+                  ? buildReplyPreview({ text: lastMsg.text, mediaType: 'audio' })
+                  : stripVoiceWaveToken(lastMsg.text) || (lastMsg.media_type ? `[${lastMsg.media_type}]` : ''),
               senderId: lastMsg.sender_id,
               status: lastMsg.status,
               createdAt: lastMsg.created_at,
@@ -314,12 +318,16 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   };
 
   sendToUser(peerId, 'chat:message', msgObj);
+  const cleanPreview =
+    mediaType === 'audio'
+      ? buildReplyPreview({ text: cleanText, mediaType: 'audio' })
+      : stripVoiceWaveToken(cleanText);
   createNotification(
     peerId,
     user.id,
     'message',
     `New message from ${user.display_name}`,
-    cleanText ? cleanText.slice(0, 80) : `Shared a ${mediaType || 'file'}`,
+    cleanPreview ? cleanPreview.slice(0, 80) : `Shared a ${mediaType || 'file'}`,
     { peerId: user.id, chatTab: 'direct', messageId: id }
   );
 
@@ -362,6 +370,20 @@ chatRouter.post('/messages/:peerId/:messageId/react', requireAuth, (req: AuthedR
   };
   sendToUser(peerId, 'chat:react', eventPayload);
   sendToUser(userId, 'chat:react', eventPayload);
+
+  if (peerId !== userId && Array.isArray(updated[cleanEmoji]) && updated[cleanEmoji].includes(userId)) {
+    const reactor = db.prepare('SELECT display_name FROM users WHERE id = ?').get(userId) as
+      | { display_name: string }
+      | undefined;
+    createNotification(
+      peerId,
+      userId,
+      'message',
+      `${reactor?.display_name || 'Someone'} reacted ${cleanEmoji}`,
+      'Reacted to a message in your chat',
+      { peerId: userId, chatTab: 'direct', messageId: row.id }
+    );
+  }
 
   res.json({ messageId: row.id, reactions: updated });
 });

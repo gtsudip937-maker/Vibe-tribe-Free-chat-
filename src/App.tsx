@@ -38,13 +38,9 @@ import {
   getClientBuildId,
   LATEST_ANDROID_APK_VERSION_NAME,
   persistAppliedBuildId,
-  persistDismissedApkVersion,
   persistDismissedBuildId,
   readAppliedBuildId,
-  readDismissedApkVersion,
   readDismissedBuildId,
-  resolveClientApkVersionCode,
-  shouldPromptApkUpdate,
   shouldPromptAppUpdate,
   type AppVersionManifest,
 } from './lib/appVersion';
@@ -63,9 +59,15 @@ import {
   type IncomingCallOffer,
 } from './lib/callSignaling';
 import {
+  parseNotificationDeepLinkUrl,
+  resolveNotificationChannel,
+} from './lib/pushNotifications';
+import {
+  ensureNotificationServiceWorker,
   playCallRingtoneBurst,
   playMessageAlertSound,
   requestBrowserNotificationPermission,
+  sendTestSystemNotification,
   syncWebPushSubscription,
   triggerBrowserNotification,
 } from './utils/soundAlerts';
@@ -90,7 +92,7 @@ import { ShareSheetModal } from './components/ShareSheetModal';
 import { VerifiedBlueBadge } from './components/VerifiedBlueBadge';
 import { NotificationsPanel } from './components/NotificationsPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { UpdateAvailableModal, type PendingApkUpdateInfo } from './components/UpdateAvailableModal';
+import { UpdateAvailableModal } from './components/UpdateAvailableModal';
 import { PromoVideoModal } from './components/PromoVideoModal';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { CreateMediaGalleryModal } from './components/CreateMediaGalleryModal';
@@ -155,7 +157,14 @@ export default function App() {
   const [proGalleryFormat, setProGalleryFormat] = useState<CreateFormat>('post');
   const [studioInitialMode, setStudioInitialMode] = useState<'camera' | 'editor'>('camera');
   const [studioInitialMedia, setStudioInitialMedia] = useState<SelectedGalleryMedia | null>(null);
-  const [focusedReelId, setFocusedReelId] = useState<string | null>(null);
+  const [focusedReelId, setFocusedReelId] = useState<string | null>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('view') === 'reels' ? p.get('post') : null;
+    } catch {
+      return null;
+    }
+  });
   const [exploreTargetUserId, setExploreTargetUserId] = useState<string | null>(() => {
     try {
       return new URLSearchParams(window.location.search).get('user');
@@ -163,7 +172,14 @@ export default function App() {
       return null;
     }
   });
-  const [focusedHomePostId, setFocusedHomePostId] = useState<string | null>(null);
+  const [focusedHomePostId, setFocusedHomePostId] = useState<string | null>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('view') === 'home' ? p.get('post') : null;
+    } catch {
+      return null;
+    }
+  });
   const [shareSheetPost, setShareSheetPost] = useState<FeedPost | null>(null);
   const [sharedPostId] = useState<string | null>(() => {
     try {
@@ -255,8 +271,6 @@ export default function App() {
   const [manualInstallGuideOpen, setManualInstallGuideOpen] = useState<boolean>(false);
   const [pendingUpdate, setPendingUpdate] = useState<{ buildId: string; builtAt: number } | null>(null);
   const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(() => readDismissedBuildId());
-  const [pendingApkUpdate, setPendingApkUpdate] = useState<PendingApkUpdateInfo | null>(null);
-  const [dismissedApkVersion, setDismissedApkVersion] = useState<number | null>(() => readDismissedApkVersion());
   const [wsReconnectTick, setWsReconnectTick] = useState(0);
   const [promoVideoOpen, setPromoVideoOpen] = useState(false);
   const [authResetCounter, setAuthResetCounter] = useState(0);
@@ -514,9 +528,7 @@ export default function App() {
       if (manual) {
         persistAppliedBuildId(null);
         persistDismissedBuildId(null);
-        persistDismissedApkVersion(null);
         setDismissedBuildId(null);
-        setDismissedApkVersion(null);
       }
 
       const clientBuildId = getClientBuildId();
@@ -528,25 +540,6 @@ export default function App() {
         appliedBuildId,
       });
 
-      const bridge = (window as { VibeTribeAndroid?: { getApkVersionCode?: () => number } }).VibeTribeAndroid;
-      let bridgeCode: number | null = null;
-      try {
-        const rawCode = bridge?.getApkVersionCode?.();
-        if (typeof rawCode === 'number' && Number.isFinite(rawCode) && rawCode > 0) {
-          bridgeCode = rawCode;
-        }
-      } catch {
-        // Ignore bridge access error
-      }
-
-      const clientApkVersionCode = resolveClientApkVersionCode(navigator.userAgent || '', bridgeCode);
-      const hasApkUpdate = shouldPromptApkUpdate({
-        clientApkVersionCode,
-        serverApkVersionCode: manifest.apkVersionCode,
-        apkDownloadReady: manifest.apkDownloadReady,
-        dismissedApkVersion: manual ? null : dismissedApkVersion,
-      });
-
       if (hasWebUpdate) {
         setPendingUpdate({
           buildId: manifest.buildId,
@@ -556,18 +549,8 @@ export default function App() {
         setPendingUpdate(null);
       }
 
-      if (hasApkUpdate && manifest.apkVersionCode && manifest.apkDownloadUrl) {
-        setPendingApkUpdate({
-          versionCode: manifest.apkVersionCode,
-          versionName: manifest.apkVersionName || LATEST_ANDROID_APK_VERSION_NAME,
-          downloadUrl: manifest.apkDownloadUrl,
-        });
-      } else {
-        setPendingApkUpdate(null);
-      }
-
-      if (!hasWebUpdate && !hasApkUpdate && manual) {
-        notify('You are already on the latest VIBE TRIBE update!');
+      if (!hasWebUpdate && manual) {
+        notify('VIBE TRIBE is already up to date — all latest features are active!');
       }
     } catch {
       if (manual) notify('Unable to check updates right now.');
@@ -591,7 +574,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.clearInterval(interval);
     };
-  }, [dismissedBuildId, dismissedApkVersion]);
+  }, [dismissedBuildId]);
 
   async function handleShareApp() {
     const payload = buildAppSharePayload({
@@ -661,7 +644,7 @@ export default function App() {
 
     const action = resolveBackNavigationAction({
       activeView: activeViewRef.current,
-      hasPendingUpdate: Boolean(pendingUpdate || pendingApkUpdate),
+      hasPendingUpdate: Boolean(pendingUpdate),
       hasPromoVideoOpen: promoVideoOpen,
       hasSupportOpen: supportOpen,
       hasShareSheet: Boolean(shareSheetPost),
@@ -679,12 +662,7 @@ export default function App() {
           persistDismissedBuildId(pendingUpdate.buildId);
           setDismissedBuildId(pendingUpdate.buildId);
         }
-        if (pendingApkUpdate) {
-          persistDismissedApkVersion(pendingApkUpdate.versionCode);
-          setDismissedApkVersion(pendingApkUpdate.versionCode);
-        }
         setPendingUpdate(null);
-        setPendingApkUpdate(null);
         return true;
       case 'close_promo_video':
         setPromoVideoOpen(false);
@@ -875,18 +853,15 @@ export default function App() {
           for (const n of allNotifs) {
             if (!n.isRead && !seenNotifIdsRef.current.has(n.id)) {
               seenNotifIdsRef.current.add(n.id);
-              const category: 'call' | 'message' | 'social' =
-                n.type === 'call'
-                  ? 'call'
-                  : n.type === 'message' || n.type === 'group'
-                    ? 'message'
-                    : 'social';
+              const category = resolveNotificationChannel(n.type);
               triggerBrowserNotification(
                 n.title,
                 n.body,
                 () => openNotificationTarget(n),
                 {
                   tag: n.id,
+                  callId: n.meta?.callId ? String(n.meta.callId) : undefined,
+                  messageId: n.meta?.messageId ? String(n.meta.messageId) : undefined,
                   category,
                   url: getNotifUrl(n),
                   requireInteraction: category === 'call',
@@ -1012,16 +987,129 @@ export default function App() {
       .catch(() => setEmailOtpConfigured(null));
   }, [authSessionKey]);
 
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
+
+  const openDeepLinkUrl = useCallback((rawUrl: string) => {
+    const parsed = parseNotificationDeepLinkUrl(rawUrl);
+    if (parsed.storyId) {
+      setActiveStoryId(parsed.storyId);
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    if (parsed.postId) {
+      if (parsed.view === 'reels') {
+        setFocusedReelId(parsed.postId);
+        setActiveView('reels');
+      } else {
+        setFocusedHomePostId(parsed.postId);
+        setActiveView('home');
+      }
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    if (parsed.groupId) {
+      setChatInitialTab('groups');
+      setChatGroupId(parsed.groupId);
+      setActiveView('chats');
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    if (parsed.peerId) {
+      setChatInitialTab('direct');
+      setChatPeerId(parsed.peerId);
+      setActiveView('chats');
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    if (parsed.userId) {
+      setExploreTargetUserId(parsed.userId);
+      setActiveView('explore');
+      setNotifOpen(false);
+      setAlertBanner(null);
+      return;
+    }
+    if (parsed.view) {
+      setActiveView(parsed.view);
+      setNotifOpen(false);
+      setAlertBanner(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (!authSessionKey) {
       notifBaselineInitializedRef.current = false;
       seenNotifIdsRef.current.clear();
       return;
     }
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      void syncWebPushSubscription();
-    }
+    void ensureNotificationServiceWorker().then(() => {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        void syncWebPushSubscription();
+      }
+    });
   }, [authSessionKey]);
+
+  // Recover notifications & WebSocket immediately when mobile data / Wi-Fi turns back ON or app resumes
+  useEffect(() => {
+    const syncPermissionAndPush = () => {
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setNotifPermission(Notification.permission);
+      }
+      void ensureNotificationServiceWorker().then(() => {
+        if (
+          currentUserIdRef.current &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          void syncWebPushSubscription();
+        }
+      });
+    };
+
+    const handleOnlineReconnect = () => {
+      syncPermissionAndPush();
+      if (currentUserIdRef.current) {
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+          setWsReconnectTick((t) => t + 1);
+        }
+        void refreshAllRef.current();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleOnlineReconnect();
+      }
+    };
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | undefined;
+      if (!data) return;
+      if (data.type === 'VT_NOTIFICATION_OPEN' && data.url) {
+        openDeepLinkUrl(data.url);
+      } else if (data.type === 'VT_PUSH_RESUBSCRIBE') {
+        void syncWebPushSubscription();
+      }
+    };
+
+    window.addEventListener('online', handleOnlineReconnect);
+    document.addEventListener('visibilitychange', handleVisibility);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+    return () => {
+      window.removeEventListener('online', handleOnlineReconnect);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [openDeepLinkUrl]);
 
   // Real-time WebSocket Lifecycle with automatic reconnect + keepalive heartbeat
   useEffect(() => {
@@ -1082,10 +1170,13 @@ export default function App() {
         if (event === 'notification:new') {
           const item = payload as unknown as AppNotification;
           seenNotifIdsRef.current.add(item.id);
-          if (item.type === 'message') {
+          const notifCallId = item.meta?.callId ? String(item.meta.callId) : undefined;
+          const notifMsgId = item.meta?.messageId ? String(item.meta.messageId) : undefined;
+          if (item.type === 'message' || item.type === 'group') {
             playMessageAlertSound();
             triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item), {
               tag: item.id,
+              messageId: notifMsgId,
               category: 'message',
               url: getNotifUrl(item),
             });
@@ -1108,6 +1199,7 @@ export default function App() {
             playMessageAlertSound();
             triggerBrowserNotification(item.title, item.body, () => openNotificationTarget(item), {
               tag: item.id,
+              callId: notifCallId,
               category: 'call',
               url: getNotifUrl(item),
               requireInteraction: true,
@@ -1150,7 +1242,7 @@ export default function App() {
             `${callerName} is calling you on VIBE TRIBE`,
             () => setActiveView('chats'),
             {
-              tag: `call-${callId}`,
+              callId,
               category: 'call',
               url: `/?view=chats&peer=${encodeURIComponent(String(payload.fromUserId || ''))}`,
               requireInteraction: true,
@@ -1240,6 +1332,32 @@ export default function App() {
     setAuthResetCounter((c) => c + 1);
     setActiveView('home');
     notify('Logged out safely.');
+  }
+
+  async function handleEnableAlerts() {
+    const perm = await requestBrowserNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      await syncWebPushSubscription();
+      playMessageAlertSound();
+      notify('Outside-app alerts enabled for Calls, Messages & Social!');
+    } else if (perm === 'denied') {
+      notify('Notifications are blocked in browser settings. Allow notifications for this site to receive alerts.');
+    }
+  }
+
+  async function handleTestAlerts() {
+    const res = await sendTestSystemNotification();
+    if (res.pushedDevices > 0 || res.localShown) {
+      playMessageAlertSound();
+      notify(
+        res.pushedDevices > 0
+          ? `Test alert pushed to ${res.pushedDevices} synced device(s)!`
+          : 'Test system notification sent!'
+      );
+    } else {
+      notify('Enable notifications first to receive outside-app alerts.');
+    }
   }
 
   function handleChangeLanguage(code: string) {
@@ -1777,14 +1895,8 @@ export default function App() {
         title={t.notifications}
         notifications={socialNotifications}
         notifPermission={notifPermission}
-        onEnableAlerts={async () => {
-          const perm = await requestBrowserNotificationPermission();
-          setNotifPermission(perm);
-          if (perm === 'granted') {
-            playMessageAlertSound();
-            notify('Call & activity alerts enabled!');
-          }
-        }}
+        onEnableAlerts={handleEnableAlerts}
+        onTestAlerts={handleTestAlerts}
         onClose={() => setNotifOpen(false)}
         onOpenNotification={(n) => openNotificationTarget(n)}
         onOpenUserProfile={(uid) => {
@@ -1841,15 +1953,7 @@ export default function App() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={async () => {
-                  const perm = await requestBrowserNotificationPermission();
-                  setNotifPermission(perm);
-                  if (perm === 'granted') {
-                    await syncWebPushSubscription();
-                    playMessageAlertSound();
-                    notify('Outside-app alerts enabled for Calls, Messages & Social!');
-                  }
-                }}
+                onClick={handleEnableAlerts}
                 className="min-h-[36px] px-3.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
               >
                 Enable Alerts
@@ -2105,6 +2209,9 @@ export default function App() {
             }}
             onOpenPromoVideo={() => setPromoVideoOpen(true)}
             onCheckForUpdates={() => checkForLiveAppUpdate(true)}
+            notifPermission={notifPermission}
+            onEnableAlerts={handleEnableAlerts}
+            onTestAlerts={handleTestAlerts}
             onNotify={notify}
           />
         )}
@@ -2351,28 +2458,15 @@ export default function App() {
       />
 
       <UpdateAvailableModal
-        open={Boolean(pendingUpdate || pendingApkUpdate)}
+        open={Boolean(pendingUpdate)}
         serverBuildId={pendingUpdate?.buildId || ''}
         builtAt={pendingUpdate?.builtAt || 0}
-        apkUpdate={pendingApkUpdate}
-        onApkDownloadStarted={() => {
-          if (pendingApkUpdate) {
-            persistDismissedApkVersion(pendingApkUpdate.versionCode);
-            setDismissedApkVersion(pendingApkUpdate.versionCode);
-          }
-          setPendingApkUpdate(null);
-        }}
         onDismiss={() => {
           if (pendingUpdate) {
             persistDismissedBuildId(pendingUpdate.buildId);
             setDismissedBuildId(pendingUpdate.buildId);
           }
-          if (pendingApkUpdate) {
-            persistDismissedApkVersion(pendingApkUpdate.versionCode);
-            setDismissedApkVersion(pendingApkUpdate.versionCode);
-          }
           setPendingUpdate(null);
-          setPendingApkUpdate(null);
         }}
       />
 

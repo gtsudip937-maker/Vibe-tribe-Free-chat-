@@ -25,6 +25,7 @@ import {
   AlertTriangle,
   Film,
   Phone,
+  Download,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
@@ -3070,6 +3071,90 @@ export function OwnerDashboard({
                       </button>
                     </div>
                   )}
+
+                  {/* Uptodown Store Publish Kit: 3 App Screenshots + 1 Landscape 16:9 Promo Video */}
+                  <div
+                    data-testid="uptodown-media-kit"
+                    className="p-4 rounded-2xl bg-[#0B0918] border border-cyan-400/25 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-cyan-200">
+                          4. Uptodown Store Media Kit (3 Screenshots + 1 Promo Video)
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Uptodown-ready 1080×1920 app screenshots &amp; 1280×720 (16:9) H.264/AAC MP4 trailer for your store listing.
+                        </p>
+                      </div>
+                      <a
+                        href="/api/uptodown/asset/promo-video.mp4?download=1"
+                        download="VIBE-TRIBE-Uptodown-Promo-16x9.mp4"
+                        data-testid="uptodown-download-video-btn"
+                        className="min-h-[38px] px-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 text-[11px] font-bold text-white flex items-center gap-1.5 shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download 16:9 Video (.MP4)
+                      </a>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {[
+                        {
+                          key: 'screen-1.png',
+                          title: 'Screenshot 1 · Reels & 1990–2026 Songs',
+                          dl: 'VIBE-TRIBE-Uptodown-Screenshot-1.png',
+                        },
+                        {
+                          key: 'screen-2.png',
+                          title: 'Screenshot 2 · Live Voice Notes & Chat',
+                          dl: 'VIBE-TRIBE-Uptodown-Screenshot-2.png',
+                        },
+                        {
+                          key: 'screen-3.png',
+                          title: 'Screenshot 3 · 220+ Filters & OTA Sync',
+                          dl: 'VIBE-TRIBE-Uptodown-Screenshot-3.png',
+                        },
+                      ].map((shot, idx) => (
+                        <div
+                          key={shot.key}
+                          className="rounded-xl bg-[#131026] border border-white/10 p-2 flex flex-col gap-2"
+                        >
+                          <img
+                            src={`/api/uptodown/asset/${shot.key}`}
+                            alt={shot.title}
+                            loading="lazy"
+                            className="w-full aspect-[9/16] max-h-48 object-contain bg-black/40 rounded-lg border border-white/10"
+                          />
+                          <p className="text-[11px] font-medium text-slate-200 truncate" title={shot.title}>
+                            {shot.title}
+                          </p>
+                          <a
+                            href={`/api/uptodown/asset/${shot.key}?download=1`}
+                            download={shot.dl}
+                            data-testid={`uptodown-download-pic-${idx + 1}`}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5"
+                          >
+                            <Download className="w-3 h-3" />
+                            Save Pic {idx + 1} (PNG)
+                          </a>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="rounded-xl bg-[#131026] border border-white/10 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span className="font-semibold text-cyan-200">Landscape 16:9 Uptodown Feature Video (1280×720 · 28s)</span>
+                        <span className="text-slate-400">H.264 MP4 + Voiceover</span>
+                      </div>
+                      <video
+                        controls
+                        playsInline
+                        preload="metadata"
+                        src="/api/uptodown/asset/promo-video.mp4#t=0.5"
+                        className="w-full aspect-video max-h-56 rounded-lg bg-black object-contain"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
