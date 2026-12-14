@@ -1,13 +1,24 @@
 package com.vibetribe.app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.RingtoneManager
@@ -16,8 +27,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -30,6 +44,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -52,8 +68,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var offlinePanel: LinearLayout
-    private lateinit var startupOverlay: LinearLayout
+    private lateinit var startupOverlay: FrameLayout
     private lateinit var startupStatusText: TextView
+    private var orbitRingView: VibeOrbitRingView? = null
+    private var shimmerBarView: VibeShimmerBarView? = null
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var pendingInstallApkFile: File? = null
@@ -611,6 +629,223 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private class VibeOrbitRingView(context: Context) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        private var orbitDeg = 0f
+        private var haloPulse = 0.5f
+        private val shaderMatrix = Matrix()
+        private var sweepShader: SweepGradient? = null
+
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3.2f * density
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val innerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f * density
+            color = 0x28FFFFFF
+        }
+
+        private val orbitAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 2400L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                orbitDeg = anim.animatedValue as Float
+                invalidate()
+            }
+        }
+
+        private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1600L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                haloPulse = anim.animatedValue as Float
+            }
+        }
+
+        fun startAnimations() {
+            if (!orbitAnimator.isRunning) orbitAnimator.start()
+            if (!pulseAnimator.isRunning) pulseAnimator.start()
+        }
+
+        fun stopAnimations() {
+            orbitAnimator.cancel()
+            pulseAnimator.cancel()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            val cx = w / 2f
+            val cy = h / 2f
+            sweepShader = SweepGradient(
+                cx,
+                cy,
+                intArrayOf(
+                    0xFF8B5CF6.toInt(),
+                    0xFFEC4899.toInt(),
+                    0xFF60A5FA.toInt(),
+                    0x448B5CF6,
+                    0xFF8B5CF6.toInt()
+                ),
+                floatArrayOf(0f, 0.35f, 0.62f, 0.85f, 1f)
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxR = minOf(cx, cy)
+
+            val glowRadius = maxR * (0.86f + haloPulse * 0.14f)
+            val glowAlpha = (70 + (haloPulse * 55)).toInt().coerceIn(50, 140)
+            glowPaint.shader = RadialGradient(
+                cx,
+                cy,
+                glowRadius.coerceAtLeast(1f),
+                intArrayOf(
+                    (glowAlpha shl 24) or 0x8B5CF6,
+                    ((glowAlpha / 2) shl 24) or 0xEC4899,
+                    0x00090614
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, glowRadius, glowPaint)
+
+            val ringRadius = maxR * 0.74f
+            canvas.drawCircle(cx, cy, ringRadius, innerTrackPaint)
+
+            sweepShader?.let { shader ->
+                shaderMatrix.reset()
+                shaderMatrix.setRotate(orbitDeg, cx, cy)
+                shader.setLocalMatrix(shaderMatrix)
+                ringPaint.shader = shader
+                canvas.drawCircle(cx, cy, ringRadius, ringPaint)
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            stopAnimations()
+            super.onDetachedFromWindow()
+        }
+    }
+
+    private class VibeShimmerBarView(context: Context) : View(context) {
+        private var sweepFraction = 0f
+        private val trackRect = RectF()
+        private val barRect = RectF()
+
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF1A1433.toInt()
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f * context.resources.displayMetrics.density
+            color = 0x22FFFFFF
+        }
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+
+        private val sweepAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1250L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                sweepFraction = anim.animatedValue as Float
+                invalidate()
+            }
+        }
+
+        fun startAnimations() {
+            if (!sweepAnimator.isRunning) sweepAnimator.start()
+        }
+
+        fun stopAnimations() {
+            sweepAnimator.cancel()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val radius = h / 2f
+            trackRect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
+            canvas.drawRoundRect(trackRect, radius, radius, borderPaint)
+
+            val pillWidth = w * 0.44f
+            val travel = (w - pillWidth).coerceAtLeast(0f)
+            val left = travel * sweepFraction
+            val right = (left + pillWidth).coerceAtMost(w)
+
+            barRect.set(left, 0f, right, h)
+            pillPaint.shader = LinearGradient(
+                left,
+                0f,
+                right,
+                0f,
+                intArrayOf(0xFF8B5CF6.toInt(), 0xFFEC4899.toInt(), 0xFF60A5FA.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(barRect, radius, radius, pillPaint)
+        }
+
+        override fun onDetachedFromWindow() {
+            stopAnimations()
+            super.onDetachedFromWindow()
+        }
+    }
+
+    private fun showStartupOverlay(statusMessage: String) {
+        if (isDestroyedFlag || !::startupOverlay.isInitialized) return
+        startupOverlay.animate().cancel()
+        startupOverlay.alpha = 1f
+        startupOverlay.visibility = View.VISIBLE
+        startupStatusText.text = statusMessage
+        orbitRingView?.startAnimations()
+        shimmerBarView?.startAnimations()
+    }
+
+    private fun hideStartupOverlay(immediate: Boolean = false) {
+        if (isDestroyedFlag || !::startupOverlay.isInitialized) return
+        if (immediate) {
+            startupOverlay.animate().cancel()
+            startupOverlay.visibility = View.GONE
+            startupOverlay.alpha = 1f
+            orbitRingView?.stopAnimations()
+            shimmerBarView?.stopAnimations()
+            return
+        }
+        if (startupOverlay.visibility != View.VISIBLE) return
+        startupOverlay.animate().cancel()
+        startupOverlay.animate()
+            .alpha(0f)
+            .setDuration(280L)
+            .withEndAction {
+                if (!isDestroyedFlag) {
+                    startupOverlay.visibility = View.GONE
+                    startupOverlay.alpha = 1f
+                    orbitRingView?.stopAnimations()
+                    shimmerBarView?.stopAnimations()
+                }
+            }
+            .start()
+    }
+
     private fun warmUpAndLoad(targetUrl: String) {
         val origin = try {
             val uri = Uri.parse(targetUrl)
@@ -626,21 +861,22 @@ class MainActivity : AppCompatActivity() {
 
         runOnUiThread {
             offlinePanel.visibility = View.GONE
-            startupOverlay.visibility = View.VISIBLE
-            startupStatusText.text = "Connecting to VIBE TRIBE..."
+            showStartupOverlay("Connecting to your vibe...")
         }
 
         Thread {
             val pingUrl = "$origin/api/ping"
             val startedAt = System.currentTimeMillis()
             var serverReady = false
+            var stage = 0
 
-            // Wait cleanly behind VIBE TRIBE branded splash while Render wakes up (max ~55s)
+            // Wait cleanly behind VIBE TRIBE studio orbital splash until backend responds
             while (!isDestroyedFlag && System.currentTimeMillis() - startedAt < 55_000L) {
                 try {
                     val conn = (java.net.URL(pingUrl).openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 5_000
-                        readTimeout = 5_000
+                        instanceFollowRedirects = true
+                        connectTimeout = 3_500
+                        readTimeout = 3_500
                         requestMethod = "GET"
                         setRequestProperty("Cache-Control", "no-cache")
                     }
@@ -662,13 +898,21 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val elapsedSec = (System.currentTimeMillis() - startedAt) / 1000L
-                if (elapsedSec >= 3L && !isDestroyedFlag) {
-                    runOnUiThread {
-                        startupStatusText.text = "Waking up VIBE TRIBE server (${elapsedSec}s)..."
+                if (!isDestroyedFlag) {
+                    if (elapsedSec >= 8L && stage < 2) {
+                        stage = 2
+                        runOnUiThread {
+                            startupStatusText.text = "Almost ready — syncing your tribe..."
+                        }
+                    } else if (elapsedSec >= 3L && stage < 1) {
+                        stage = 1
+                        runOnUiThread {
+                            startupStatusText.text = "Preparing your live feed & messages..."
+                        }
                     }
                 }
                 try {
-                    Thread.sleep(1_500L)
+                    Thread.sleep(750L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -677,7 +921,7 @@ class MainActivity : AppCompatActivity() {
             if (!isDestroyedFlag) {
                 runOnUiThread {
                     if (serverReady) {
-                        startupStatusText.text = "Loading your feed..."
+                        startupStatusText.text = "Opening VIBE TRIBE..."
                     }
                     webView.visibility = View.VISIBLE
                     webView.loadUrl(targetUrl)
@@ -691,6 +935,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         createNotificationChannels()
 
+        val density = resources.displayMetrics.density
+
         val root = SwipeRefreshLayout(this).also {
             it.setColorSchemeColors(0xFF8B5CF6.toInt(), 0xFFEC4899.toInt())
             it.isEnabled = false
@@ -698,32 +944,41 @@ class MainActivity : AppCompatActivity() {
         }
         swipeRefresh = root
 
-        val container = android.widget.FrameLayout(this)
+        val container = FrameLayout(this)
         webView = WebView(this)
         offlinePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
-            setPadding(64, 64, 64, 64)
-            setBackgroundColor(0xFF0B0A1A.toInt())
+            gravity = Gravity.CENTER
+            setPadding((28 * density).toInt(), (28 * density).toInt(), (28 * density).toInt(), (28 * density).toInt())
+            setBackgroundColor(0xFF090614.toInt())
             visibility = View.GONE
 
             val title = TextView(this@MainActivity).apply {
                 text = "VIBE TRIBE"
                 textSize = 24f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(0xFFFFFFFF.toInt())
-                gravity = android.view.Gravity.CENTER
+                gravity = Gravity.CENTER
             }
             val msg = TextView(this@MainActivity).apply {
-                text = "Unable to connect to your VIBE TRIBE server. Check internet or domain DNS and retry."
+                text = "Unable to connect right now. Check your internet connection and tap Retry."
                 textSize = 14f
                 setTextColor(0xFFCBD5E1.toInt())
-                gravity = android.view.Gravity.CENTER
-                setPadding(0, 24, 0, 36)
+                gravity = Gravity.CENTER
+                setPadding(0, (12 * density).toInt(), 0, (24 * density).toInt())
+            }
+            val retryBtnBg = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xFF8B5CF6.toInt(), 0xFFEC4899.toInt())
+            ).apply {
+                cornerRadius = 24f * density
             }
             val retryBtn = Button(this@MainActivity).apply {
                 text = "Retry Connection"
-                setBackgroundColor(0xFF8B5CF6.toInt())
+                background = retryBtnBg
                 setTextColor(0xFFFFFFFF.toInt())
+                isAllCaps = false
+                setPadding((28 * density).toInt(), (12 * density).toInt(), (28 * density).toInt(), (12 * density).toInt())
                 setOnClickListener {
                     warmUpAndLoad(resolveLaunchUrl(intent))
                 }
@@ -733,49 +988,130 @@ class MainActivity : AppCompatActivity() {
             addView(retryBtn)
         }
 
-        startupOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
-            setPadding(64, 64, 64, 64)
-            setBackgroundColor(0xFF0B0A1A.toInt())
+        val nebulaBackground = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xFF140B2E.toInt(), 0xFF090614.toInt(), 0xFF120826.toInt())
+        )
+
+        startupOverlay = FrameLayout(this).apply {
+            background = nebulaBackground
             visibility = View.VISIBLE
 
-            val icon = android.widget.ImageView(this@MainActivity).apply {
-                setImageResource(R.mipmap.ic_launcher)
-                val sizePx = (92 * resources.displayMetrics.density).toInt()
-                layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
-                    bottomMargin = (20 * resources.displayMetrics.density).toInt()
+            val centerLockup = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding((32 * density).toInt(), (32 * density).toInt(), (32 * density).toInt(), (32 * density).toInt())
+
+                val haloStageSize = (152 * density).toInt()
+                val iconStage = FrameLayout(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(haloStageSize, haloStageSize).apply {
+                        bottomMargin = (18 * density).toInt()
+                    }
+                }
+
+                val ring = VibeOrbitRingView(this@MainActivity).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                orbitRingView = ring
+
+                val iconFrameSize = (92 * density).toInt()
+                val iconCardBg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 24f * density
+                    setColor(0xFF0E0A1D.toInt())
+                    setStroke((1.5f * density).toInt(), 0x44FFFFFF)
+                }
+                val iconContainer = FrameLayout(this@MainActivity).apply {
+                    background = iconCardBg
+                    clipToOutline = true
+                    layoutParams = FrameLayout.LayoutParams(iconFrameSize, iconFrameSize, Gravity.CENTER)
+                    val innerPad = (3 * density).toInt()
+                    setPadding(innerPad, innerPad, innerPad, innerPad)
+
+                    val icon = ImageView(this@MainActivity).apply {
+                        setImageResource(R.mipmap.ic_launcher)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        background = GradientDrawable().apply {
+                            cornerRadius = 21f * density
+                        }
+                        clipToOutline = true
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                    addView(icon)
+                }
+
+                iconStage.addView(ring)
+                iconStage.addView(iconContainer)
+
+                val title = TextView(this@MainActivity).apply {
+                    text = "VIBE TRIBE"
+                    textSize = 28f
+                    letterSpacing = 0.06f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(0xFFFFFFFF.toInt())
+                    gravity = Gravity.CENTER
+                }
+                val subtitle = TextView(this@MainActivity).apply {
+                    text = "Your World, Your People."
+                    textSize = 14f
+                    setTextColor(0xFFF472B6.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, (6 * density).toInt(), 0, (24 * density).toInt())
+                }
+
+                val shimmerBar = VibeShimmerBarView(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        (196 * density).toInt(),
+                        (6 * density).toInt()
+                    )
+                }
+                shimmerBarView = shimmerBar
+
+                startupStatusText = TextView(this@MainActivity).apply {
+                    text = "Connecting to your vibe..."
+                    textSize = 12.5f
+                    setTextColor(0xFFC4B5FD.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, (14 * density).toInt(), 0, 0)
+                }
+
+                addView(iconStage)
+                addView(title)
+                addView(subtitle)
+                addView(shimmerBar)
+                addView(startupStatusText)
+            }
+
+            val signatureText = TextView(this@MainActivity).apply {
+                text = "CRAFTED BY SUDIP DUTTA"
+                textSize = 11f
+                letterSpacing = 0.14f
+                setTextColor(0x99C4B5FD.toInt())
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    bottomMargin = (28 * density).toInt()
                 }
             }
-            val title = TextView(this@MainActivity).apply {
-                text = "VIBE TRIBE"
-                textSize = 26f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(0xFFFFFFFF.toInt())
-                gravity = android.view.Gravity.CENTER
-            }
-            val subtitle = TextView(this@MainActivity).apply {
-                text = "Your World, Your People."
-                textSize = 14f
-                setTextColor(0xFFF472B6.toInt())
-                gravity = android.view.Gravity.CENTER
-                setPadding(0, 8, 0, 28)
-            }
-            val spinner = android.widget.ProgressBar(this@MainActivity).apply {
-                isIndeterminate = true
-            }
-            startupStatusText = TextView(this@MainActivity).apply {
-                text = "Connecting to VIBE TRIBE..."
-                textSize = 13f
-                setTextColor(0xFFC4B5FD.toInt())
-                gravity = android.view.Gravity.CENTER
-                setPadding(0, 20, 0, 0)
-            }
-            addView(icon)
-            addView(title)
-            addView(subtitle)
-            addView(spinner)
-            addView(startupStatusText)
+
+            addView(
+                centerLockup,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            addView(signatureText)
         }
 
         container.addView(
@@ -890,16 +1226,19 @@ class MainActivity : AppCompatActivity() {
                     "(function(){ try { return document.title || ''; } catch(e){ return ''; } })()"
                 ) { rawTitle ->
                     val title = rawTitle?.trim('"') ?: ""
-                    if (title.contains("Application Loading", ignoreCase = true) || title.contains("Render", ignoreCase = true)) {
-                        startupOverlay.visibility = View.VISIBLE
-                        startupStatusText.text = "Waking up VIBE TRIBE server..."
+                    val isColdBootHtml =
+                        title.contains("Application Loading", ignoreCase = true) ||
+                        (title.contains("Render", ignoreCase = true) && title.contains("loading", ignoreCase = true))
+                    if (isColdBootHtml) {
+                        showStartupOverlay("Preparing your live feed & messages...")
                         view.postDelayed({
                             if (!isDestroyedFlag) {
                                 warmUpAndLoad(url ?: resolveLaunchUrl(intent))
                             }
-                        }, 2_500L)
+                        }, 1_800L)
                     } else {
-                        startupOverlay.visibility = View.GONE
+                        startupStatusText.text = "Welcome to VIBE TRIBE"
+                        hideStartupOverlay(immediate = false)
                     }
                 }
                 super.onPageFinished(view, url)
@@ -912,7 +1251,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 swipeRefresh.isRefreshing = false
                 if (request?.isForMainFrame == true) {
-                    startupOverlay.visibility = View.GONE
+                    hideStartupOverlay(immediate = true)
                     webView.visibility = View.GONE
                     offlinePanel.visibility = View.VISIBLE
                 }
@@ -1029,6 +1368,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isDestroyedFlag = true
+        orbitRingView?.stopAnimations()
+        shimmerBarView?.stopAnimations()
         updateNativeCallState(false, false)
         super.onDestroy()
     }

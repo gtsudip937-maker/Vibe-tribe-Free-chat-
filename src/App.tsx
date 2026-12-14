@@ -142,6 +142,7 @@ export default function App() {
   // Feed & Stories state
   const [onlineCount, setOnlineCount] = useState(0);
   const [posts, setPosts] = useState<FeedPost[]>([]);
+  const [feedLoading, setFeedLoading] = useState<boolean>(true);
   const [communities, setCommunities] = useState<CommunityItem[]>([]);
   const [newFriends, setNewFriends] = useState<UserProfile[]>([]);
   const [stories, setStories] = useState<StoryItem[]>([]);
@@ -803,7 +804,7 @@ export default function App() {
     }
   }, [activeView, cameraFullscreen]);
 
-  async function refreshAll() {
+  async function refreshAll(retryOnColdStart = false) {
     try {
       const feed = await apiFetch<{
         onlineCount: number;
@@ -828,8 +829,15 @@ export default function App() {
       setPosts(mergedPosts);
       setCommunities(feed.communities);
       setNewFriends(feed.newFriends);
+      setFeedLoading(false);
     } catch {
-      // Ignore
+      if (retryOnColdStart) {
+        window.setTimeout(() => {
+          void refreshAll(false);
+        }, 1200);
+      } else {
+        setFeedLoading(false);
+      }
     }
 
     try {
@@ -972,7 +980,7 @@ export default function App() {
   const authSessionKey = currentUser?.id || token || '';
 
   useEffect(() => {
-    refreshAll();
+    void refreshAll(true);
     apiFetch<{ emailOtpConfigured: boolean; apkDownloadReady?: boolean; isApkWebView?: boolean }>(
       '/api/auth/providers'
     )
@@ -1478,7 +1486,7 @@ export default function App() {
                   {id === 'store' && <Crown className="w-3.5 h-3.5 text-amber-300" />}
                   {label}
                   {id === 'chats' && unreadChatCount > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF143C] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shadow">
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shadow">
                       {unreadChatCount > 99 ? '99+' : unreadChatCount}
                     </span>
                   )}
@@ -1503,9 +1511,9 @@ export default function App() {
                       }
                     }}
                     aria-label={`${unreadChatCount} new chat messages`}
-                    className="absolute left-1/2 -translate-x-1/2 top-full mt-2.5 z-40 px-3 py-1.5 rounded-xl bg-[#FF143C] text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_10px_28px_rgba(255,20,60,0.45)] whitespace-nowrap hover:brightness-110 transition-transform active:scale-95"
+                    className="absolute left-1/2 -translate-x-1/2 top-full mt-2.5 z-40 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_10px_28px_rgba(139,92,246,0.45)] whitespace-nowrap hover:brightness-110 transition-transform active:scale-95"
                   >
-                    <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#FF143C]" />
+                    <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#8B5CF6]" />
                     <MessageCircle className="w-3.5 h-3.5 fill-white relative z-10" />
                     <span className="tabular-nums relative z-10">{unreadChatCount}</span>
                   </button>
@@ -1631,15 +1639,15 @@ export default function App() {
                     : 'bg-white/5 hover:bg-white/10 text-slate-200'
                 }`}
               >
-                <Heart className={`w-4 h-4 ${unreadNotifs > 0 || notifOpen ? 'fill-[#FF143C] text-[#FF143C]' : ''}`} />
+                <Heart className={`w-4 h-4 ${unreadNotifs > 0 || notifOpen ? 'fill-pink-500 text-pink-400' : ''}`} />
                 {unreadNotifs > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF143C] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shadow">
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shadow">
                     {unreadNotifs > 99 ? '99+' : unreadNotifs}
                   </span>
                 )}
               </button>
 
-              {/* Instagram-style Red Social Activity Bubble Popup (Follows · Likes · Comments) */}
+              {/* Violet-Pink Social Activity Bubble Popup (Follows · Likes · Comments) */}
               {activityBubbleOpen && !notifOpen && unreadActivitySummary.total > 0 && (
                 <button
                   type="button"
@@ -1655,9 +1663,9 @@ export default function App() {
                     }
                   }}
                   aria-label="Open follow, like, and comment activity"
-                  className="absolute right-0 top-full mt-2.5 z-40 px-3.5 py-2 rounded-2xl bg-[#FF143C] text-white text-xs font-bold flex items-center gap-3 shadow-[0_10px_28px_rgba(255,20,60,0.45)] whitespace-nowrap hover:brightness-110 transition-transform active:scale-95"
+                  className="absolute right-0 top-full mt-2.5 z-40 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-bold flex items-center gap-3 shadow-[0_10px_28px_rgba(236,72,153,0.4)] whitespace-nowrap hover:brightness-110 transition-transform active:scale-95"
                 >
-                  <span className="absolute -top-1 right-3.5 w-3 h-3 rotate-45 bg-[#FF143C]" />
+                  <span className="absolute -top-1 right-3.5 w-3 h-3 rotate-45 bg-[#EC4899]" />
                   {unreadActivitySummary.follows > 0 && (
                     <span className="inline-flex items-center gap-1 relative z-10 tabular-nums">
                       <User className="w-3.5 h-3.5 fill-white" />
@@ -1712,9 +1720,10 @@ export default function App() {
                 </span>
               </button>
             ) : authRestoring ? (
-              <span className="h-9 px-3 rounded-xl bg-white/5 border border-white/10 text-xs font-medium text-slate-300 flex items-center whitespace-nowrap shrink-0">
-                ...
-              </span>
+              <span
+                aria-label="Connecting profile"
+                className="h-9 w-20 rounded-xl bg-white/10 border border-white/10 animate-pulse shrink-0"
+              />
             ) : (
               <button
                 type="button"
@@ -2058,6 +2067,7 @@ export default function App() {
             onRefresh={refreshAll}
             onNotify={notify}
             highlightedPostId={focusedHomePostId || sharedPostId}
+            isLoading={feedLoading}
             onRequireAuth={() => {
               setAuthModalTab('password');
               setAuthModalOpen(true);
@@ -2303,11 +2313,11 @@ export default function App() {
                     }
                   }}
                   aria-label={`${unreadChatCount} new chat messages`}
-                  className="absolute bottom-full mb-2.5 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-xl bg-[#FF143C] text-white text-xs font-bold flex items-center gap-1 shadow-[0_8px_22px_rgba(255,20,60,0.5)] whitespace-nowrap"
+                  className="absolute bottom-full mb-2.5 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-xs font-bold flex items-center gap-1 shadow-[0_8px_22px_rgba(139,92,246,0.45)] whitespace-nowrap"
                 >
                   <MessageCircle className="w-3.5 h-3.5 fill-white relative z-10" />
                   <span className="tabular-nums relative z-10">{unreadChatCount}</span>
-                  <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#FF143C]" />
+                  <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#EC4899]" />
                 </button>
               )}
               <button
@@ -2328,7 +2338,7 @@ export default function App() {
                     <span className="relative">
                       <Icon className={`w-5 h-5 ${active ? 'text-pink-400' : 'text-slate-400'}`} />
                       {id === 'chats' && unreadChatCount > 0 && (
-                        <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FF143C] text-[9px] font-bold text-white flex items-center justify-center tabular-nums">
+                        <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[9px] font-bold text-white flex items-center justify-center tabular-nums">
                           {unreadChatCount > 9 ? '9+' : unreadChatCount}
                         </span>
                       )}

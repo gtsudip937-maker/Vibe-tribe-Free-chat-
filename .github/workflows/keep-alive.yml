@@ -13,5 +13,7 @@ jobs:
       - name: Ping VIBE TRIBE backend
         run: |
           STATUS=$(curl -sS --retry 2 --retry-delay 5 -o /tmp/ping.json -w "%{http_code}" --max-time 60 "https://vibe-tribe-3or6.onrender.com/api/ping" || echo "000")
-          echo "Ping HTTP status: $STATUS"
+          echo "Render ping HTTP status: $STATUS"
           cat /tmp/ping.json || true
+          DOMAIN_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 "https://vibetribeofficial.in/api/ping" || echo "000")
+          echo "Custom domain ping HTTP status: $DOMAIN_STATUS"

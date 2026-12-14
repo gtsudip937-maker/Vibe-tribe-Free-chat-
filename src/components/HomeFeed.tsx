@@ -19,6 +19,7 @@ import {
   Check,
   AtSign,
   PlusCircle,
+  Sparkles,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import { formatSongLabel } from '../lib/music';
@@ -59,6 +60,7 @@ interface HomeFeedProps {
   onNotify: (msg: string) => void;
   onRequireAuth: () => void;
   highlightedPostId?: string | null;
+  isLoading?: boolean;
 }
 
 const INTEREST_TOPICS = [
@@ -90,6 +92,7 @@ export function HomeFeed({
   onNotify,
   onRequireAuth,
   highlightedPostId,
+  isLoading = false,
 }: HomeFeedProps) {
   const [selectedInterest, setSelectedInterest] = useState('All Vibes');
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
@@ -376,7 +379,38 @@ export function HomeFeed({
 
         {/* Full Instagram-Style Trending Feed Immediately Below Stories */}
         <section className="space-y-5">
-          {filteredPosts.length === 0 ? (
+          {filteredPosts.length === 0 && isLoading ? (
+            <div data-testid="feed-loading-skeletons" className="space-y-5">
+              {[0, 1].map((idx) => (
+                <div
+                  key={idx}
+                  className="-mx-4 sm:mx-0 sm:rounded-3xl bg-[#131026] border-y sm:border border-white/10 overflow-hidden shadow-lg p-4 sm:p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full bg-white/10 animate-pulse" />
+                      <div className="space-y-1.5">
+                        <div className="w-28 h-3 rounded-full bg-white/15 animate-pulse" />
+                        <div className="w-20 h-2.5 rounded-full bg-white/10 animate-pulse" />
+                      </div>
+                    </div>
+                    <div className="w-16 h-7 rounded-xl bg-white/10 animate-pulse" />
+                  </div>
+                  <div className="h-64 sm:h-72 rounded-2xl bg-gradient-to-br from-white/5 via-violet-500/10 to-pink-500/5 animate-pulse flex flex-col items-center justify-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#8B5CF6]/40 to-[#EC4899]/40 flex items-center justify-center animate-pulse">
+                      <Sparkles className="w-5 h-5 text-violet-200/80" />
+                    </div>
+                    <div className="w-36 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] animate-vibe-progress" />
+                    </div>
+                    <p className="text-xs font-medium text-violet-200/75">
+                      Loading your live feed...
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredPosts.length === 0 ? (
             <div className="rounded-3xl bg-[#131026] border border-white/10 p-8 text-center">
               <p className="text-sm text-slate-300">No posts match this interest filter yet.</p>
             </div>

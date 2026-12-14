@@ -16,8 +16,8 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #F6F7FB;
-    color: #0B1026;
+    background-color: #0B0A1A;
+    color: #ffffff;
   }
 
   h1, h2, h3, .font-display {
@@ -57,6 +57,46 @@
   }
 }
 
+@keyframes vibe-orbit-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes vibe-progress-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes vibe-halo-pulse {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+@keyframes vibe-reveal {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .animate-vibe-wave {
   animation: vibe-wave 6s ease-in-out infinite;
 }
@@ -70,10 +110,30 @@
   animation: vibe-frame-shimmer 4s ease infinite;
 }
 
+.animate-vibe-orbit {
+  animation: vibe-orbit-spin 3.2s linear infinite;
+}
+
+.animate-vibe-progress {
+  animation: vibe-progress-sweep 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-vibe-halo {
+  animation: vibe-halo-pulse 2.8s ease-in-out infinite;
+}
+
+.animate-vibe-reveal {
+  animation: vibe-reveal 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-vibe-wave,
   .animate-vibe-float,
-  .animate-vibe-shimmer {
+  .animate-vibe-shimmer,
+  .animate-vibe-orbit,
+  .animate-vibe-progress,
+  .animate-vibe-halo,
+  .animate-vibe-reveal {
     animation: none !important;
   }
 }
