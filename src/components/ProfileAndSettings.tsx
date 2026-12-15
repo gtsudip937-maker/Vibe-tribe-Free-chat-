@@ -12,6 +12,8 @@ import {
   Heart,
   LayoutGrid,
   Link2,
+  Lock,
+  Megaphone,
   Menu,
   MessageCircle,
   Music2,
@@ -19,6 +21,7 @@ import {
   Plus,
   RotateCw,
   Share2,
+  ShieldCheck,
   Trash2,
   TrendingUp,
   Wand2,
@@ -44,6 +47,14 @@ import {
 import { ProfileSettingsDrawer } from './ProfileSettingsDrawer';
 import { FollowConnectionsModal } from './FollowConnectionsModal';
 import { registerChildBackHandler } from '../lib/backNavigation';
+import {
+  canCreatePromotionReel,
+  getPromoReelEligibility,
+  sanitizePromoLabel,
+  validatePromotionLink,
+} from '../lib/promoReels';
+import { PromotionReelControls } from './PromotionReelControls';
+import { PromotionProductCta, PromotionReelBadge } from './PromotionProductCta';
 
 interface ProfileAndSettingsProps {
   t: TranslationKeys;
@@ -124,6 +135,11 @@ export function ProfileAndSettings({
   const [selectedPost, setSelectedPost] = useState<FeedPost | null>(null);
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const [promoEditorOpen, setPromoEditorOpen] = useState(false);
+  const [promoDraftEnabled, setPromoDraftEnabled] = useState(false);
+  const [promoDraftUrl, setPromoDraftUrl] = useState('');
+  const [promoDraftLabel, setPromoDraftLabel] = useState('Shop Product');
+  const [savingPromo, setSavingPromo] = useState(false);
 
   // Edit Profile fields
   const [displayName, setDisplayName] = useState(currentUser?.displayName || '');
@@ -242,6 +258,20 @@ export function ProfileAndSettings({
     () => (selectedPost ? visiblePosts.findIndex((p) => p.id === selectedPost.id) : -1),
     [selectedPost, visiblePosts]
   );
+
+  const promoEligibility = useMemo(
+    () => getPromoReelEligibility(currentUser),
+    [currentUser]
+  );
+
+  useEffect(() => {
+    setPromoEditorOpen(false);
+    if (selectedPost) {
+      setPromoDraftEnabled(Boolean(selectedPost.isPromotion && selectedPost.promoUrl));
+      setPromoDraftUrl(selectedPost.promoUrl || '');
+      setPromoDraftLabel(selectedPost.promoLabel || 'Shop Product');
+    }
+  }, [selectedPost?.id]);
 
   function openDirectStoryGallery() {
     onOpenCreateStory?.();
@@ -401,6 +431,65 @@ export function ProfileAndSettings({
       onNotify(err instanceof Error ? err.message : 'Unable to delete');
     } finally {
       setDeletingPostId(null);
+    }
+  }
+
+  async function handleSavePostPromotion(post: FeedPost) {
+    if (!currentUser) return;
+    const isReelItem = Boolean(post.isReel || post.mediaType === 'video');
+    if (!isReelItem) {
+      onNotify('Product links are supported on Reels only.');
+      return;
+    }
+
+    if (promoDraftEnabled) {
+      if (!canCreatePromotionReel(currentUser)) {
+        onNotify('Promotion Reels unlock at 1,000 followers (always active for Admin).');
+        return;
+      }
+      const linkCheck = validatePromotionLink(promoDraftUrl);
+      if (!linkCheck.valid) {
+        onNotify(linkCheck.error || 'Enter a valid product link.');
+        return;
+      }
+    }
+
+    setSavingPromo(true);
+    try {
+      const updated = await apiFetch<{
+        id: string;
+        isPromotion: boolean;
+        promoUrl: string;
+        promoLabel: string;
+      }>(`/api/social/posts/${post.id}/promotion`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          isPromotion: promoDraftEnabled,
+          promoUrl: promoDraftEnabled ? promoDraftUrl.trim() : '',
+          promoLabel: promoDraftEnabled ? sanitizePromoLabel(promoDraftLabel) : '',
+        }),
+      });
+      setSelectedPost((prev) =>
+        prev && prev.id === post.id
+          ? {
+              ...prev,
+              isPromotion: updated.isPromotion,
+              promoUrl: updated.promoUrl,
+              promoLabel: updated.promoLabel,
+            }
+          : prev
+      );
+      setPromoEditorOpen(false);
+      onNotify(
+        updated.isPromotion
+          ? 'Promotion product link saved to Reel!'
+          : 'Promotion product link removed from Reel.'
+      );
+      onRefreshPosts?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update Promotion Reel');
+    } finally {
+      setSavingPromo(false);
     }
   }
 
@@ -1075,6 +1164,46 @@ export function ProfileAndSettings({
                 {userPosts.length} Posts · {reelsCount} Reels · {photosCount} Photos
               </span>
             </div>
+
+            <div
+              data-testid="dashboard-promo-eligibility"
+              className="rounded-2xl bg-[#0B0918] border border-white/10 p-3.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <Megaphone className="w-3.5 h-3.5 text-amber-300" />
+                  Promotion Reels (Product Link)
+                </span>
+                {promoEligibility.isAdmin ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-semibold text-emerald-200">
+                    <ShieldCheck className="w-3 h-3" />
+                    Admin Always Active
+                  </span>
+                ) : promoEligibility.eligible ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-semibold text-emerald-200">
+                    Unlocked (1,000+ Followers)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-semibold text-amber-200 tabular-nums">
+                    <Lock className="w-3 h-3" />
+                    {promoEligibility.followersCount.toLocaleString()} / {promoEligibility.requiredFollowers.toLocaleString()}
+                  </span>
+                )}
+              </div>
+              {!promoEligibility.eligible && (
+                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-amber-400 to-pink-500"
+                    style={{ width: `${Math.max(4, promoEligibility.progressPct)}%` }}
+                  />
+                </div>
+              )}
+              <p className="text-[11px] text-slate-400 leading-snug">
+                {promoEligibility.eligible
+                  ? 'You can attach any product or store link directly on Reels from Reels Studio or any Reel viewer.'
+                  : `${promoEligibility.remainingFollowers.toLocaleString()} more followers needed to unlock product links on Reels (Admin stays always active).`}
+              </p>
+            </div>
           </div>
         </div>
       )}
@@ -1112,8 +1241,9 @@ export function ProfileAndSettings({
                 frame={currentUser.profileFrame}
               />
               <div className="min-w-0">
-                <p className="text-xs sm:text-sm font-bold text-white truncate">
-                  @{currentUser.username}
+                <p className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5 truncate">
+                  <span className="truncate">@{currentUser.username}</span>
+                  {selectedPost.isPromotion && selectedPost.promoUrl && <PromotionReelBadge />}
                 </p>
                 <p className="text-[11px] text-slate-400 truncate tabular-nums">
                   {selectedPost.isReel || selectedPost.mediaType === 'video' ? 'Reel' : 'Post'}
@@ -1247,7 +1377,7 @@ export function ProfileAndSettings({
             style={{ paddingBottom: 'max(0.85rem, var(--vt-safe-bottom))' }}
             className="px-4 sm:px-6 pt-3 border-t border-white/10 bg-[#0A0817]/95 space-y-2 shrink-0"
           >
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-5 text-xs sm:text-sm text-slate-200 tabular-nums">
                 <span className="inline-flex items-center gap-1.5">
                   <Eye className="w-4 h-4 text-emerald-300" />
@@ -1262,7 +1392,67 @@ export function ProfileAndSettings({
                   {selectedPost.commentsCount} comments
                 </span>
               </div>
+
+              {(selectedPost.isReel || selectedPost.mediaType === 'video') &&
+                (currentUser.id === selectedPost.userId || currentUser.role === 'owner') && (
+                  <button
+                    type="button"
+                    data-testid="profile-reel-promo-edit-btn"
+                    onClick={() => setPromoEditorOpen((v) => !v)}
+                    className="min-h-[34px] px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[11px] font-semibold text-amber-200 inline-flex items-center gap-1.5"
+                  >
+                    <Megaphone className="w-3.5 h-3.5" />
+                    {promoEditorOpen
+                      ? 'Close Promo'
+                      : selectedPost.isPromotion && selectedPost.promoUrl
+                        ? 'Edit Promo Link'
+                        : 'Add Product Link'}
+                  </button>
+                )}
             </div>
+
+            {selectedPost.isPromotion && selectedPost.promoUrl && (
+              <PromotionProductCta
+                promoUrl={selectedPost.promoUrl}
+                promoLabel={selectedPost.promoLabel}
+                variant="compact"
+              />
+            )}
+
+            {promoEditorOpen && (selectedPost.isReel || selectedPost.mediaType === 'video') && (
+              <div className="pt-1 space-y-2 max-h-[38dvh] overflow-y-auto">
+                <PromotionReelControls
+                  currentUser={currentUser}
+                  isPromotion={promoDraftEnabled}
+                  promoUrl={promoDraftUrl}
+                  promoLabel={promoDraftLabel}
+                  onTogglePromotion={setPromoDraftEnabled}
+                  onChangePromoUrl={setPromoDraftUrl}
+                  onChangePromoLabel={setPromoDraftLabel}
+                  idPrefix="profile-post-promo"
+                />
+                {promoEligibility.eligible && (
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPromoEditorOpen(false)}
+                      className="min-h-[36px] px-3 rounded-xl bg-white/10 text-xs text-slate-200"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingPromo}
+                      onClick={() => void handleSavePostPromotion(selectedPost)}
+                      className="min-h-[36px] px-4 rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {savingPromo ? 'Saving...' : 'Save Promo Link'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {selectedPost.caption && selectedPost.mediaUrl && (
               <p className="text-xs sm:text-sm text-slate-200 max-h-24 overflow-y-auto leading-relaxed">
                 <span className="font-semibold text-white mr-1.5">@{currentUser.username}</span>

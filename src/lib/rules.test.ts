@@ -68,6 +68,9 @@ import {
 import {
   NICKNAME_DESIGNS,
   UNICODE_FONT_STYLES,
+  applyNicknameCase,
+  applyNicknameSpacer,
+  buildCustomNickname,
   transformNicknameText,
   validateCustomNickname,
 } from './nicknames';
@@ -1047,4 +1050,37 @@ test('calling overlay clears mobile status bar, minimizes on back instead of cut
   );
 });
 
+test('custom nickname builder applies case, letter spacing, Unicode fonts, prefix/suffix, and enforces 48-char cap', () => {
+  assert.equal(applyNicknameCase('sudip dutta', 'upper'), 'SUDIP DUTTA');
+  assert.equal(applyNicknameCase('SUDIP DUTTA', 'lower'), 'sudip dutta');
+  assert.equal(applyNicknameCase('sudip dutta', 'title'), 'Sudip Dutta');
+  assert.equal(applyNicknameCase('SuDiP', 'normal'), 'SuDiP');
 
+  assert.equal(applyNicknameSpacer('Vibe', 'none'), 'Vibe');
+  assert.equal(applyNicknameSpacer('Vibe', 'dot'), 'V·i·b·e');
+  assert.equal(applyNicknameSpacer('Vibe', 'star'), 'V✦i✦b✦e');
+  assert.equal(applyNicknameSpacer('Vibe', 'dash'), 'V•i•b•e');
+  assert.equal(applyNicknameSpacer('Vibe', 'space'), 'V i b e');
+
+  const styled = buildCustomNickname({
+    baseText: 'sudip',
+    styleId: 'bold-sans',
+    prefix: '♛ ',
+    suffix: ' ✨',
+    caseMode: 'upper',
+    spacerMode: 'dot',
+  });
+  assert.ok(styled.startsWith('♛ '));
+  assert.ok(styled.endsWith(' ✨'));
+  assert.ok(styled.includes('·'));
+  assert.ok(styled.length <= 48);
+
+  const clamped = buildCustomNickname({
+    baseText: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ12',
+    styleId: 'classic',
+    prefix: '꧁꧁꧁꧁꧁',
+    suffix: '꧂꧂꧂꧂꧂',
+    spacerMode: 'star',
+  });
+  assert.ok(clamped.length <= 48);
+});

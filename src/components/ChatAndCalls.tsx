@@ -325,6 +325,8 @@ export function ChatAndCalls({
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
   const [newGroupEmoji, setNewGroupEmoji] = useState('💬');
+  const [newGroupIconUrl, setNewGroupIconUrl] = useState('');
+  const [newGroupDpUploading, setNewGroupDpUploading] = useState(false);
   const [newGroupThemeId, setNewGroupThemeId] = useState('dark-premium');
   const [newGroupMemberIds, setNewGroupMemberIds] = useState<string[]>([]);
   const [groupFriendCandidates, setGroupFriendCandidates] = useState<UserProfile[]>([]);
@@ -335,12 +337,19 @@ export function ChatAndCalls({
   const [editGroupName, setEditGroupName] = useState('');
   const [editGroupDesc, setEditGroupDesc] = useState('');
   const [editGroupEmoji, setEditGroupEmoji] = useState('💬');
+  const [editGroupIconUrl, setEditGroupIconUrl] = useState('');
+  const [editGroupDpUploading, setEditGroupDpUploading] = useState(false);
+  const [editGroupWallUploading, setEditGroupWallUploading] = useState(false);
   const [editGroupAnnouncement, setEditGroupAnnouncement] = useState('');
   const [editGroupThemeId, setEditGroupThemeId] = useState('dark-premium');
   const [editGroupWallpaper, setEditGroupWallpaper] = useState('');
   const [editGroupBgColor, setEditGroupBgColor] = useState('#0B0F1E');
   const [addMemberHandle, setAddMemberHandle] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
+
+  const newGroupDpInputRef = useRef<HTMLInputElement | null>(null);
+  const editGroupDpInputRef = useRef<HTMLInputElement | null>(null);
+  const editGroupWallInputRef = useRef<HTMLInputElement | null>(null);
 
   // GIF, Meme & Emoji Picker + Location Share + Full-Screen Lightbox + Voice Note state
   const [mediaPickerTarget, setMediaPickerTarget] = useState<{
@@ -567,6 +576,7 @@ export function ChatAndCalls({
       setEditGroupName(res.group.name);
       setEditGroupDesc(res.group.description || '');
       setEditGroupEmoji(res.group.emoji || '💬');
+      setEditGroupIconUrl(res.group.iconUrl || '');
       setEditGroupAnnouncement(res.group.announcement || '');
       setEditGroupThemeId(res.group.themeId || 'dark-premium');
       setEditGroupWallpaper(res.group.wallpaperUrl || '');
@@ -1651,6 +1661,43 @@ export function ChatAndCalls({
     setGroupSettingsOpen(false);
   }
 
+  async function handleUploadGroupImage(
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: 'new-dp' | 'edit-dp' | 'edit-wall'
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onNotify('Please select a photo from your gallery.');
+      return;
+    }
+    if (target === 'new-dp') setNewGroupDpUploading(true);
+    if (target === 'edit-dp') setEditGroupDpUploading(true);
+    if (target === 'edit-wall') setEditGroupWallUploading(true);
+    try {
+      const up = await uploadFilesToCloud([file], 'gallery', 'public');
+      const url = up.items[0]?.url;
+      if (!url) throw new Error('Upload failed');
+      if (target === 'new-dp') {
+        setNewGroupIconUrl(url);
+        onNotify('Group DP added from gallery!');
+      } else if (target === 'edit-dp') {
+        setEditGroupIconUrl(url);
+        onNotify('Group DP ready — tap Save & Sync Group to apply.');
+      } else {
+        setEditGroupWallpaper(url);
+        onNotify('Group wallpaper ready — tap Save & Sync Group to apply.');
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to upload photo');
+    } finally {
+      if (target === 'new-dp') setNewGroupDpUploading(false);
+      if (target === 'edit-dp') setEditGroupDpUploading(false);
+      if (target === 'edit-wall') setEditGroupWallUploading(false);
+    }
+  }
+
   async function handleCreateGroup(e: React.FormEvent) {
     e.preventDefault();
     if (!currentUser) return;
@@ -1670,6 +1717,7 @@ export function ChatAndCalls({
           name: newGroupName.trim(),
           description: newGroupDesc.trim(),
           emoji: newGroupEmoji.trim() || '💬',
+          iconUrl: newGroupIconUrl.trim(),
           themeId: newGroupThemeId,
           memberIds: newGroupMemberIds,
         }),
@@ -1677,6 +1725,7 @@ export function ChatAndCalls({
       setCreateGroupOpen(false);
       setNewGroupName('');
       setNewGroupDesc('');
+      setNewGroupIconUrl('');
       setNewGroupMemberIds([]);
       await loadGroups();
       setChatTab('groups');
@@ -1771,6 +1820,7 @@ export function ChatAndCalls({
           name: editGroupName.trim(),
           description: editGroupDesc.trim(),
           emoji: editGroupEmoji.trim() || '💬',
+          iconUrl: editGroupIconUrl.trim(),
           announcement: editGroupAnnouncement.trim(),
           themeId: editGroupThemeId,
           wallpaperUrl: editGroupWallpaper.trim(),
@@ -1780,7 +1830,7 @@ export function ChatAndCalls({
       await loadGroupDetail(activeGroupId);
       await loadGroups();
       setGroupSettingsOpen(false);
-      onNotify('Group settings & live theme synced for all members!');
+      onNotify('Group settings, DP & theme synced for all members!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to update group settings');
     } finally {
@@ -2058,12 +2108,28 @@ export function ChatAndCalls({
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          style={{ background: themeObj.ownBubbleBg }}
-                          className="w-11 h-11 rounded-full flex items-center justify-center text-lg shrink-0 shadow"
-                        >
-                          {g.emoji || themeObj.badgeEmoji}
-                        </span>
+                        {g.iconUrl ? (
+                          <div className="relative w-11 h-11 shrink-0">
+                            <img
+                              src={g.iconUrl}
+                              alt={g.name}
+                              className="w-11 h-11 rounded-full object-cover border border-white/20 shadow"
+                            />
+                            <span
+                              style={{ background: g.bgColor && g.bgColor !== '#0B0F1E' ? g.bgColor : themeObj.ownBubbleBg }}
+                              className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] border border-[#0E0C20]"
+                            >
+                              {g.emoji || themeObj.badgeEmoji}
+                            </span>
+                          </div>
+                        ) : (
+                          <span
+                            style={{ background: g.bgColor && g.bgColor !== '#0B0F1E' ? g.bgColor : themeObj.ownBubbleBg }}
+                            className="w-11 h-11 rounded-full flex items-center justify-center text-lg shrink-0 shadow"
+                          >
+                            {g.emoji || themeObj.badgeEmoji}
+                          </span>
+                        )}
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
                             <span className="truncate">{g.name}</span>
@@ -2076,7 +2142,7 @@ export function ChatAndCalls({
                           <p className="text-xs text-slate-400 truncate mt-0.5">
                             {g.lastMessage
                               ? `${g.lastMessage.senderName}: ${g.lastMessage.text}`
-                              : `${g.membersCount} members · ${themeObj.name}`}
+                              : g.description || `${g.membersCount} members · ${themeObj.name}`}
                           </p>
                         </div>
                       </div>
@@ -2216,12 +2282,21 @@ export function ChatAndCalls({
           }`}
         >
           {chatTab === 'groups' && activeGroup ? (
+            (() => {
+              const previewWallpaper = groupSettingsOpen ? editGroupWallpaper : activeGroup.wallpaperUrl;
+              const previewDp = groupSettingsOpen ? editGroupIconUrl : activeGroup.iconUrl;
+              const previewBg = groupSettingsOpen ? editGroupBgColor : activeGroup.bgColor;
+              const previewEmoji = groupSettingsOpen ? editGroupEmoji : activeGroup.emoji;
+              const resolvedBackground = previewWallpaper
+                ? `linear-gradient(rgba(8,6,18,0.68), rgba(8,6,18,0.82)), url(${previewWallpaper}) center/cover`
+                : previewBg && previewBg !== '#0B0F1E' && activeGroupTheme.id === 'dark-premium'
+                  ? `radial-gradient(circle at top right, ${previewBg}e6, #080614 75%)`
+                  : activeGroupTheme.bgGradient;
+              return (
             <div
               className="flex-1 h-full flex flex-col min-h-0"
               style={{
-                background: activeGroup.wallpaperUrl
-                  ? `linear-gradient(rgba(8,6,18,0.72), rgba(8,6,18,0.82)), url(${activeGroup.wallpaperUrl}) center/cover`
-                  : activeGroupTheme.bgGradient,
+                background: resolvedBackground,
                 color: activeGroupTheme.textColor,
               }}
             >
@@ -2242,18 +2317,34 @@ export function ChatAndCalls({
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </button>
-                  <span
-                    style={{ background: activeGroupTheme.ownBubbleBg }}
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-lg shrink-0"
-                  >
-                    {activeGroup.emoji || activeGroupTheme.badgeEmoji}
-                  </span>
+                  {previewDp ? (
+                    <div className="relative w-10 h-10 shrink-0">
+                      <img
+                        src={previewDp}
+                        alt={activeGroup.name}
+                        className="w-10 h-10 rounded-full object-cover border border-white/25"
+                      />
+                      <span
+                        style={{ background: previewBg && previewBg !== '#0B0F1E' ? previewBg : activeGroupTheme.ownBubbleBg }}
+                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center text-[9px] border border-[#0B0A1A]"
+                      >
+                        {previewEmoji || activeGroupTheme.badgeEmoji}
+                      </span>
+                    </div>
+                  ) : (
+                    <span
+                      style={{ background: previewBg && previewBg !== '#0B0F1E' ? previewBg : activeGroupTheme.ownBubbleBg }}
+                      className="w-10 h-10 rounded-full flex items-center justify-center text-lg shrink-0"
+                    >
+                      {previewEmoji || activeGroupTheme.badgeEmoji}
+                    </span>
+                  )}
                   <div className="min-w-0">
                     <p className="text-sm sm:text-base font-semibold text-white truncate">
                       {activeGroup.name}
                     </p>
                     <p className="text-[11px] text-slate-300 truncate">
-                      {activeGroup.membersCount} members · {activeGroupTheme.name} Theme
+                      {activeGroup.membersCount} members · {activeGroup.description || `${activeGroupTheme.name} Theme`}
                     </p>
                   </div>
                 </div>
@@ -2270,11 +2361,12 @@ export function ChatAndCalls({
                   ) : (
                     <button
                       type="button"
+                      data-testid="group-customize-btn"
                       onClick={() => setGroupSettingsOpen((o) => !o)}
                       className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5"
                     >
                       <Palette className="w-4 h-4" />
-                      <span className="hidden sm:inline">Themes &amp; Info</span>
+                      <span className="hidden sm:inline">Customize</span>
                     </button>
                   )}
                 </div>
@@ -2288,13 +2380,13 @@ export function ChatAndCalls({
                 </div>
               )}
 
-              {/* Group Settings & 30-Theme Drawer */}
+              {/* Group Customization Drawer (DP, Wallpaper, Info, Members & 30 Themes) */}
               {groupSettingsOpen && (
-                <div className="p-4 sm:p-5 bg-[#120E24]/95 border-b border-white/15 max-h-[60vh] overflow-y-auto space-y-4">
+                <div className="p-4 sm:p-5 bg-[#120E24]/95 border-b border-white/15 max-h-[68vh] overflow-y-auto space-y-4">
                   <div className="flex items-center justify-between">
                     <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
                       <Palette className="w-4 h-4 text-pink-300" />
-                      30 Group Chat Themes &amp; Members
+                      Customize Group, DP &amp; 30 Themes
                       {!canEditGroupSettings(activeGroup.myRole) && (
                         <span className="text-[11px] font-normal text-amber-300">(Admin-only edit)</span>
                       )}
@@ -2352,6 +2444,60 @@ export function ChatAndCalls({
                       </form>
 
                       <form onSubmit={handleSaveGroupSettings} className="space-y-3">
+                        {/* Group DP Upload from Phone/Gallery */}
+                        <div className="p-3 rounded-2xl bg-[#0B0918] border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            {editGroupIconUrl ? (
+                              <img
+                                src={editGroupIconUrl}
+                                alt="Group DP preview"
+                                className="w-12 h-12 rounded-full object-cover border border-violet-400/50 shrink-0"
+                              />
+                            ) : (
+                              <span
+                                style={{ background: activeGroupTheme.ownBubbleBg }}
+                                className="w-12 h-12 rounded-full flex items-center justify-center text-xl shrink-0"
+                              >
+                                {editGroupEmoji || '💬'}
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-white">Group Profile Photo (DP)</p>
+                              <p className="text-[11px] text-slate-400 truncate">
+                                Pick any photo from your gallery
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <input
+                              ref={editGroupDpInputRef}
+                              type="file"
+                              accept="image/*"
+                              data-testid="edit-group-dp-input"
+                              className="hidden"
+                              onChange={(e) => handleUploadGroupImage(e, 'edit-dp')}
+                            />
+                            <button
+                              type="button"
+                              disabled={editGroupDpUploading}
+                              onClick={() => editGroupDpInputRef.current?.click()}
+                              className="h-8 px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-xs font-semibold text-violet-100 flex items-center gap-1.5"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              {editGroupDpUploading ? 'Uploading...' : 'Gallery DP'}
+                            </button>
+                            {editGroupIconUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setEditGroupIconUrl('')}
+                                className="h-8 px-2.5 rounded-xl bg-white/5 hover:bg-white/15 text-[11px] text-slate-300"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <input
                             type="text"
@@ -2366,9 +2512,37 @@ export function ChatAndCalls({
                             onChange={(e) => setEditGroupEmoji(e.target.value)}
                             placeholder="Emoji"
                             maxLength={6}
-                            className="h-9 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                            className="h-9 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white text-center"
                           />
                         </div>
+
+                        {/* Quick Emoji Chips */}
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                          {['💬', '🔥', '👑', '🎧', '🎮', '✨', '💎', '🖤', '🚀', '🌸'].map((em) => (
+                            <button
+                              key={`edit-em-${em}`}
+                              type="button"
+                              onClick={() => setEditGroupEmoji(em)}
+                              className={`min-w-[32px] h-8 px-2 rounded-lg text-sm border transition-colors ${
+                                editGroupEmoji === em
+                                  ? 'bg-pink-500/25 border-pink-400'
+                                  : 'bg-[#0B0918] border-white/10 hover:bg-white/10'
+                              }`}
+                            >
+                              {em}
+                            </button>
+                          ))}
+                        </div>
+
+                        <input
+                          type="text"
+                          value={editGroupDesc}
+                          onChange={(e) => setEditGroupDesc(e.target.value)}
+                          placeholder="Group bio / description..."
+                          maxLength={240}
+                          className="w-full h-9 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
+                        />
+
                         <input
                           type="text"
                           value={editGroupAnnouncement}
@@ -2376,6 +2550,83 @@ export function ChatAndCalls({
                           placeholder="Pinned announcement message..."
                           className="w-full h-9 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
                         />
+
+                        {/* Group Chat Wallpaper from Gallery + Accent Color */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div className="p-2.5 rounded-2xl bg-[#0B0918] border border-white/10 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {editGroupWallpaper ? (
+                                <img
+                                  src={editGroupWallpaper}
+                                  alt="Wallpaper preview"
+                                  className="w-9 h-9 rounded-lg object-cover border border-white/15 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-9 h-9 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
+                                  <ImageIcon className="w-4 h-4 text-slate-400" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-semibold text-white truncate">Chat Wallpaper</p>
+                                <p className="text-[10px] text-slate-400 truncate">
+                                  {editGroupWallpaper ? 'Custom photo set' : 'Using theme background'}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                ref={editGroupWallInputRef}
+                                type="file"
+                                accept="image/*"
+                                data-testid="edit-group-wallpaper-input"
+                                className="hidden"
+                                onChange={(e) => handleUploadGroupImage(e, 'edit-wall')}
+                              />
+                              <button
+                                type="button"
+                                disabled={editGroupWallUploading}
+                                onClick={() => editGroupWallInputRef.current?.click()}
+                                className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white"
+                              >
+                                {editGroupWallUploading ? '...' : 'Gallery'}
+                              </button>
+                              {editGroupWallpaper && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditGroupWallpaper('')}
+                                  className="h-8 px-2 rounded-lg bg-white/5 hover:bg-white/15 text-[11px] text-slate-300"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="p-2.5 rounded-2xl bg-[#0B0918] border border-white/10 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-200 shrink-0">Accent Color</span>
+                            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                              {['#0B0F1E', '#4C1D95', '#831843', '#064E3B', '#1E3A8A', '#7C2D12'].map((hex) => (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  aria-label={`Set group accent color ${hex}`}
+                                  onClick={() => setEditGroupBgColor(hex)}
+                                  style={{ backgroundColor: hex }}
+                                  className={`w-5 h-5 rounded-full border ${
+                                    editGroupBgColor === hex ? 'border-white ring-2 ring-pink-400/60' : 'border-white/25'
+                                  }`}
+                                />
+                              ))}
+                              <input
+                                type="color"
+                                aria-label="Custom group color picker"
+                                value={editGroupBgColor || '#0B0F1E'}
+                                onChange={(e) => setEditGroupBgColor(e.target.value)}
+                                className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 p-0"
+                              />
+                            </div>
+                          </div>
+                        </div>
 
                         <div>
                           <p className="text-[11px] font-semibold text-violet-300 mb-1.5">
@@ -2420,7 +2671,7 @@ export function ChatAndCalls({
                           disabled={savingGroup}
                           className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white"
                         >
-                          {savingGroup ? 'Syncing Theme...' : 'Save & Sync Group Theme'}
+                          {savingGroup ? 'Saving...' : 'Save & Sync Group'}
                         </button>
                       </form>
                     </>
@@ -2814,6 +3065,8 @@ export function ChatAndCalls({
                 </form>
               )}
             </div>
+              );
+            })()
           ) : activePeer ? (
             <>
               {/* Sticky Thread Header */}
@@ -3363,7 +3616,7 @@ export function ChatAndCalls({
         >
           <form
             onSubmit={handleCreateGroup}
-            className="w-full max-w-md rounded-3xl bg-[#141028] border border-violet-400/30 p-6 text-white space-y-4"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-[#141028] border border-violet-400/30 p-6 text-white space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold">Create VIBE TRIBE Group</h3>
@@ -3376,6 +3629,56 @@ export function ChatAndCalls({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Group DP from Gallery */}
+            <div className="p-3 rounded-2xl bg-[#0B0918] border border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {newGroupIconUrl ? (
+                  <img
+                    src={newGroupIconUrl}
+                    alt="New group DP"
+                    className="w-12 h-12 rounded-full object-cover border border-violet-400/50 shrink-0"
+                  />
+                ) : (
+                  <span className="w-12 h-12 rounded-full bg-gradient-to-br from-violet-500/40 to-pink-500/40 flex items-center justify-center text-xl shrink-0">
+                    {newGroupEmoji || '💬'}
+                  </span>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white">Group DP Photo</p>
+                  <p className="text-[11px] text-slate-400 truncate">Add photo from your gallery</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <input
+                  ref={newGroupDpInputRef}
+                  type="file"
+                  accept="image/*"
+                  data-testid="new-group-dp-input"
+                  className="hidden"
+                  onChange={(e) => handleUploadGroupImage(e, 'new-dp')}
+                />
+                <button
+                  type="button"
+                  disabled={newGroupDpUploading}
+                  onClick={() => newGroupDpInputRef.current?.click()}
+                  className="h-9 px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-xs font-semibold text-violet-100 flex items-center gap-1.5"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  {newGroupDpUploading ? 'Uploading...' : 'Gallery'}
+                </button>
+                {newGroupIconUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setNewGroupIconUrl('')}
+                    className="h-9 px-2.5 rounded-xl bg-white/5 hover:bg-white/15 text-[11px] text-slate-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div className="grid grid-cols-4 gap-2">
               <input
                 type="text"
@@ -3394,6 +3697,24 @@ export function ChatAndCalls({
                 className="h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-center text-sm text-white"
               />
             </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {['💬', '🔥', '👑', '🎧', '🎮', '✨', '💎', '🖤', '🚀', '🌸'].map((em) => (
+                <button
+                  key={`new-em-${em}`}
+                  type="button"
+                  onClick={() => setNewGroupEmoji(em)}
+                  className={`min-w-[32px] h-8 px-2 rounded-lg text-sm border transition-colors ${
+                    newGroupEmoji === em
+                      ? 'bg-pink-500/25 border-pink-400'
+                      : 'bg-[#0B0918] border-white/10 hover:bg-white/10'
+                  }`}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+
             <input
               type="text"
               value={newGroupDesc}

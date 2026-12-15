@@ -58,7 +58,7 @@ export function CreateMediaGalleryModal({
 }: CreateMediaGalleryModalProps) {
   const [format, setFormat] = useState<CreateFormat>(initialFormat);
   const [filterTab, setFilterTab] = useState<GalleryFilterTab>(
-    initialFormat === 'reel' ? 'videos' : 'all'
+    initialFormat === 'reel' ? 'videos' : 'photos'
   );
   const [deviceItems, setDeviceItems] = useState<CreateGalleryItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
@@ -70,7 +70,7 @@ export function CreateMediaGalleryModal({
   useEffect(() => {
     if (!open) return;
     setFormat(initialFormat);
-    setFilterTab(initialFormat === 'reel' ? 'videos' : 'all');
+    setFilterTab(initialFormat === 'reel' ? 'videos' : 'photos');
   }, [open, initialFormat]);
 
   useEffect(() => {
@@ -99,10 +99,10 @@ export function CreateMediaGalleryModal({
       buildUnifiedGalleryItems({
         deviceItems,
         userPosts,
-        allPosts: posts,
+        allPosts: [],
         starterItems: STARTER_GALLERY_MEDIA,
       }),
-    [deviceItems, userPosts, posts]
+    [deviceItems, userPosts]
   );
 
   const visibleItems = useMemo(
@@ -151,9 +151,9 @@ export function CreateMediaGalleryModal({
     setDeviceItems((prev) => [...mapped, ...prev]);
     setSelectedId(mapped[0].id);
     if (mapped[0].mediaType === 'video') {
-      if (filterTab === 'photos') setFilterTab('all');
+      setFilterTab('videos');
       if (format === 'post') setFormat('reel');
-    } else if (filterTab === 'videos') {
+    } else {
       setFilterTab('photos');
     }
     onNotify?.(
@@ -312,7 +312,6 @@ export function CreateMediaGalleryModal({
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
               {(
                 [
-                  ['all', 'Recents'],
                   ['photos', 'Photos'],
                   ['videos', 'Videos'],
                   ['reels', 'Reels'],
@@ -380,7 +379,19 @@ export function CreateMediaGalleryModal({
                   <span className="text-[11px] font-semibold">Camera</span>
                 </button>
 
-                {/* Second Quick Tile when viewing Videos tab with few videos: Pick Video from Phone */}
+                {/* Second Quick Tile: Pick Photo or Video directly from Phone Gallery */}
+                {filterTab === 'photos' && (
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="aspect-square bg-[#15112B] border border-dashed border-violet-400/45 flex flex-col items-center justify-center gap-1.5 text-violet-200 hover:border-violet-400 transition-colors px-2 text-center"
+                  >
+                    <ImageIcon className="w-5 h-5 text-violet-300" />
+                    <span className="text-[11px] font-semibold leading-tight">
+                      Add Photo
+                    </span>
+                  </button>
+                )}
                 {filterTab === 'videos' && (
                   <button
                     type="button"
@@ -454,7 +465,7 @@ export function CreateMediaGalleryModal({
               <div className="py-10 px-6 text-center space-y-3">
                 <p className="text-xs text-slate-300">
                   {filterTab === 'videos'
-                    ? 'No videos in your recent library yet. Tap Phone Videos above to pick videos from your phone.'
+                    ? 'No videos selected yet. Tap Phone Videos above to pick videos from your gallery.'
                     : 'No items in this category yet.'}
                 </p>
                 <div className="flex items-center justify-center gap-2">

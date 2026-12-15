@@ -520,6 +520,101 @@ socialRouter.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true, id: postId, isReel: Boolean(post.is_reel) });
 });
 
+socialRouter.patch('/posts/:id/promotion', requireAuth, (req: AuthedRequest, res) => {
+  const postId = String(req.params.id);
+  const user = req.user!;
+  const post = db
+    .prepare('SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?')
+    .get(postId) as { id: string; user_id: string; is_reel: number; media_type: string } | undefined;
+
+  if (!post) {
+    res.status(404).json({ error: 'Reel not found.' });
+    return;
+  }
+
+  if (post.user_id !== user.id && user.role !== 'owner') {
+    res.status(403).json({ error: 'Only the creator or Admin can update Promotion Reel links.' });
+    return;
+  }
+
+  if (!post.is_reel && post.media_type !== 'video') {
+    res.status(400).json({ error: 'Product promotion links are only supported on Reels.' });
+    return;
+  }
+
+  const { isPromotion, promoUrl, promoLabel } = req.body as {
+    isPromotion?: boolean;
+    promoUrl?: string;
+    promoLabel?: string;
+  };
+
+  const wantsDisable =
+    isPromotion === false ||
+    (isPromotion !== true && (!promoUrl || !promoUrl.trim()));
+
+  if (wantsDisable) {
+    db.prepare("UPDATE posts SET is_promotion = 0, promo_url = '', promo_label = '' WHERE id = ?").run(postId);
+    recordUserActivity({
+      userId: user.id,
+      category: 'posts',
+      action: 'promotion_reel_removed',
+      title: 'Removed Promotion Link from Reel',
+      details: `Cleared product link on reel (${postId})`,
+      targetId: postId,
+      targetType: 'reel',
+    });
+    res.json({
+      id: postId,
+      isPromotion: false,
+      promoUrl: '',
+      promoLabel: '',
+    });
+    return;
+  }
+
+  const followerRow = db
+    .prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?')
+    .get(user.id) as { c: number } | undefined;
+  const realFollowersCount = Number(followerRow?.c || 0);
+
+  if (!canCreatePromotionReel({ role: user.role, followersCount: realFollowersCount })) {
+    res.status(403).json({
+      error: `Promotion Reels unlock at ${PROMO_REEL_MIN_FOLLOWERS.toLocaleString()} followers (always active for Admin). You currently have ${realFollowersCount} followers.`,
+    });
+    return;
+  }
+
+  const linkCheck = validatePromotionLink(promoUrl);
+  if (!linkCheck.valid) {
+    res.status(400).json({ error: linkCheck.error || 'Enter a valid product link.' });
+    return;
+  }
+
+  const cleanLabel = sanitizePromoLabel(promoLabel);
+  db.prepare('UPDATE posts SET is_promotion = 1, promo_url = ?, promo_label = ? WHERE id = ?').run(
+    linkCheck.normalizedUrl,
+    cleanLabel,
+    postId
+  );
+
+  recordUserActivity({
+    userId: user.id,
+    category: 'posts',
+    action: 'promotion_reel_updated',
+    title: 'Updated Promotion Reel Link',
+    details: `${cleanLabel} -> ${linkCheck.hostname}`,
+    targetId: postId,
+    targetType: 'reel',
+  });
+
+  res.json({
+    id: postId,
+    isPromotion: true,
+    promoUrl: linkCheck.normalizedUrl,
+    promoLabel: cleanLabel,
+  });
+});
+
 socialRouter.post('/posts/:id/share', optionalAuth, (req: AuthedRequest, res) => {
   const postId = String(req.params.id);
   const post = db.prepare('SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?').get(postId) as

@@ -26,6 +26,9 @@ import {
   Film,
   Phone,
   Download,
+  Megaphone,
+  ShieldCheck,
+  ExternalLink,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
@@ -43,6 +46,11 @@ import {
   getOwnerUserStatusMeta,
   type OwnerUserStatusFilter,
 } from '../lib/ownerUsers';
+import {
+  PROMO_CTA_PRESETS,
+  sanitizePromoLabel,
+  validatePromotionLink,
+} from '../lib/promoReels';
 
 interface OwnerDashboardProps {
   currentUser: UserProfile | null;
@@ -170,8 +178,14 @@ interface OwnerOverviewData {
   };
   posts: Array<{
     id: string;
+    username?: string;
     display_name: string;
     caption: string;
+    media_type?: string;
+    is_reel?: number;
+    is_promotion?: number;
+    promo_url?: string;
+    promo_label?: string;
     likes_count: number;
     created_at: number;
   }>;
@@ -304,6 +318,12 @@ export function OwnerDashboard({
   const [androidSha256Input, setAndroidSha256Input] = useState('');
   const [apkDownloadUrlInput, setApkDownloadUrlInput] = useState('');
   const [savingServerCfg, setSavingServerCfg] = useState(false);
+
+  // Admin Promotion Reels Manager state (Admin always active)
+  const [editingPromoPostId, setEditingPromoPostId] = useState<string | null>(null);
+  const [ownerPromoUrl, setOwnerPromoUrl] = useState('');
+  const [ownerPromoLabel, setOwnerPromoLabel] = useState('Shop Product');
+  const [savingOwnerPromo, setSavingOwnerPromo] = useState(false);
 
   async function loadOverview() {
     try {
@@ -845,6 +865,35 @@ export function OwnerDashboard({
     await apiFetch(`/api/owner/posts/${postId}`, { method: 'DELETE' });
     onNotify('Post removed by moderation.');
     loadOverview();
+  }
+
+  async function handleSaveOwnerPromo(postId: string, enable: boolean) {
+    if (enable) {
+      const check = validatePromotionLink(ownerPromoUrl);
+      if (!check.valid) {
+        onNotify(check.error || 'Enter a valid product link.');
+        return;
+      }
+    }
+    setSavingOwnerPromo(true);
+    try {
+      await apiFetch(`/api/social/posts/${postId}/promotion`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          isPromotion: enable,
+          promoUrl: enable ? ownerPromoUrl.trim() : '',
+          promoLabel: enable ? sanitizePromoLabel(ownerPromoLabel) : '',
+        }),
+      });
+      setEditingPromoPostId(null);
+      setOwnerPromoUrl('');
+      onNotify(enable ? 'Promotion Reel product link active!' : 'Promotion link removed from Reel.');
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update Promotion Reel');
+    } finally {
+      setSavingOwnerPromo(false);
+    }
   }
 
   function isPendingManualRequest(tx: OwnerOverviewData['transactions'][number]) {
@@ -2768,6 +2817,158 @@ export function OwnerDashboard({
               </div>
 
               <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-5">
+                {/* Promotion Reels Manager (Admin Always Active) */}
+                <div
+                  data-testid="owner-promo-reels-manager"
+                  className="rounded-2xl bg-gradient-to-br from-amber-500/10 via-[#0B0918] to-pink-500/10 border border-amber-400/30 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-bold text-white flex items-center gap-1.5">
+                        <Megaphone className="w-4 h-4 text-amber-300" />
+                        Promotion Reels Manager
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Admin is always active · Attach or edit product links on any Reel (users unlock at 1,000 followers)
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-semibold text-emerald-200">
+                      <ShieldCheck className="w-3 h-3" />
+                      Admin Always Active
+                    </span>
+                  </div>
+
+                  {(() => {
+                    const reelItems = data.posts.filter(
+                      (p) => Boolean(p.is_reel) || p.media_type === 'video'
+                    );
+                    if (reelItems.length === 0) {
+                      return (
+                        <p className="text-xs text-slate-400">
+                          No Reels published yet. Upload a Reel in the Reels tab to attach a product link.
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="space-y-2 max-h-72 overflow-y-auto">
+                        {reelItems.map((reel) => {
+                          const isEditing = editingPromoPostId === reel.id;
+                          const hasPromo = Boolean(reel.is_promotion && reel.promo_url);
+                          return (
+                            <div
+                              key={reel.id}
+                              className="p-3 rounded-xl bg-[#0B0918]/90 border border-white/10 space-y-2.5 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-semibold text-white truncate">
+                                      {reel.display_name}
+                                    </span>
+                                    {hasPromo && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] font-semibold text-amber-200">
+                                        {reel.promo_label || 'Shop Product'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-slate-400 truncate">
+                                    {reel.caption || 'Video Reel'}
+                                  </p>
+                                  {hasPromo && reel.promo_url && (
+                                    <a
+                                      href={reel.promo_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[11px] text-amber-300 hover:text-amber-200 truncate max-w-full mt-0.5"
+                                    >
+                                      <ExternalLink className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">{reel.promo_url}</span>
+                                    </a>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditing) {
+                                        setEditingPromoPostId(null);
+                                      } else {
+                                        setEditingPromoPostId(reel.id);
+                                        setOwnerPromoUrl(reel.promo_url || '');
+                                        setOwnerPromoLabel(reel.promo_label || 'Shop Product');
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold whitespace-nowrap"
+                                  >
+                                    {isEditing ? 'Close' : hasPromo ? 'Edit Link' : 'Add Product Link'}
+                                  </button>
+                                  {hasPromo && !isEditing && (
+                                    <button
+                                      type="button"
+                                      disabled={savingOwnerPromo}
+                                      onClick={() => void handleSaveOwnerPromo(reel.id, false)}
+                                      className="px-2 py-1.5 rounded-lg bg-rose-500/15 text-rose-200"
+                                    >
+                                      Remove
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {isEditing && (
+                                <div className="pt-2 border-t border-white/10 space-y-2">
+                                  <input
+                                    type="url"
+                                    value={ownerPromoUrl}
+                                    onChange={(e) => setOwnerPromoUrl(e.target.value)}
+                                    placeholder="https://amazon.in/dp/... or store link"
+                                    className="w-full h-9 px-3 rounded-lg bg-[#131026] border border-white/15 text-xs text-white placeholder:text-slate-500"
+                                  />
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {PROMO_CTA_PRESETS.map((preset) => (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() => setOwnerPromoLabel(preset)}
+                                        className={`px-2 py-1 rounded-md text-[10px] font-semibold ${
+                                          sanitizePromoLabel(ownerPromoLabel) === preset
+                                            ? 'bg-gradient-to-r from-amber-500 to-pink-500 text-white'
+                                            : 'bg-white/5 text-slate-300'
+                                        }`}
+                                      >
+                                        {preset}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="text"
+                                      value={ownerPromoLabel}
+                                      onChange={(e) => setOwnerPromoLabel(e.target.value)}
+                                      placeholder="Button text (e.g. Shop Product)"
+                                      maxLength={36}
+                                      className="flex-1 h-9 px-3 rounded-lg bg-[#131026] border border-white/15 text-xs text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={savingOwnerPromo}
+                                      onClick={() => void handleSaveOwnerPromo(reel.id, true)}
+                                      className="h-9 px-3.5 rounded-lg bg-gradient-to-r from-amber-500 to-pink-500 text-xs font-semibold text-white disabled:opacity-50"
+                                    >
+                                      {savingOwnerPromo ? 'Saving...' : 'Save Link'}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 <div className="space-y-3">
                   <h3 className="font-display text-base font-bold text-white">Content Moderation</h3>
                   <div className="space-y-2 max-h-56 overflow-y-auto">

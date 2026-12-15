@@ -64,6 +64,7 @@ export function SongPicker({
 }: SongPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [category, setCategory] = useState<IndianSongCategory>('All');
   const [language, setLanguage] = useState<IndianSongLanguage>('All');
   const [customTitle, setCustomTitle] = useState(value.songTitle || '');
@@ -83,8 +84,20 @@ export function SongPicker({
   }, []);
 
   useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
     setVisibleLimit(60);
-  }, [open, query, category, language]);
+  }, [open, debouncedQuery, category, language]);
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +121,7 @@ export function SongPicker({
   // Live Indian song search when dialog is open and user searches OR switches language/category
   useEffect(() => {
     if (!open) return;
-    const trimmed = query.trim();
+    const trimmed = debouncedQuery.trim();
     const shouldFetchLive = trimmed.length > 0 || language !== 'All' || category !== 'All';
     if (!shouldFetchLive) {
       setLiveResults([]);
@@ -118,7 +131,7 @@ export function SongPicker({
 
     let cancelled = false;
     setSearchingLive(true);
-    const delay = trimmed.length > 0 ? 280 : 60;
+    const delay = trimmed.length > 0 ? 220 : 60;
     const timer = window.setTimeout(async () => {
       try {
         const res = await apiFetch<{
@@ -147,17 +160,17 @@ export function SongPicker({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, category, language]);
+  }, [open, debouncedQuery, category, language]);
 
   const curatedSongs = useMemo(
     () =>
       filterIndianSongs({
         songs: INDIAN_CURATED_SONGS,
-        query,
+        query: debouncedQuery,
         category,
         language,
       }),
-    [query, category, language]
+    [debouncedQuery, category, language]
   );
 
   const visibleCuratedSongs = useMemo(
@@ -165,10 +178,19 @@ export function SongPicker({
     [curatedSongs, visibleLimit]
   );
 
-  // Deduplicate live results against exact curated title matches
+  // Deduplicate live results against exact curated title matches without allocating a 100k Set
   const dedupedLiveResults = useMemo(() => {
-    const seen = new Set(curatedSongs.map((s) => s.title.trim().toLowerCase()));
-    return liveResults.filter((item) => !seen.has(item.title.trim().toLowerCase()));
+    if (liveResults.length === 0) return [];
+    const liveTitles = new Set(liveResults.map((item) => item.title.trim().toLowerCase()));
+    const matched = new Set<string>();
+    for (let i = 0; i < curatedSongs.length; i += 1) {
+      const titleLower = curatedSongs[i].title.trim().toLowerCase();
+      if (liveTitles.has(titleLower)) {
+        matched.add(titleLower);
+        if (matched.size === liveTitles.size) break;
+      }
+    }
+    return liveResults.filter((item) => !matched.has(item.title.trim().toLowerCase()));
   }, [curatedSongs, liveResults]);
 
   const hasSong = Boolean(value.songTitle.trim());
@@ -283,7 +305,7 @@ export function SongPicker({
           <span className="max-w-[210px] truncate whitespace-nowrap">
             {hasSong
               ? formatSongLabel(value.songTitle, value.songArtist)
-              : 'Add Indian Song · Latest Hits'}
+              : 'Add Song · 1 Lakh+ Hits'}
           </span>
         </button>
 
@@ -339,10 +361,10 @@ export function SongPicker({
               <div className="min-w-0">
                 <h3 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2 truncate">
                   <Disc3 className="w-5 h-5 text-pink-400 shrink-0" />
-                  <span>India Music Pack</span>
+                  <span>India Music Pack · 1,00,000+ Songs</span>
                 </h3>
                 <p className="text-[11px] sm:text-xs text-slate-400 truncate mt-0.5">
-                  Latest Bollywood · Punjabi · South · Bhojpuri · Bhakti · Indie
+                  11 Languages · Bollywood · Punjabi · South · Bhojpuri · Bhakti · Indie
                   {contextLabel ? ` · For ${contextLabel}` : ''}
                 </p>
               </div>

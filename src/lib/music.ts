@@ -1626,14 +1626,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
       'Arijit Singh', 'Shreya Ghoshal', 'Vishal Mishra', 'Jubin Nautiyal', 'Sachet-Parampara',
       'Pritam', 'Sachin-Jigar', 'Anuv Jain', 'Badshah', 'Neha Kakkar', 'Darshan Raval',
       'Sonu Nigam', 'Sunidhi Chauhan', 'Armaan Malik', 'Amit Trivedi', 'Stebin Ben',
+      'Atif Aslam', 'KK', 'Mohit Chauhan', 'Shankar-Ehsaan-Loy',
     ],
     albums: [
       'Bollywood Love', 'Midnight Reels', 'Monsoon Diaries', 'Desi Party Club', 'Dil Ki Baatein',
       'Sufi Nights', 'Shaadi Vibes', 'Latest Hits 2026', 'Acoustic Unplugged', 'City Lights',
+      'Aashiqui Gold', 'Mumbai Rain',
     ],
-    prefixes: ['Dil', 'Tere', 'Raat', 'Ishq', 'Safar', 'Khwaab', 'Baarish', 'Chand', 'Yaadein', 'Dhadkan', 'Pal', 'Nazar', 'Woh', 'Pyar', 'Aawara'],
-    cores: ['Ki Kahani', 'Ke Bina', 'Ki Duniya', 'Mein Kho Gaya', 'Se Milne', 'Ka Mausam', 'Ke Saath', 'Ka Jadoo', 'Ki Roshni', 'Ki Dhun', 'Ke Pal', 'Ka Nasha'],
-    moods: ['Original Mix', 'Reels Edit', 'Slowed & Reverb', 'Lo-Fi Mix', 'Unplugged', 'Club Mix'],
+    prefixes: [
+      'Dil', 'Tere', 'Raat', 'Ishq', 'Safar', 'Khwaab', 'Baarish', 'Chand', 'Yaadein', 'Dhadkan',
+      'Pal', 'Nazar', 'Woh', 'Pyar', 'Aawara', 'Sajna', 'Tum', 'Mera', 'Subah', 'Shaam',
+      'Ruhani', 'Zindagi', 'Aasmaan', 'Dastaan', 'Junoon', 'Chahat', 'lamha', 'Silsila', 'Kinaray', 'Muskurahat',
+    ],
+    cores: [
+      'Ki Kahani', 'Ke Bina', 'Ki Duniya', 'Mein Kho Gaya', 'Se Milne', 'Ka Mausam', 'Ke Saath', 'Ka Jadoo',
+      'Ki Roshni', 'Ki Dhun', 'Ke Pal', 'Ka Nasha', 'Mein Bheega', 'Se Door', 'Ke Sang', 'Ki Baarish',
+      'Ka Waada', 'Ki Shaam', 'Ke Alfaaz', 'Mein Basa', 'Ka Ehsaas', 'Ki Chhaon', 'Se Juda', 'Ki Awaaz', 'Ka Safar',
+    ],
+    moods: [
+      'Original Mix', 'Reels Edit', 'Slowed & Reverb', 'Lo-Fi Mix', 'Unplugged', 'Club Mix',
+      'Acoustic', 'DJ Remix', '8D Audio', 'Bass Boost', 'Studio Cut', 'Live Session', 'Mashup', '2026 Version',
+    ],
     gradients: [['#EC4899', '#8B5CF6'], ['#6366F1', '#EC4899'], ['#F59E0B', '#EF4444']],
     scales: [[261.63, 329.63, 392.0, 523.25], [246.94, 311.13, 369.99, 493.88], [220.0, 277.18, 329.63, 440.0]],
     baseBpm: 94,
@@ -1645,14 +1658,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Karan Aujla', 'Diljit Dosanjh', 'Shubh', 'Sidhu Moose Wala', 'AP Dhillon', 'Guru Randhawa',
       'Harrdy Sandhu', 'Ammy Virk', 'Parmish Verma', 'B Praak', 'Sunanda Sharma', 'Nimrat Khaira',
+      'Jass Manak', 'Sharry Mann', 'Gippy Grewal', 'Garry Sandhu',
     ],
     albums: [
       'Urban Punjab', 'Chandigarh Nights', 'Bhangra Beats', 'Gedi Route', 'Moosa Legacy',
       'Royal Jatt', 'Punjabi Pop 2026', 'Dhol & Bass', 'Crown Era', 'Patiala Vibes',
+      'Mohali Trap', 'Desi Crew Gold',
     ],
-    prefixes: ['Gabru', 'Patiala', 'Chandigarh', 'Gedi', 'Akh', 'Jatt', 'Velvet', 'Mohabbat', 'Surma', 'Koka', 'Vibe', 'Taur', 'Chann', 'Dil', 'Pind'],
-    cores: ['De Naa', 'Di Queen', 'Da Swag', 'Warga Yaar', 'Di Gali', 'Da Nishaan', 'Di Beat', 'Te Shor', 'Da Crown', 'Wali Raat', 'De Bol', 'Di Chaal'],
-    moods: ['Studio Version', 'Bass Boost', 'Dhol Mix', 'Reels Cut', 'Night Drive', 'VIP Edit'],
+    prefixes: [
+      'Gabru', 'Patiala', 'Chandigarh', 'Gedi', 'Akh', 'Jatt', 'Velvet', 'Mohabbat', 'Surma', 'Koka',
+      'Vibe', 'Taur', 'Chann', 'Dil', 'Pind', 'Sardar', 'Ranjha', 'Heer', 'Munda', 'Kudi',
+      'Laung', 'Jhanjhar', 'Bhangra', 'Sher', 'Tohar', 'Kurta', 'Wakhra', 'Sohneya', 'Billo', 'Gabhru',
+    ],
+    cores: [
+      'De Naa', 'Di Queen', 'Da Swag', 'Warga Yaar', 'Di Gali', 'Da Nishaan', 'Di Beat', 'Te Shor',
+      'Da Crown', 'Wali Raat', 'De Bol', 'Di Chaal', 'Da Tadka', 'Di Sohni', 'Te Yaari', 'Di Boli',
+      'Da Dhol', 'Wala Munda', 'Di Nazar', 'Te Gedi', 'Da Pyar', 'Di Shaan', 'De Khwaab', 'Di Yaad', 'Da Rule',
+    ],
+    moods: [
+      'Studio Version', 'Bass Boost', 'Dhol Mix', 'Reels Cut', 'Night Drive', 'VIP Edit',
+      'Club Mix', 'Slowed Reverb', 'Acoustic', 'Bhangra Mix', '8D Beat', 'Trap Edit', 'Mashup', '2026 Hit',
+    ],
     gradients: [['#F59E0B', '#DC2626'], ['#8B5CF6', '#EC4899'], ['#10B981', '#6366F1']],
     scales: [[220.0, 261.63, 329.63, 440.0], [196.0, 246.94, 293.66, 392.0]],
     baseBpm: 112,
@@ -1664,14 +1690,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Devi Sri Prasad', 'Anirudh Ravichander', 'Thaman S', 'Sid Sriram', 'M.M. Keeravani',
       'Armaan Malik', 'Shreya Ghoshal', 'Ram Miriyala', 'Mangli', 'Haricharan',
+      'Karthik', 'Geetha Madhuri', 'Anurag Kulkarni', 'Rahul Sipligunj',
     ],
     albums: [
       'Tollywood Mass', 'Hyderabad Beats', 'Devara Vibes', 'Pushpa Chronicles', 'Melody Magic',
       'Sankranti Hits', 'Godavari Breeze', 'Tollywood 2026', 'Youth Anthem', 'Mass Raja',
+      'Vizag Sunset', 'Nizam Folk',
     ],
-    prefixes: ['Prema', 'Naatu', 'Vennela', 'Nee', 'Chilaka', 'Ooha', 'Manasu', 'Gundello', 'Mass', 'Surya', 'Kallu', 'Chinni', 'Ranga'],
-    cores: ['Katha', 'Veedhi', 'Geetham', 'Ragam', 'Paata', 'Pelli', 'Vibe', 'Thandavam', 'Velugu', 'Gaanam', 'Sandadi'],
-    moods: ['Mass Beat', 'Melody Cut', 'Reels Version', 'DJ Mix', 'Acoustic', '2026 Special'],
+    prefixes: [
+      'Prema', 'Naatu', 'Vennela', 'Nee', 'Chilaka', 'Ooha', 'Manasu', 'Gundello', 'Mass', 'Surya',
+      'Kallu', 'Chinni', 'Ranga', 'Bomma', 'Jathara', 'Aakasham', 'Vasantham', 'Pilla', 'Bava', 'Mava',
+      'Siri', 'Kshanam', 'Pranam', 'Madhura', 'Raagam', 'Ullasam', 'Neeve', 'Tholi', 'Kala', 'Mellaga',
+    ],
+    cores: [
+      'Katha', 'Veedhi', 'Geetham', 'Ragam', 'Paata', 'Pelli', 'Vibe', 'Thandavam',
+      'Velugu', 'Gaanam', 'Sandadi', 'Swapnam', 'Maata', 'Cheli', 'Kanulu', 'Muvva',
+      'Hridayam', 'Bala', 'Sangeetham', 'Varsham', 'Mounam', 'Navvu', 'Tharanga', 'Dhvani', 'Utsavam',
+    ],
+    moods: [
+      'Mass Beat', 'Melody Cut', 'Reels Version', 'DJ Mix', 'Acoustic', '2026 Special',
+      'Slowed Reverb', 'Folk Mix', 'Club Edit', 'Unplugged', 'Studio Mix', '8D Audio', 'Bass Cut', 'Remix',
+    ],
     gradients: [['#0EA5E9', '#8B5CF6'], ['#DC2626', '#F59E0B'], ['#F59E0B', '#EC4899']],
     scales: [[261.63, 329.63, 392.0, 493.88], [293.66, 369.99, 440.0, 587.33]],
     baseBpm: 118,
@@ -1683,14 +1722,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Anirudh Ravichander', 'A.R. Rahman', 'Yuvan Shankar Raja', 'Sid Sriram', 'Dhanush',
       'G.V. Prakash', 'Santhosh Narayanan', 'Shreya Ghoshal', 'Chinmayi', 'Vijay Antony',
+      'Harris Jayaraj', 'Ilaiyaraaja', 'Pradeep Kumar', 'Jonita Gandhi',
     ],
     albums: [
       'Kollywood Charts', 'Chennai Expressways', 'Marina Nights', 'Madras Beats', 'Mass Kuthu',
       'Isai Mazhai', 'Tamil Vibes 2026', 'Kollywood Romance', 'Rockstar Reels', 'Temple Town',
+      'Madurai Folk', 'Coimbatore Groove',
     ],
-    prefixes: ['Kanne', 'Vaa', 'En', 'Uyire', 'Thalaiva', 'Kaadhal', 'Mazhai', 'Nilave', 'Aasai', 'Minnal', 'Vetri', 'Poove', 'Sollu'],
-    cores: ['Vannam', 'Isai', 'Oli', 'Paattu', 'Kuthu', 'Mazhai', 'Kanavu', 'Parvai', 'Thendral', 'Sangeetham', 'Nila'],
-    moods: ['Kuthu Mix', 'Melody Edit', 'Reels Cut', 'Live Feel', 'Bass Version', 'Studio Cut'],
+    prefixes: [
+      'Kanne', 'Vaa', 'En', 'Uyire', 'Thalaiva', 'Kaadhal', 'Mazhai', 'Nilave', 'Aasai', 'Minnal',
+      'Vetri', 'Poove', 'Sollu', 'Nenjam', 'Malar', 'Chinna', 'Idhayam', 'Kaveri', 'Megam', 'Roja',
+      'Thendral', 'Sooriyan', 'Thangam', 'Puthu', 'Anbe', 'Vaanam', 'Oru', 'Azhagi', 'Kalai', 'Kutti',
+    ],
+    cores: [
+      'Vannam', 'Isai', 'Oli', 'Paattu', 'Kuthu', 'Mazhai', 'Kanavu', 'Parvai',
+      'Thendral', 'Sangeetham', 'Nila', 'Kaatru', 'Mozhi', 'Ninaivu', 'Aatam', 'Thozha',
+      'Geetham', 'Ragam', 'Vaanam', 'Vaasal', 'Sirippu', 'Pookkal', 'Dhagam', 'Oviyam', 'Mayakkam',
+    ],
+    moods: [
+      'Kuthu Mix', 'Melody Edit', 'Reels Cut', 'Live Feel', 'Bass Version', 'Studio Cut',
+      'Unplugged', 'Slowed Reverb', 'Club Remix', 'Folk Cut', '8D Audio', 'Acoustic', 'Mashup', '2026 Mix',
+    ],
     gradients: [['#D946EF', '#7C3AED'], ['#F59E0B', '#EC4899'], ['#0284C7', '#6366F1']],
     scales: [[277.18, 349.23, 415.3, 554.37], [246.94, 311.13, 369.99, 493.88]],
     baseBpm: 120,
@@ -1702,14 +1754,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Pawan Singh', 'Khesari Lal Yadav', 'Shilpi Raj', 'Neelkamal Singh', 'Ritesh Pandey',
       'Arvind Akela Kallu', 'Pramod Premi', 'Ankush Raja', 'Antra Singh Priyanka', 'Dinesh Lal Yadav',
+      'Samar Singh', 'Gunjan Singh', 'Akshara Singh', 'Manoj Tiwari',
     ],
     albums: [
       'Patna Beats', 'Purvanchal DJ', 'Bhojpuri Tadka', 'Sawan Special', 'Shaadi Dhamaka',
       'Desi Jawani', 'Ganga Kinare', 'Bhojpuri 2026', 'Bihar Superstar', 'Chhath & Folk',
+      'Banaras Gali', 'Aara District Hits',
     ],
-    prefixes: ['Raja', 'Gorii', 'Patna', 'Sajan', 'Chunariya', 'Balam', 'Piyawa', 'Kajal', 'Dholak', 'Saree', 'Naina', 'Choliya', 'Jhumka'],
-    cores: ['Ke Dilwa', 'Mein Rang', 'Ka Thumka', 'Ki Muskan', 'Se Pyar', 'Ka Jalwa', 'Wala DJ', 'Ki Gali', 'Ke Boli', 'Ke Saath', 'Ka Jadoo'],
-    moods: ['DJ Remix', 'Reels Hit', 'Desi Beat', 'Folk Version', 'Dance Mix', '2026 Tadka'],
+    prefixes: [
+      'Raja', 'Gorii', 'Patna', 'Sajan', 'Chunariya', 'Balam', 'Piyawa', 'Kajal', 'Dholak', 'Saree',
+      'Naina', 'Choliya', 'Jhumka', 'Bindiya', 'Payaliya', 'Sajani', 'Balma', 'Devar', 'Kamar', 'Rang',
+      'Lalki', 'Hothlali', 'Sawan', 'Chhath', 'Holi', 'Balamji', 'Chanda', 'Mithila', 'Banaras', 'Ganga',
+    ],
+    cores: [
+      'Ke Dilwa', 'Mein Rang', 'Ka Thumka', 'Ki Muskan', 'Se Pyar', 'Ka Jalwa', 'Wala DJ', 'Ki Gali',
+      'Ke Boli', 'Ke Saath', 'Ka Jadoo', 'Mein Masti', 'Ke Chunari', 'Ka Taal', 'Ki Lehar', 'Ke Gaon',
+      'Ka Sangeet', 'Se Milaan', 'Ki Chaahat', 'Ke Aanchal', 'Ka Dhol', 'Ki Mehfil', 'Ke Yaar', 'Ka Tadka', 'Ki Dhun',
+    ],
+    moods: [
+      'DJ Remix', 'Reels Hit', 'Desi Beat', 'Folk Version', 'Dance Mix', '2026 Tadka',
+      'Dholak Mix', 'Slowed Reverb', 'Bass Boost', 'Shaadi Cut', 'Studio Edit', 'Club Mix', 'Mashup', 'Live Stage',
+    ],
     gradients: [['#F43F5E', '#F59E0B'], ['#EC4899', '#8B5CF6'], ['#10B981', '#F59E0B']],
     scales: [[293.66, 369.99, 440.0, 587.33], [261.63, 329.63, 392.0, 523.25]],
     baseBpm: 128,
@@ -1721,14 +1786,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Renuka Panwar', 'Sapna Choudhary', 'Dhanda Nyoliwala', 'Masoom Sharma', 'Raju Punjabi',
       'Pranjal Dahiya', 'Sumit Goswami', 'Khasa Aala Chahar', 'Gulzaar Chhaniwala', 'GD Kaur',
+      'Ajay Hooda', 'KD Desi Rock', 'MD Desi Rockstar', 'Ruchika Jangid',
     ],
     albums: [
       'Rohtak Beats', 'Desi Jaat Swag', 'Haryanvi Dhamaka', 'Panipat Party', 'Kala Daman',
       'Balam Special', 'Desi Hustle 2026', 'Haryanvi Folk', 'Baraat DJ', 'NCR Vibes',
+      'Hisar Bass', 'Sonipat Club',
     ],
-    prefixes: ['Chhora', 'Daman', 'Kajal', 'Desi', 'Balam', 'Gori', 'Rohtak', 'Kaala', 'Patli', 'Morni', 'Sher', 'Yaar', 'Gaadi'],
-    cores: ['Ka Swag', 'Ki Chaal', 'Ke Tevar', 'Ka Tadka', 'Wala Beat', 'Ki Dhoom', 'Ka Raaj', 'Di Hawa', 'Ke Yaar', 'Ka Dance', 'Ki Shaan'],
-    moods: ['Haryanvi DJ', 'Reels Cut', 'Bass Mix', 'Desi Edit', 'Wedding Hit', 'Folk Mix'],
+    prefixes: [
+      'Chhora', 'Daman', 'Kajal', 'Desi', 'Balam', 'Gori', 'Rohtak', 'Kaala', 'Patli', 'Morni',
+      'Sher', 'Yaar', 'Gaadi', 'Chhori', 'Tau', 'Jaat', 'Thar', 'Bullet', 'Haryana', 'Bhabhi',
+      'Jutti', 'Chunni', 'Kurta', 'Matak', 'Lath', 'Bhangra', 'Dhola', 'Suthri', 'Pyaari', 'Rani',
+    ],
+    cores: [
+      'Ka Swag', 'Ki Chaal', 'Ke Tevar', 'Ka Tadka', 'Wala Beat', 'Ki Dhoom', 'Ka Raaj', 'Di Hawa',
+      'Ke Yaar', 'Ka Dance', 'Ki Shaan', 'Ke Bol', 'Wala Gaana', 'Ki Masti', 'Ka Roab', 'Di Yaari',
+      'Ke Thumke', 'Ka System', 'Ki Gali', 'Ke Saath', 'Ka Jadoo', 'Ki Ragini', 'Ke Dhol', 'Ka DJ', 'Ki Dhun',
+    ],
+    moods: [
+      'Haryanvi DJ', 'Reels Cut', 'Bass Mix', 'Desi Edit', 'Wedding Hit', 'Folk Mix',
+      'Car Bass', 'Slowed Reverb', 'Club Cut', 'Dhol Mix', 'Studio Mix', '8D Audio', 'Mashup', '2026 Hit',
+    ],
     gradients: [['#F59E0B', '#EC4899'], ['#10B981', '#F59E0B'], ['#7C3AED', '#F43F5E']],
     scales: [[277.18, 349.23, 415.3, 554.37], [246.94, 311.13, 369.99, 493.88]],
     baseBpm: 124,
@@ -1740,14 +1818,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Ajay-Atul', 'Shreya Ghoshal', 'Avadhoot Gupte', 'Bela Shende', 'Vaishali Samant',
       'Adarsh Shinde', 'Swapnil Bandodkar', 'Arya Ambekar', 'Nakash Aziz', 'Salil Kulkarni',
+      'Suresh Wadkar', 'Anand Shinde', 'Rohit Raut', 'Juilee Joglekar',
     ],
     albums: [
       'Sahyadri Tunes', 'Pune Vibes', 'Marathi Tadka', 'Lavani Gold', 'Ganpati Beats',
       'Sairat Memories', 'Marathi Hits 2026', 'Konkan Breeze', 'Dhol Tasha', 'Maharashtra Love',
+      'Mumbai Local Groove', 'Nashik Folk',
     ],
-    prefixes: ['Majha', 'Sajna', 'Chand', 'Wara', 'Moraya', 'Zingaat', 'Gulab', 'Preet', 'Dhol', 'Apsara', 'Paus', 'Swapna', 'Mana'],
-    cores: ['Chi Gaath', 'Tujha Rang', 'Che Geet', 'Chi Dhun', 'Laagali', 'Cha Naad', 'Che Sur', 'Chi Vaat', 'Majhi Raani', 'Che Taal', 'Cha Soor'],
-    moods: ['Dhol Tasha', 'Lavani Mix', 'Romantic Cut', 'Reels Edit', 'Acoustic', '2026 Mix'],
+    prefixes: [
+      'Majha', 'Sajna', 'Chand', 'Wara', 'Moraya', 'Zingaat', 'Gulab', 'Preet', 'Dhol', 'Apsara',
+      'Paus', 'Swapna', 'Mana', 'Kunku', 'Nath', 'Paithani', 'Gauri', 'Sakhya', 'Rani', 'Raja',
+      'Lavani', 'Abhang', 'Sahyadri', 'Konkan', 'Chandni', 'Saath', 'Sukh', 'Haasya', 'Rang', 'Sur',
+    ],
+    cores: [
+      'Chi Gaath', 'Tujha Rang', 'Che Geet', 'Chi Dhun', 'Laagali', 'Cha Naad', 'Che Sur', 'Chi Vaat',
+      'Majhi Raani', 'Che Taal', 'Cha Soor', 'Chi Saath', 'Che Swapna', 'Chi Masti', 'Cha Paus', 'Che Bol',
+      'Chi Aathvan', 'Cha Utsav', 'Che Prem', 'Chi Bhet', 'Cha Dhol', 'Chi Maya', 'Che Gaav', 'Cha Jallosh', 'Chi Gojiri',
+    ],
+    moods: [
+      'Dhol Tasha', 'Lavani Mix', 'Romantic Cut', 'Reels Edit', 'Acoustic', '2026 Mix',
+      'DJ Tadka', 'Slowed Reverb', 'Club Mix', 'Folk Edit', 'Unplugged', '8D Audio', 'Bass Mix', 'Studio Cut',
+    ],
     gradients: [['#F97316', '#EF4444'], ['#EC4899', '#9333EA'], ['#3B82F6', '#EC4899']],
     scales: [[293.66, 369.99, 440.0, 587.33], [246.94, 311.13, 369.99, 493.88]],
     baseBpm: 118,
@@ -1759,14 +1850,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Aditya Gadhvi', 'Kinjal Dave', 'Geeta Rabari', 'Jigardan Gadhavi', 'Kirtidan Gadhvi',
       'Darshan Raval', 'Osman Mir', 'Parthiv Gohil', 'Aishwarya Majmudar', 'Umesh Barot',
+      'Sachin-Jigar', 'Bhoomi Trivedi', 'Dev Pagli', 'Rakesh Barot',
     ],
     albums: [
       'Navratri Garba', 'Ahmedabad Nights', 'Kutch Folk', 'Rangtaali 2026', 'Dholida Beats',
       'Charotar Love', 'Saurashtra Sur', 'Gujarati Folk Fusion', 'Garba Nonstop', 'Sabarmati Tunes',
+      'Surat Beats', 'Rajkot Rhythm',
     ],
-    prefixes: ['Garba', 'Dholida', 'Rang', 'Chogada', 'Radha', 'Kutch', 'Vhalo', 'Char', 'Mandva', 'Masti', 'Megh', 'Morli', 'Tara'],
-    cores: ['Ni Raat', 'No Taal', 'Ne Prem', 'Na Geet', 'Ni Masti', 'No Garbo', 'Ni Vaat', 'No Sur', 'Ne Rang', 'No Chhand', 'Ni Dhun'],
-    moods: ['Garba Mix', 'Folk Fusion', 'Reels Edit', 'Dandiya Beat', 'Acoustic', '2026 Hit'],
+    prefixes: [
+      'Garba', 'Dholida', 'Rang', 'Chogada', 'Radha', 'Kutch', 'Vhalo', 'Char', 'Mandva', 'Masti',
+      'Megh', 'Morli', 'Tara', 'Sona', 'Chand', 'Navratri', 'Sanedo', 'Vahal', 'Prem', 'Dandiya',
+      'Kesar', 'Gori', 'Kanha', 'Aamba', 'Pankhida', 'Rasiya', 'Bansi', 'Heer', 'Jashan', 'Utsav',
+    ],
+    cores: [
+      'Ni Raat', 'No Taal', 'Ne Prem', 'Na Geet', 'Ni Masti', 'No Garbo', 'Ni Vaat', 'No Sur',
+      'Ne Rang', 'No Chhand', 'Ni Dhun', 'No Dhol', 'Ni Preet', 'No Naad', 'Ni Yaad', 'No Mel',
+      'Ni Leher', 'No Soor', 'Ni Chhaya', 'No Saath', 'Ni Khushboo', 'No Jashan', 'Ni Shaan', 'No Taaro', 'Ni Rangat',
+    ],
+    moods: [
+      'Garba Mix', 'Folk Fusion', 'Reels Edit', 'Dandiya Beat', 'Acoustic', '2026 Hit',
+      'Nonstop DJ', 'Slowed Reverb', 'Dhol Mix', 'Club Cut', 'Studio Version', '8D Audio', 'Bass Boost', 'Mashup',
+    ],
     gradients: [['#0EA5E9', '#F59E0B'], ['#F59E0B', '#EC4899'], ['#EF4444', '#F59E0B']],
     scales: [[261.63, 329.63, 392.0, 493.88], [293.66, 369.99, 440.0, 587.33]],
     baseBpm: 122,
@@ -1778,14 +1882,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Anupam Roy', 'Arijit Singh', 'Iman Chakraborty', 'Shreya Ghoshal', 'Nachiketa',
       'Lagnajita Chakraborty', 'Rupam Islam', 'Jeet Gannguli', 'Monali Thakur', 'Somlata Acharyya',
+      'Shaan', 'Papon', 'Anjan Dutt', 'Srikanta Acharya',
     ],
     albums: [
       'Kolkata Monsoon', 'Tollygunge Gold', 'Bangla Acoustic', 'Pujo Hits 2026', 'Howrah Twilight',
       'Shantiniketan Strings', 'Bhalobasha', 'Bangla Rock', 'Ganga Dusk', 'Prem Amar Stories',
+      'Rabindra Fusion', 'Darjeeling Mist',
     ],
-    prefixes: ['Mon', 'Brishti', 'Megh', 'Bhalobasha', 'Tomar', 'Swapno', 'Kolkata', 'Pujo', 'Aakash', 'Nodi', 'Chhaya', 'Alo', 'Phool'],
-    cores: ['Er Gaan', 'R Kotha', 'Er Sur', 'R Bikel', 'Er Chithi', 'R Raat', 'Er Taal', 'R Chhobi', 'Er Pakhi', 'R Dheu', 'Er Alo'],
-    moods: ['Acoustic', 'Pujo Mix', 'Lo-Fi Bangla', 'Reels Edit', 'Film Version', 'Unplugged'],
+    prefixes: [
+      'Mon', 'Brishti', 'Megh', 'Bhalobasha', 'Tomar', 'Swapno', 'Kolkata', 'Pujo', 'Aakash', 'Nodi',
+      'Chhaya', 'Alo', 'Phool', 'Bikel', 'Raat', 'Sokal', 'Haowa', 'Pakhi', 'Dheu', 'Chithi',
+      'Prem', 'Gaan', 'Sur', 'Tumi', 'Aami', 'Priyo', 'Shishir', 'Rong', 'Tara', 'Bhor',
+    ],
+    cores: [
+      'Er Gaan', 'R Kotha', 'Er Sur', 'R Bikel', 'Er Chithi', 'R Raat', 'Er Taal', 'R Chhobi',
+      'Er Pakhi', 'R Dheu', 'Er Alo', 'R Brishti', 'Er Swapno', 'R Haowa', 'Er Megh', 'R Nodi',
+      'Er Chhaya', 'R Sokal', 'Er Akash', 'R Bhalobasha', 'Er Rong', 'R Golpo', 'Er Pujo', 'R Shor', 'Er Mon',
+    ],
+    moods: [
+      'Acoustic', 'Pujo Mix', 'Lo-Fi Bangla', 'Reels Edit', 'Film Version', 'Unplugged',
+      'Slowed Reverb', 'Folk Fusion', 'Indie Cut', 'Studio Mix', 'Piano Version', '8D Audio', 'Club Remix', '2026 Special',
+    ],
     gradients: [['#059669', '#6366F1'], ['#3B82F6', '#8B5CF6'], ['#6366F1', '#EC4899']],
     scales: [[220.0, 277.18, 329.63, 440.0], [246.94, 293.66, 369.99, 493.88]],
     baseBpm: 88,
@@ -1797,14 +1914,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'Sushin Shyam', 'Vineeth Sreenivasan', 'Hesham Abdul Wahab', 'Vijay Yesudas', 'KS Harisankar',
       'Sithara Krishnakumar', 'Shaan Rahman', 'Gopi Sundar', 'Jakes Bejoy', 'Dabzee',
+      'Job Kurian', 'Deepak Dev', 'M. Jayachandran', 'K.S. Chithra',
     ],
     albums: [
       'Mollywood Magic', 'Kochi Nights', 'Backwater Melodies', 'Onam Beats', 'Aavesham Groove',
       'Hridayam Strings', 'Malabar Breeze', 'Mollywood 2026', 'Monsoon Kerala', 'Tharangam',
+      'Munnar Mist', 'Thrissur Beats',
     ],
-    prefixes: ['Mazha', 'Nila', 'Kaattu', 'Hridayam', 'Thani', 'Vennila', 'Malare', 'Oru', 'Pookkal', 'Swaram', 'Kochi', 'Raavu', 'Swapnam'],
-    cores: ['Tharangam', 'Paattu', 'Varnam', 'Sangeetham', 'Kaalam', 'Chuvadu', 'Mizhi', 'Mazhai', 'Katha', 'Geetham', 'Naalam'],
-    moods: ['Mollywood Cut', 'Bass Mix', 'Acoustic', 'Reels Edit', 'Slowed Reverb', '2026 Special'],
+    prefixes: [
+      'Mazha', 'Nila', 'Kaattu', 'Hridayam', 'Thani', 'Vennila', 'Malare', 'Oru', 'Pookkal', 'Swaram',
+      'Kochi', 'Raavu', 'Swapnam', 'Manam', 'Karthika', 'Chethi', 'Onam', 'Kaayal', 'Thennal', 'Alakal',
+      'Kili', 'Mizhikal', 'Ponnu', 'Chandanam', 'Megham', 'Neelam', 'Aakasham', 'Varnam', 'Nottam', 'Pranayam',
+    ],
+    cores: [
+      'Tharangam', 'Paattu', 'Varnam', 'Sangeetham', 'Kaalam', 'Chuvadu', 'Mizhi', 'Mazhai',
+      'Katha', 'Geetham', 'Naalam', 'Raagam', 'Kaattu', 'Swapnam', 'Orukkam', 'Mozhi',
+      'Thanal', 'Pookkalam', 'Vasantham', 'Nilaavu', 'Koothu', 'Thennal', 'Manasu', 'Smarana', 'Utsavam',
+    ],
+    moods: [
+      'Mollywood Cut', 'Bass Mix', 'Acoustic', 'Reels Edit', 'Slowed Reverb', '2026 Special',
+      'Lo-Fi Mix', 'Onam Beat', 'Club Edit', 'Unplugged', 'Studio Mix', '8D Audio', 'Folk Cut', 'Mashup',
+    ],
     gradients: [['#10B981', '#6366F1'], ['#EF4444', '#7C3AED'], ['#0EA5E9', '#EC4899']],
     scales: [[220.0, 261.63, 329.63, 440.0], [246.94, 311.13, 369.99, 493.88]],
     baseBpm: 102,
@@ -1816,14 +1946,27 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     artists: [
       'VIBE Studio', 'Sudip Beats', 'Ananya Strings', 'Bansuri Collective', 'Sitar Lo-Fi Lab',
       'Tabla Groove', 'Raga Chill', 'Deccan Synth', 'Himalayan Flute', 'Mumbai Midnight',
+      'Ganges Ambient', 'Varanasi Echoes',
     ],
     albums: [
       'Original Instrumentals', 'Indian Lo-Fi Vault', 'Sunset Ragas', 'Monsoon Piano',
       'Sitar & Chill', 'Cinematic Reels', 'Devotional Flute', 'Neon Tabla 2026',
+      'Study Focus Raga', 'Cosmic Tanpura',
     ],
-    prefixes: ['Raga', 'Monsoon', 'Sitar', 'Bansuri', 'Twilight', 'Ghat', 'Varanasi', 'Jaipur', 'Kochi', 'Himalaya', 'Saffron', 'Midnight', 'Lotus'],
-    cores: ['Serenade', 'Reverie', 'Chill', 'Flow', 'Echoes', 'Pulse', 'Horizon', 'Strings', 'Groove', 'Breeze', 'Waves'],
-    moods: ['Lo-Fi 84 BPM', 'Studio Instrumental', 'Chill Mix', 'Reel Background', 'Ambient Cut', 'Acoustic'],
+    prefixes: [
+      'Raga', 'Monsoon', 'Sitar', 'Bansuri', 'Twilight', 'Ghat', 'Varanasi', 'Jaipur', 'Kochi', 'Himalaya',
+      'Saffron', 'Midnight', 'Lotus', 'Santoor', 'Sarod', 'Tabla', 'Veena', 'Dawn', 'Dusk', 'Temple',
+      'Sacred', 'Narmada', 'Ganga', 'Kaveri', 'Cloud', 'Golden', 'Velvet', 'Crystal', 'Zen', 'Aura',
+    ],
+    cores: [
+      'Serenade', 'Reverie', 'Chill', 'Flow', 'Echoes', 'Pulse', 'Horizon', 'Strings',
+      'Groove', 'Breeze', 'Waves', 'Meditation', 'Drift', 'Harmony', 'Reflection', 'Cadence',
+      'Bloom', 'Mirage', 'Resonance', 'Solitude', 'Vibes', 'Journey', 'Nocturne', 'Whispers', 'Motion',
+    ],
+    moods: [
+      'Lo-Fi 84 BPM', 'Studio Instrumental', 'Chill Mix', 'Reel Background', 'Ambient Cut', 'Acoustic',
+      'Slowed Reverb', 'Meditation', 'Piano Solo', 'Flute Session', 'Beat Tape', '8D Spatial', 'Cinematic', '2026 Vault',
+    ],
     gradients: [['#4F46E5', '#1E1B4B'], ['#F59E0B', '#EC4899'], ['#10B981', '#0284C7']],
     scales: [[261.63, 329.63, 392.0, 493.88], [293.66, 369.99, 440.0, 554.37], [220.0, 261.63, 329.63, 440.0]],
     baseBpm: 86,
@@ -1832,48 +1975,54 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
 
 function buildIndiaMusicCatalog(): VibeSong[] {
   const catalog: VibeSong[] = [...CORE_FLAGSHIP_SONGS];
-  const seenKeys = new Set(
+  const coreSeenKeys = new Set(
     CORE_FLAGSHIP_SONGS.map((s) => `${s.language}:${s.title.toLowerCase()}`)
   );
 
-  // Target ~455 generated songs per language across 11 languages (~5,005 generated + core = 5,100+ total)
-  const SONGS_PER_LANGUAGE = 455;
+  // Target 9,100 generated songs per language across 11 languages (100,100 generated + core = 100,195+ total)
+  const SONGS_PER_LANGUAGE = 9100;
 
   for (let bIdx = 0; bIdx < LANGUAGE_BLUEPRINTS.length; bIdx += 1) {
     const bp = LANGUAGE_BLUEPRINTS[bIdx];
-    let addedForLang = 0;
-    let seed = 0;
+    const pLen = bp.prefixes.length;
+    const cLen = bp.cores.length;
+    const mLen = bp.moods.length;
+    const aLen = bp.artists.length;
+    const alLen = bp.albums.length;
+    const gLen = bp.gradients.length;
+    const sLen = bp.scales.length;
+    const langPrefix = bp.language.toLowerCase().slice(0, 4);
+    const maxCombos = pLen * cLen * mLen;
 
-    while (addedForLang < SONGS_PER_LANGUAGE) {
-      const pIdx = seed % bp.prefixes.length;
-      const cIdx = Math.floor(seed / bp.prefixes.length) % bp.cores.length;
-      const mIdx =
-        Math.floor(seed / (bp.prefixes.length * bp.cores.length)) % bp.moods.length;
-      const aIdx = (seed + bIdx * 3) % bp.artists.length;
-      const alIdx = (seed * 2 + bIdx) % bp.albums.length;
-      seed += 1;
+    let addedForLang = 0;
+    for (let seed = 0; seed < maxCombos && addedForLang < SONGS_PER_LANGUAGE; seed += 1) {
+      const pIdx = seed % pLen;
+      const cIdx = Math.floor(seed / pLen) % cLen;
+      const mIdx = Math.floor(seed / (pLen * cLen)) % mLen;
+      const aIdx = (seed + bIdx * 3) % aLen;
+      const alIdx = (seed * 2 + bIdx) % alLen;
 
       const artist = bp.artists[aIdx];
       const album = bp.albums[alIdx];
       const mood = bp.moods[mIdx];
       const rawTitle = `${bp.prefixes[pIdx]} ${bp.cores[cIdx]}`;
       const title = mIdx === 0 ? rawTitle : `${rawTitle} (${mood})`;
-      const dedupeKey = `${bp.language}:${title.toLowerCase()}`;
 
-      if (seenKeys.has(dedupeKey)) continue;
-      seenKeys.add(dedupeKey);
+      if (coreSeenKeys.size > 0 && coreSeenKeys.has(`${bp.language}:${title.toLowerCase()}`)) {
+        continue;
+      }
 
       const isLatest = addedForLang % 4 === 0;
       const isTrending = addedForLang % 7 === 0;
       const category =
-        isLatest && addedForLang < 60
+        isLatest && addedForLang < 600
           ? 'Latest 2025-26'
           : addedForLang % 2 === 0
             ? bp.category
             : bp.altCategory;
 
       catalog.push({
-        id: `in_lib_${bp.language.toLowerCase().slice(0, 4)}_${addedForLang + 1}`,
+        id: `in_lib_${langPrefix}_${addedForLang + 1}`,
         title,
         artist,
         movieOrAlbum: album,
@@ -1883,8 +2032,8 @@ function buildIndiaMusicCatalog(): VibeSong[] {
         year: isLatest ? 2026 : 2020 + (addedForLang % 6),
         durationSec: 25 + (addedForLang % 16),
         bpm: bp.baseBpm + ((addedForLang * 3) % 24) - 8,
-        notesHz: bp.scales[addedForLang % bp.scales.length],
-        moodGradient: bp.gradients[addedForLang % bp.gradients.length],
+        notesHz: bp.scales[addedForLang % sLen],
+        moodGradient: bp.gradients[addedForLang % gLen],
         searchQuery:
           bp.language === 'Instrumental'
             ? undefined
@@ -1915,27 +2064,38 @@ export function filterIndianSongs(params: {
   const cat = params.category || 'All';
   const lang = params.language || 'All';
 
-  return source.filter((song) => {
+  if (!q && cat === 'All' && lang === 'All') {
+    return source;
+  }
+
+  const out: VibeSong[] = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const song = source[i];
+    if (lang !== 'All' && song.language !== lang) {
+      continue;
+    }
     if (cat !== 'All') {
       if (cat === 'Latest 2025-26') {
-        if (song.category !== 'Latest 2025-26' && !song.isLatest) return false;
+        if (song.category !== 'Latest 2025-26' && !song.isLatest) continue;
       } else if (song.category !== cat) {
-        return false;
+        continue;
       }
     }
-    if (lang !== 'All' && song.language !== lang) {
-      return false;
+    if (q) {
+      if (
+        !song.title.toLowerCase().includes(q) &&
+        !song.artist.toLowerCase().includes(q) &&
+        !song.movieOrAlbum.toLowerCase().includes(q) &&
+        !song.genre.toLowerCase().includes(q) &&
+        !song.language.toLowerCase().includes(q) &&
+        !song.category.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
     }
-    if (!q) return true;
-    return (
-      song.title.toLowerCase().includes(q) ||
-      song.artist.toLowerCase().includes(q) ||
-      song.movieOrAlbum.toLowerCase().includes(q) ||
-      song.genre.toLowerCase().includes(q) ||
-      song.language.toLowerCase().includes(q) ||
-      song.category.toLowerCase().includes(q)
-    );
-  });
+    out.push(song);
+  }
+  return out;
 }
 
 export function formatSongDuration(seconds: number): string {

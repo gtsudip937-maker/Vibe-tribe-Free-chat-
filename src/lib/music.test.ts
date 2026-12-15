@@ -11,10 +11,10 @@ import {
   sanitizeSongMetadata,
 } from './music';
 
-test('India music package ships 5000+ songs across all categories and 11 languages', () => {
+test('India music package ships 1,00,000+ (1 lakh+) songs across all categories and 11 languages', () => {
   assert.ok(
-    INDIAN_CURATED_SONGS.length >= 5000,
-    `Expected at least 5000 Indian songs, got ${INDIAN_CURATED_SONGS.length}`
+    INDIAN_CURATED_SONGS.length >= 100000,
+    `Expected at least 100,000 Indian songs, got ${INDIAN_CURATED_SONGS.length}`
   );
   assert.ok(INDIAN_SONG_CATEGORIES.length >= 10, 'Expected full Indian genre categories');
 
@@ -22,22 +22,26 @@ test('India music package ships 5000+ songs across all categories and 11 languag
     if (lang === 'All') continue;
     const langSongs = filterIndianSongs({ language: lang });
     assert.ok(
-      langSongs.length >= 400,
-      `Expected at least 400 songs for ${lang}, got ${langSongs.length}`
+      langSongs.length >= 9000,
+      `Expected at least 9,000 songs for ${lang}, got ${langSongs.length}`
     );
   }
 
   const latestSongs = filterIndianSongs({ category: 'Latest 2025-26' });
-  assert.ok(latestSongs.length >= 200, 'Expected rich Latest 2025-26 Indian hits');
+  assert.ok(latestSongs.length >= 2000, 'Expected rich Latest 2025-26 Indian hits');
 
   const bhaktiSongs = filterIndianSongs({ category: 'Bhakti' });
-  assert.ok(bhaktiSongs.length >= 100, 'Expected Bhakti songs');
+  assert.ok(bhaktiSongs.length >= 2000, 'Expected Bhakti songs');
 });
 
-test('filterIndianSongs searches across title, artist, movie/album, and language', () => {
+test('filterIndianSongs searches across title, artist, movie/album, and language quickly', () => {
+  const startMs = Date.now();
   const arijit = filterIndianSongs({ query: 'arijit' });
+  const elapsedMs = Date.now() - startMs;
+
   assert.ok(arijit.length >= 5);
   assert.ok(arijit.some((s) => s.title === 'Kesariya'));
+  assert.ok(elapsedMs < 500, `Expected 1 lakh search under 500ms, took ${elapsedMs}ms`);
 
   const stree2 = filterIndianSongs({ query: 'stree 2' });
   assert.ok(stree2.some((s) => s.title === 'Aaj Ki Raat'));

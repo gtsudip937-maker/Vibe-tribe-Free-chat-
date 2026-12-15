@@ -97,9 +97,12 @@ groupsRouter.post('/', requireAuth, (req: AuthedRequest, res) => {
     | undefined;
   const isPrem = isUserCurrentlyPremium(freshUser);
 
-  const { name, description, themeId, bgColor, emoji, announcement, memberIds } = req.body as {
+  const { name, description, iconUrl, coverUrl, wallpaperUrl, themeId, bgColor, emoji, announcement, memberIds } = req.body as {
     name?: string;
     description?: string;
+    iconUrl?: string;
+    coverUrl?: string;
+    wallpaperUrl?: string;
     themeId?: string;
     bgColor?: string;
     emoji?: string;
@@ -122,12 +125,15 @@ groupsRouter.post('/', requireAuth, (req: AuthedRequest, res) => {
   const id = `grp_${crypto.randomUUID()}`;
   const now = Date.now();
   db.prepare(
-    `INSERT INTO groups (id, name, description, theme_id, bg_color, emoji, announcement, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO groups (id, name, description, icon_url, cover_url, wallpaper_url, theme_id, bg_color, emoji, announcement, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     cleanName,
     (description || '').trim().slice(0, 240),
+    (iconUrl || '').trim().slice(0, 500),
+    (coverUrl || '').trim().slice(0, 500),
+    (wallpaperUrl || '').trim().slice(0, 500),
     chosenTheme,
     (bgColor || '#0B0F1E').trim().slice(0, 30),
     (emoji || '💬').trim().slice(0, 8),

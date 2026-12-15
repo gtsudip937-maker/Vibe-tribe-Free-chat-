@@ -67,6 +67,51 @@ export const UNICODE_FONT_STYLES: UnicodeFontStyle[] = [
   { id: 'circled', name: 'Bubble Badges', tier: 'premium', transform: (s) => mapAlphaDigits(s, 0x24b6, 0x24d0) },
 ];
 
+export type NicknameCaseMode = 'normal' | 'upper' | 'lower' | 'title';
+export type NicknameSpacerMode = 'none' | 'dot' | 'star' | 'dash' | 'space';
+
+export const NICKNAME_SYMBOL_CHIPS = [
+  '✨', '👑', '🔥', '💎', '🦋', '⚡', '★', '✿',
+  '🖤', '🎧', '🎯', '🌙', '💫', '꧁', '꧂', '『', '』', '♡',
+];
+
+export const NICKNAME_CUSTOM_FRAMES: Array<{ label: string; prefix: string; suffix: string }> = [
+  { label: 'None', prefix: '', suffix: '' },
+  { label: 'Sparkles', prefix: '✨ ', suffix: ' ✨' },
+  { label: 'Crown', prefix: '♛ ', suffix: ' ♛' },
+  { label: 'Wings', prefix: '꧁ ', suffix: ' ꧂' },
+  { label: 'Brackets', prefix: '『', suffix: '』' },
+  { label: 'Heart', prefix: '𓆩♡𓆪 ', suffix: ' 𓆩♡𓆪' },
+  { label: 'Bolt', prefix: '⚡ ', suffix: ' ⚡' },
+  { label: 'Star', prefix: '★ ', suffix: ' ★' },
+  { label: 'Diamond', prefix: '💎 ', suffix: ' 💎' },
+  { label: 'Butterfly', prefix: '🦋 ', suffix: ' 🦋' },
+  { label: 'Flora', prefix: '✿ ', suffix: ' ✿' },
+  { label: 'Royal', prefix: '༺ ', suffix: ' ༻' },
+];
+
+export function applyNicknameCase(input: string, mode: NicknameCaseMode): string {
+  if (mode === 'upper') return input.toUpperCase();
+  if (mode === 'lower') return input.toLowerCase();
+  if (mode === 'title') {
+    return input.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  return input;
+}
+
+export function applyNicknameSpacer(input: string, mode: NicknameSpacerMode): string {
+  if (mode === 'none') return input;
+  const sep =
+    mode === 'dot'
+      ? '·'
+      : mode === 'star'
+        ? '✦'
+        : mode === 'dash'
+          ? '•'
+          : ' ';
+  return Array.from(input).join(sep);
+}
+
 export function transformNicknameText(
   rawText: string,
   styleId: string,
@@ -77,6 +122,22 @@ export function transformNicknameText(
   const style = UNICODE_FONT_STYLES.find((u) => u.id === styleId) || UNICODE_FONT_STYLES[0];
   const core = style.transform(clean);
   return `${prefix}${core}${suffix}`.slice(0, 48);
+}
+
+export function buildCustomNickname(opts: {
+  baseText: string;
+  styleId: string;
+  prefix?: string;
+  suffix?: string;
+  caseMode?: NicknameCaseMode;
+  spacerMode?: NicknameSpacerMode;
+}): string {
+  const trimmed = opts.baseText.trim().slice(0, 28) || 'VibeStar';
+  const cased = applyNicknameCase(trimmed, opts.caseMode || 'normal');
+  const style = UNICODE_FONT_STYLES.find((u) => u.id === opts.styleId) || UNICODE_FONT_STYLES[0];
+  const fontApplied = style.transform(cased);
+  const spaced = applyNicknameSpacer(fontApplied, opts.spacerMode || 'none');
+  return `${opts.prefix || ''}${spaced}${opts.suffix || ''}`.slice(0, 48);
 }
 
 const DECOR_FRAMES: Array<[string, string]> = [

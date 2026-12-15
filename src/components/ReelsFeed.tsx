@@ -106,7 +106,7 @@ export function ReelsFeed({
   const gridVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const programmaticScrollUntilRef = useRef<number>(0);
 
-  const [reelTab, setReelTab] = useState<'all' | 'videos' | 'mine'>('all');
+  const [reelTab, setReelTab] = useState<'all' | 'videos' | 'promo' | 'mine'>('all');
   const [reelsMuted, setReelsMuted] = useState<boolean>(() => readSessionReelsMuted());
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
 
@@ -182,8 +182,10 @@ export function ReelsFeed({
   }, [mediaPickerReelId, openCommentsReelId, confirmDeleteReelId, uploaderOpen]);
 
   const allReels = posts.filter((p) => Boolean(p.isReel || p.mediaType === 'video' || p.mediaUrl));
+  const promoReelsCount = allReels.filter((r) => Boolean(r.isPromotion && r.promoUrl)).length;
   const visibleReels = allReels.filter((r) => {
     if (reelTab === 'videos') return r.mediaType === 'video';
+    if (reelTab === 'promo') return Boolean(r.isPromotion && r.promoUrl);
     if (reelTab === 'mine') return Boolean(currentUser && r.userId === currentUser.id);
     return true;
   });
@@ -1478,19 +1480,21 @@ export function ReelsFeed({
       )}
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {(
           [
             ['all', `All Reels (${allReels.length})`],
             ['videos', 'Video Reels'],
+            ['promo', `Promotions (${promoReelsCount})`],
             ['mine', 'My Reels'],
           ] as const
         ).map(([id, label]) => (
           <button
             key={id}
             type="button"
+            data-testid={`reels-tab-${id}`}
             onClick={() => setReelTab(id)}
-            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
               reelTab === id
                 ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
                 : 'bg-[#131026] border border-white/10 text-slate-300 hover:text-white'
@@ -1508,7 +1512,9 @@ export function ReelsFeed({
           <p className="text-sm text-slate-200 font-medium">
             {reelTab === 'mine'
               ? 'You have not uploaded a Reel yet.'
-              : 'No Reels found in this category yet.'}
+              : reelTab === 'promo'
+                ? 'No Promotion Reels with product links yet.'
+                : 'No Reels found in this category yet.'}
           </p>
           <button
             type="button"
