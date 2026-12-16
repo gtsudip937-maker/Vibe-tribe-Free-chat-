@@ -90,18 +90,24 @@ class VibeSongPlayer {
     void this.play(key, opts);
   }
 
-  async resolvePreviewUrl(query: string): Promise<PreviewCacheEntry | null> {
+  async resolvePreviewUrl(query: string, fallbackQuery?: string): Promise<PreviewCacheEntry | null> {
     const cleanQ = query.trim();
-    if (!cleanQ) return null;
-    const cacheKey = cleanQ.toLowerCase();
+    const cleanFallback = (fallbackQuery || '').trim();
+    if (!cleanQ && !cleanFallback) return null;
+    const cacheKey = `${cleanQ.toLowerCase()}||${cleanFallback.toLowerCase()}`;
     if (this.previewCache.has(cacheKey)) {
       return this.previewCache.get(cacheKey) ?? null;
     }
 
     try {
-      const res = await fetch(`/api/music/preview?q=${encodeURIComponent(cleanQ)}`, {
+      const params = new URLSearchParams();
+      if (cleanQ) params.set('q', cleanQ);
+      if (cleanFallback && cleanFallback.toLowerCase() !== cleanQ.toLowerCase()) {
+        params.set('fallback', cleanFallback);
+      }
+      const res = await fetch(`/api/music/preview?${params.toString()}`, {
         method: 'GET',
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(4000),
       });
       if (!res.ok) {
         this.previewCache.set(cacheKey, null);
@@ -148,16 +154,21 @@ class VibeSongPlayer {
         ? INDIAN_CURATED_SONGS.find((s) => `vibetribe-synth:${s.id}` === url)
         : undefined) || findSongByMeta(opts.songTitle, opts.songArtist);
 
-    // If URL is not ready yet (curated synth ID), prime the HTMLAudioElement with a silent frame
+    // If URL is not ready yet (curated synth ID or custom title), prime the HTMLAudioElement with a silent frame
     // during the user gesture so browser autoplay stays unlocked after the async preview fetch!
     if (!url || url.startsWith('vibetribe-synth:')) {
       try {
         audio.loop = false;
         audio.volume = 0.01;
         audio.src = SILENT_WAV_DATA_URI;
-        void audio.play().catch(() => {});
+        await audio.play().catch(() => {});
+        audio.pause();
       } catch {
         // Ignore silent prime failure
+      }
+
+      if (this.playbackSessionId !== sessionId || this.currentKey !== key) {
+        return;
       }
 
       const query =
@@ -165,9 +176,15 @@ class VibeSongPlayer {
         (opts.songTitle && matched?.language !== 'Instrumental'
           ? `${opts.songTitle} ${opts.songArtist || ''}`.trim()
           : '');
+      const fallbackQuery =
+        matched && matched.language !== 'Instrumental'
+          ? `${matched.artist} ${matched.language}`
+          : opts.songArtist && opts.songArtist !== 'Original Audio'
+            ? opts.songArtist
+            : opts.songTitle || '';
 
       if (query) {
-        const resolved = await this.resolvePreviewUrl(query);
+        const resolved = await this.resolvePreviewUrl(query, fallbackQuery);
         if (this.playbackSessionId !== sessionId || this.currentKey !== key) {
           return;
         }
@@ -183,6 +200,7 @@ class VibeSongPlayer {
 
     if (url && !url.startsWith('vibetribe-synth:')) {
       try {
+        audio.pause();
         audio.loop = true;
         audio.volume = 0.78;
         audio.src = url;
@@ -196,9 +214,19 @@ class VibeSongPlayer {
         };
         audio.onerror = triggerFallback;
         audio.onended = () => {
-          if (this.currentKey === key) this.stop();
+          if (this.playbackSessionId === sessionId && this.currentKey === key) {
+            this.stop();
+          }
         };
-        audio.play().catch(triggerFallback);
+        audio.play().catch((err: unknown) => {
+          if (this.playbackSessionId !== sessionId || this.currentKey !== key) {
+            return;
+          }
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+          triggerFallback();
+        });
         return;
       } catch {
         // Fall through to multi-voice synth

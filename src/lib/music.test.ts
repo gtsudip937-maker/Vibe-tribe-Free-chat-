@@ -48,6 +48,12 @@ test('filterIndianSongs searches across title, artist, movie/album, and language
 
   const punjabiLatest = filterIndianSongs({ category: 'Latest 2025-26', language: 'Punjabi' });
   assert.ok(punjabiLatest.some((s) => s.title === 'Tauba Tauba'));
+
+  assert.ok(filterIndianSongs({ category: 'Bhakti', language: 'Hindi' }).length >= 100);
+  assert.ok(filterIndianSongs({ category: 'Party & DJ', language: 'Hindi' }).length >= 100);
+  assert.ok(filterIndianSongs({ category: 'Romantic', language: 'Punjabi' }).length >= 100);
+  assert.ok(filterIndianSongs({ category: 'Sad & Soul', language: 'Hindi' }).length >= 100);
+  assert.ok(filterIndianSongs({ category: 'Bhakti', language: 'Bhojpuri' }).length >= 100);
 });
 
 test('song metadata lookup, formatting, duration, and sanitization work cleanly', () => {

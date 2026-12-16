@@ -74,6 +74,7 @@ export function SongPicker({
   const [searchingLive, setSearchingLive] = useState(false);
   const [liveAvailable, setLiveAvailable] = useState(true);
   const [showCustomEntry, setShowCustomEntry] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const [brokenArtIds, setBrokenArtIds] = useState<Record<string, boolean>>({});
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
   const [visibleLimit, setVisibleLimit] = useState(60);
@@ -212,7 +213,8 @@ export function SongPicker({
 
     // Upgrade curated Indian track to real 30s studio preview URL seamlessly if available online
     if (!song.url && song.searchQuery) {
-      const resolved = await vibeSongPlayer.resolvePreviewUrl(song.searchQuery);
+      const fallbackQ = song.language !== 'Instrumental' ? `${song.artist} ${song.language}` : undefined;
+      const resolved = await vibeSongPlayer.resolvePreviewUrl(song.searchQuery, fallbackQ);
       if (resolved?.previewUrl && latestSelectionRef.current === selectionToken) {
         onChange({
           songTitle: song.title,
@@ -244,6 +246,7 @@ export function SongPicker({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingAudio(true);
+    setUploadError('');
     try {
       const uploaded = await uploadFilesToCloud([file], 'gallery', 'public');
       const item = uploaded.items[0];
@@ -261,23 +264,47 @@ export function SongPicker({
       vibeSongPlayer.play('picker-uploaded', next);
       onNotify?.(`Song "${next.songTitle}" added from device!`);
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : 'Unable to upload audio file');
+      const msg = err instanceof Error ? err.message : 'Unable to upload audio file';
+      setUploadError(msg);
+      onNotify?.(msg);
     } finally {
       setUploadingAudio(false);
       e.target.value = '';
     }
   }
 
-  function applyCustomTitle() {
+  async function applyCustomTitle() {
     const cleanTitle = customTitle.trim();
     if (!cleanTitle) return;
-    latestSelectionRef.current = `custom:${Date.now()}`;
-    onChange({
+    const cleanArtist = customArtist.trim().slice(0, 80) || 'Original Audio';
+    const token = `custom:${Date.now()}`;
+    latestSelectionRef.current = token;
+    const initial: SelectedSongValue = {
       songTitle: cleanTitle.slice(0, 100),
-      songArtist: customArtist.trim().slice(0, 80) || 'Original Audio',
+      songArtist: cleanArtist,
       songUrl: value.songUrl || `vibetribe-synth:${INDIAN_CURATED_SONGS[0].id}`,
-    });
+    };
+    onChange(initial);
     setOpen(false);
+    vibeSongPlayer.play('picker-custom', initial);
+    onNotify?.(`"${initial.songTitle}" added to your ${contextLabel || 'post'}!`);
+
+    const query = cleanArtist === 'Original Audio' ? cleanTitle : `${cleanTitle} ${cleanArtist}`;
+    const resolved = await vibeSongPlayer.resolvePreviewUrl(query, cleanTitle);
+    if (resolved?.previewUrl && latestSelectionRef.current === token) {
+      onChange({
+        songTitle: initial.songTitle,
+        songArtist: initial.songArtist,
+        songUrl: resolved.previewUrl,
+      });
+    }
+  }
+
+  function resetFilters() {
+    setQuery('');
+    setDebouncedQuery('');
+    setCategory('All');
+    setLanguage('All');
   }
 
   function clearSong() {
@@ -286,6 +313,7 @@ export function SongPicker({
     onChange({ songTitle: '', songArtist: '', songUrl: '' });
     setCustomTitle('');
     setCustomArtist('');
+    setUploadError('');
   }
 
   return (
@@ -473,6 +501,43 @@ export function SongPicker({
                   );
                 })}
               </div>
+              {/* Active Selected Song Bar inside Modal */}
+              {hasSong && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-pink-500/15 border border-pink-400/35 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Music2 className="w-3.5 h-3.5 text-pink-300 shrink-0" />
+                    <span className="truncate font-medium text-pink-100">
+                      {formatSongLabel(value.songTitle, value.songArtist)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => vibeSongPlayer.toggle('picker-modal-active', value)}
+                      aria-label={playingKey === 'picker-modal-active' ? 'Stop active song' : 'Play active song'}
+                      className="h-7 px-2.5 rounded-lg bg-white/15 hover:bg-white/20 text-[11px] font-semibold text-white flex items-center gap-1"
+                    >
+                      {playingKey === 'picker-modal-active' ? (
+                        <>
+                          <Square className="w-3 h-3 text-pink-300" /> Stop
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3 h-3 text-violet-200" /> Play
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearSong}
+                      aria-label="Clear active song"
+                      className="h-7 px-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[11px] font-semibold text-rose-200"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Song List Body */}
@@ -607,16 +672,25 @@ export function SongPicker({
                 </div>
 
                 {curatedSongs.length === 0 ? (
-                  <div className="rounded-2xl bg-[#16122D] border border-white/10 p-4 text-center">
+                  <div className="rounded-2xl bg-[#16122D] border border-white/10 p-4 text-center space-y-2.5">
                     <p className="text-xs text-slate-300">
                       No curated tracks match this filter. Reset category/language or search above to fetch live songs.
                     </p>
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="min-h-[34px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                    >
+                      Reset Filters
+                    </button>
                   </div>
                 ) : (
                   <>
                     <div className="divide-y divide-white/10 rounded-2xl bg-[#15112B] border border-white/10 overflow-hidden">
                       {visibleCuratedSongs.map((song) => {
-                        const selected = value.songTitle === song.title;
+                        const selected =
+                          value.songTitle === song.title &&
+                          (!value.songArtist || value.songArtist === song.artist);
                         const playKey = `picker-${song.id}`;
                         const isPlaying = playingKey === playKey;
                         return (
@@ -731,12 +805,24 @@ export function SongPicker({
                 </button>
               </div>
 
+              {uploadError && (
+                <p className="text-[11px] text-rose-300 bg-rose-500/15 border border-rose-400/30 rounded-lg px-2.5 py-1.5">
+                  {uploadError}
+                </p>
+              )}
+
               {showCustomEntry && (
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
                   <input
                     type="text"
                     value={customTitle}
                     onChange={(e) => setCustomTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void applyCustomTitle();
+                      }
+                    }}
                     placeholder="Type custom song title..."
                     aria-label="Custom song title"
                     className="sm:col-span-5 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/15 text-xs text-white placeholder:text-slate-500"
@@ -745,13 +831,19 @@ export function SongPicker({
                     type="text"
                     value={customArtist}
                     onChange={(e) => setCustomArtist(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void applyCustomTitle();
+                      }
+                    }}
                     placeholder="Singer / artist (optional)"
                     aria-label="Custom song artist"
                     className="sm:col-span-4 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/15 text-xs text-white placeholder:text-slate-500"
                   />
                   <button
                     type="button"
-                    onClick={applyCustomTitle}
+                    onClick={() => void applyCustomTitle()}
                     disabled={!customTitle.trim()}
                     className="sm:col-span-3 h-10 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-40"
                   >

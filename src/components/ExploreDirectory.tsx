@@ -18,7 +18,10 @@ import {
   ChevronRight,
   Maximize2,
   Music2,
+  Play,
+  Square,
 } from 'lucide-react';
+import { vibeSongPlayer } from '../utils/audioPlayer';
 import { apiFetch, formatRelativeTime } from '../utils/api';
 import type { FeedPost, PostComment, UserProfile } from '../types/vibe';
 import type { TranslationKeys } from '../lib/i18n';
@@ -71,6 +74,17 @@ export function ExploreDirectory({
   const [reportDetails, setReportDetails] = useState('');
   const [connectionsModalTab, setConnectionsModalTab] = useState<'followers' | 'following' | null>(null);
   const [fullscreenPost, setFullscreenPost] = useState<FeedPost | null>(null);
+  const [playingSongKey, setPlayingSongKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
+
+  useEffect(() => {
+    return vibeSongPlayer.subscribe(setPlayingSongKey);
+  }, []);
+
+  useEffect(() => {
+    if (!fullscreenPost && vibeSongPlayer.getPlayingKey()?.startsWith('explore-post-')) {
+      vibeSongPlayer.stop();
+    }
+  }, [fullscreenPost?.id]);
 
   async function loadDirectory() {
     setLoading(true);
@@ -1031,14 +1045,29 @@ export function ExploreDirectory({
             )}
 
             {fullscreenPost.songTitle && (
-              <div className="absolute bottom-3 left-3 right-3 sm:left-5 sm:right-auto max-w-sm pointer-events-none">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[11px] font-medium text-pink-200 max-w-full">
+              <div className="absolute bottom-3 left-3 right-3 sm:left-5 sm:right-auto max-w-sm">
+                <button
+                  type="button"
+                  onClick={() =>
+                    vibeSongPlayer.toggle(`explore-post-${fullscreenPost.id}`, {
+                      songTitle: fullscreenPost.songTitle,
+                      songArtist: fullscreenPost.songArtist,
+                      songUrl: fullscreenPost.songUrl,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md border border-white/20 text-[11px] font-medium text-pink-200 max-w-full cursor-pointer"
+                >
+                  {playingSongKey === `explore-post-${fullscreenPost.id}` ? (
+                    <Square className="w-3 h-3 text-pink-400 shrink-0" />
+                  ) : (
+                    <Play className="w-3 h-3 text-pink-400 shrink-0" />
+                  )}
                   <Music2 className="w-3.5 h-3.5 text-pink-400 shrink-0" />
                   <span className="truncate">
                     {fullscreenPost.songTitle}
                     {fullscreenPost.songArtist ? ` · ${fullscreenPost.songArtist}` : ''}
                   </span>
-                </div>
+                </button>
               </div>
             )}
           </div>

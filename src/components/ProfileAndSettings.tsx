@@ -22,12 +22,14 @@ import {
   RotateCw,
   Share2,
   ShieldCheck,
+  Square,
   Trash2,
   TrendingUp,
   Wand2,
   X,
   ZoomIn,
 } from 'lucide-react';
+import { vibeSongPlayer } from '../utils/audioPlayer';
 import type { TranslationKeys } from '../lib/i18n';
 import type { FeedPost, StoryItem, UserProfile } from '../types/vibe';
 import { apiFetch, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
@@ -140,6 +142,17 @@ export function ProfileAndSettings({
   const [promoDraftUrl, setPromoDraftUrl] = useState('');
   const [promoDraftLabel, setPromoDraftLabel] = useState('Shop Product');
   const [savingPromo, setSavingPromo] = useState(false);
+  const [playingSongKey, setPlayingSongKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
+
+  useEffect(() => {
+    return vibeSongPlayer.subscribe(setPlayingSongKey);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedPost && vibeSongPlayer.getPlayingKey()?.startsWith('profile-post-')) {
+      vibeSongPlayer.stop();
+    }
+  }, [selectedPost?.id]);
 
   // Edit Profile fields
   const [displayName, setDisplayName] = useState(currentUser?.displayName || '');
@@ -1360,14 +1373,29 @@ export function ProfileAndSettings({
             )}
 
             {selectedPost.songTitle && (
-              <div className="absolute bottom-3 left-3 right-3 sm:left-5 sm:right-auto max-w-sm pointer-events-none">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-[11px] font-medium text-pink-200 max-w-full">
+              <div className="absolute bottom-3 left-3 right-3 sm:left-5 sm:right-auto max-w-sm">
+                <button
+                  type="button"
+                  onClick={() =>
+                    vibeSongPlayer.toggle(`profile-post-${selectedPost.id}`, {
+                      songTitle: selectedPost.songTitle,
+                      songArtist: selectedPost.songArtist,
+                      songUrl: selectedPost.songUrl,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md border border-white/20 text-[11px] font-medium text-pink-200 max-w-full cursor-pointer"
+                >
+                  {playingSongKey === `profile-post-${selectedPost.id}` ? (
+                    <Square className="w-3 h-3 text-pink-400 shrink-0" />
+                  ) : (
+                    <Play className="w-3 h-3 text-pink-400 shrink-0" />
+                  )}
                   <Music2 className="w-3.5 h-3.5 text-pink-400 shrink-0" />
                   <span className="truncate">
                     {selectedPost.songTitle}
                     {selectedPost.songArtist ? ` · ${selectedPost.songArtist}` : ''}
                   </span>
-                </div>
+                </button>
               </div>
             )}
           </div>

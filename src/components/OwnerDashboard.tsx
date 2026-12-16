@@ -29,6 +29,7 @@ import {
   Megaphone,
   ShieldCheck,
   ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
 import type {
@@ -137,6 +138,20 @@ interface OwnerOverviewData {
     webhookPath: string;
     razorpayWebhookPath: string;
     maskedBankWebhookSecret: string;
+    gmailPaymentVerifyEnabled?: boolean;
+    trustedPaymentSenders?: string;
+    gmailScanner?: {
+      configured: boolean;
+      enabled: boolean;
+      gmailUser: string;
+      trustedSenders: string;
+      lastScanAt: number;
+      lastScanStatus: 'idle' | 'ok' | 'not_configured' | 'disabled' | 'error';
+      lastScanMessage: string;
+      lastScannedCount: number;
+      lastMatchedCount: number;
+      scanning: boolean;
+    };
     recentBankCredits: Array<{
       id: string;
       utr_reference: string;
@@ -269,6 +284,10 @@ export function OwnerDashboard({
   const [bankUtrInput, setBankUtrInput] = useState('');
   const [bankAmountInput, setBankAmountInput] = useState('');
   const [submittingBankCredit, setSubmittingBankCredit] = useState(false);
+  const [gmailPaymentVerifyEnabled, setGmailPaymentVerifyEnabled] = useState(true);
+  const [trustedPaymentSenders, setTrustedPaymentSenders] = useState('');
+  const [scanningGmailPayments, setScanningGmailPayments] = useState(false);
+  const [showAppsScriptHelper, setShowAppsScriptHelper] = useState(false);
 
   // Manual Paytm QR verification queue state
   const [bankVerifiedByTx, setBankVerifiedByTx] = useState<Record<string, boolean>>({});
@@ -365,6 +384,8 @@ export function OwnerDashboard({
       if (res.autoVerifyStatus) {
         setAutoVerifyEnabled(res.autoVerifyStatus.autoVerifyEnabled);
         setRazorpayKeyIdInput(res.autoVerifyStatus.razorpayKeyId || '');
+        setGmailPaymentVerifyEnabled(res.autoVerifyStatus.gmailPaymentVerifyEnabled ?? true);
+        setTrustedPaymentSenders(res.autoVerifyStatus.trustedPaymentSenders || '');
       }
       if (res.serverConfig) {
         setCustomDomainInput(res.serverConfig.customDomain || '');
@@ -492,6 +513,8 @@ export function OwnerDashboard({
         method: 'PUT',
         body: JSON.stringify({
           autoVerifyEnabled,
+          gmailPaymentVerifyEnabled,
+          trustedPaymentSenders,
           razorpayKeyId: razorpayKeyIdInput,
           razorpayKeySecret: razorpayKeySecretInput || undefined,
           razorpayWebhookSecret: razorpayWebhookSecretInput || undefined,
@@ -505,6 +528,36 @@ export function OwnerDashboard({
       onNotify(err instanceof Error ? err.message : 'Unable to save auto-verify settings');
     } finally {
       setSavingAutoVerify(false);
+    }
+  }
+
+  async function handleScanPaymentEmailsNow() {
+    setScanningGmailPayments(true);
+    try {
+      const res = await apiFetch<{
+        scanResult: {
+          ok: boolean;
+          reason?: string;
+          scannedCount: number;
+          acceptedCreditsCount: number;
+          matchedOrdersCount: number;
+        };
+      }>('/api/owner/scan-payment-emails', { method: 'POST' });
+
+      if (res.scanResult.ok) {
+        onNotify(
+          res.scanResult.matchedOrdersCount > 0
+            ? `Matched & auto-activated ${res.scanResult.matchedOrdersCount} payment(s) from Gmail!`
+            : `Scanned ${res.scanResult.scannedCount} inbox email(s). No new pending matches right now.`
+        );
+      } else {
+        onNotify(res.scanResult.reason || 'Could not scan Gmail inbox yet.');
+      }
+      loadOverview();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to scan Gmail inbox');
+    } finally {
+      setScanningGmailPayments(false);
     }
   }
 
@@ -1603,7 +1656,7 @@ export function OwnerDashboard({
                       Automatic Payment Verification &amp; Auto-Approval
                     </h3>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Verifies real Razorpay UPI/card captures OR incoming Paytm/Bank SMS credit alerts by exact UTR &amp; ₹ amount and activates the purchased subscription automatically.
+                      Verifies real Razorpay UPI/card captures OR incoming FamPay/Paytm/Bank SMS &amp; notification credit alerts by exact UTR &amp; ₹ amount and activates the purchased subscription automatically.
                     </p>
                   </div>
                   <span
@@ -1620,7 +1673,7 @@ export function OwnerDashboard({
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                  {/* Live Bank / Paytm SMS Credit Entry + Webhook Setup */}
+                  {/* Live Bank / FamPay / Paytm SMS Credit Entry + Webhook Setup */}
                   <div className="space-y-4">
                     <form
                       onSubmit={handleRecordBankCredit}
@@ -1628,10 +1681,10 @@ export function OwnerDashboard({
                     >
                       <div>
                         <p className="text-xs font-bold text-sky-200">
-                          Instant Bank / Paytm Credit Matcher (SMS Paste or UTR)
+                          Instant FamPay / Bank / Paytm Credit Matcher (SMS Paste or UTR)
                         </p>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          Paste a real Bank/Paytm credit SMS (or enter UTR &amp; ₹ amount) to auto-match &amp; approve any matching subscription instantly.
+                          Paste a real FamPay, Paytm, or Bank credit alert (or enter UTR &amp; ₹ amount) to auto-match &amp; approve any matching subscription instantly.
                         </p>
                       </div>
 
@@ -1640,7 +1693,7 @@ export function OwnerDashboard({
                         data-testid="owner-bank-sms-input"
                         value={bankSmsInput}
                         onChange={(e) => setBankSmsInput(e.target.value)}
-                        placeholder="Paste bank credit SMS e.g. Rs.49.00 credited to a/c via UPI Ref 887766554433"
+                        placeholder="Paste FamPay/Bank credit alert e.g. FamPay: Rahul sent you ₹49 via rahul@fam. Txn ID: 445566778899"
                         className="w-full p-3 rounded-xl bg-[#131026] border border-white/10 text-xs text-white placeholder:text-slate-500"
                       />
 
@@ -1676,13 +1729,13 @@ export function OwnerDashboard({
                       </button>
                     </form>
 
-                    {/* Automated SMS Relay Webhook Endpoint Info */}
+                    {/* Automated FamPay / SMS Relay Webhook Endpoint Info */}
                     <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2.5 text-xs">
                       <p className="font-bold text-white">
-                        24/7 Automatic SMS Relay Webhook (MacroDroid / Tasker)
+                        24/7 FamPay / Bank Notification Relay Webhook (MacroDroid / Tasker)
                       </p>
                       <p className="text-[11px] text-slate-400">
-                        Forward incoming Bank/Paytm credit SMS messages to this POST endpoint with header <code className="text-sky-300">Authorization: Bearer &lt;token&gt;</code> for zero-touch automatic plan activation:
+                        Forward incoming FamPay notification or Bank/Paytm SMS messages to this POST endpoint with header <code className="text-sky-300">Authorization: Bearer &lt;token&gt;</code> for zero-touch automatic plan activation:
                       </p>
                       <code className="block p-2 rounded-lg bg-black/50 text-[11px] font-mono text-emerald-300 break-all">
                         {typeof window !== 'undefined'
@@ -1713,26 +1766,140 @@ export function OwnerDashboard({
 
                   {/* Live Razorpay Gateway Config + Recent Bank Credits */}
                   <div className="space-y-4">
+                    {/* Owner Gmail Inbox (PhonePe / Bank Email Notification) Auto-Verifier */}
+                    <div
+                      data-testid="owner-gmail-payment-panel"
+                      className="p-4 rounded-2xl bg-[#0B0918] border border-sky-400/25 space-y-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Mail className="w-4 h-4 text-sky-300 shrink-0" />
+                          <p className="font-bold text-white truncate">
+                            PhonePe / Bank Email Auto-Verify (Owner Gmail)
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            data.autoVerifyStatus?.gmailScanner?.configured
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-200'
+                          }`}
+                        >
+                          {data.autoVerifyStatus?.gmailScanner?.configured
+                            ? `Connected · ${data.autoVerifyStatus.gmailScanner.gmailUser}`
+                            : 'App Password Needed'}
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Reads incoming verified{' '}
+                        <strong className="text-white">Bank / PhonePe Business / Paytm / FamPay</strong>{' '}
+                        credit emails from your Owner Gmail automatically (checked every ~12s while a user is paying), matching DKIM/SPF, exact ₹ amount, and UTR before unlocking.
+                      </p>
+
+                      {!data.autoVerifyStatus?.gmailScanner?.configured && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-100">
+                          <span>
+                            Add your Gmail &amp; 16-char Google App Password once in Email Setup to turn this on automatically.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSection('email')}
+                            className="h-7 px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 font-semibold text-amber-100 shrink-0"
+                          >
+                            Open Email Setup
+                          </button>
+                        </div>
+                      )}
+
+                      {data.autoVerifyStatus?.gmailScanner?.lastScanMessage && (
+                        <p className="text-[11px] text-sky-200/90 bg-sky-500/10 border border-sky-400/20 rounded-xl px-3 py-2">
+                          {data.autoVerifyStatus.gmailScanner.lastScanMessage}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="owner-scan-gmail-payments-btn"
+                          onClick={handleScanPaymentEmailsNow}
+                          disabled={scanningGmailPayments}
+                          className="h-9 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${scanningGmailPayments ? 'animate-spin' : ''}`} />
+                          {scanningGmailPayments ? 'Scanning Gmail...' : 'Scan Gmail Inbox Now'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowAppsScriptHelper((v) => !v)}
+                          className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-slate-200"
+                        >
+                          {showAppsScriptHelper ? 'Hide Apps Script' : 'Gmail Apps Script (Port 443)'}
+                        </button>
+                      </div>
+
+                      {showAppsScriptHelper && (
+                        <div className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-1.5 text-[10px] text-slate-300">
+                          <p className="font-semibold text-sky-200">
+                            Alternative (Works even if host blocks IMAP port 993): paste into script.google.com on your Owner Gmail with a 1-minute trigger:
+                          </p>
+                          <pre className="overflow-x-auto font-mono text-[10px] text-emerald-300 leading-relaxed whitespace-pre-wrap break-all">
+{`function forwardPaymentEmails() {
+  var threads = GmailApp.search('is:unread newer_than:1d (credited OR "Money Received" OR UTR)');
+  threads.forEach(function(t) {
+    t.getMessages().forEach(function(m) {
+      UrlFetchApp.fetch('${typeof window !== 'undefined' ? `${window.location.origin}${data.autoVerifyStatus?.webhookPath || '/api/payments/bank-credit-webhook'}` : '/api/payments/bank-credit-webhook'}', {
+        method: 'post', contentType: 'application/json',
+        headers: { Authorization: 'Bearer ${revealedBankSecret || 'PASTE_WEBHOOK_TOKEN_FROM_BELOW'}' },
+        payload: JSON.stringify({ source: 'gmail_apps_script', message: m.getSubject() + ' ' + m.getPlainBody() })
+      });
+    });
+    t.markRead();
+  });
+}`}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+
                     <form
                       onSubmit={handleSaveAutoVerifyConfig}
                       className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-white">
-                          Razorpay Instant UPI / Card Gateway
+                          Auto-Verify &amp; Razorpay Gateway Settings
                         </p>
-                        <label className="inline-flex items-center gap-1.5 text-[11px] text-emerald-200 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={autoVerifyEnabled}
-                            onChange={(e) => setAutoVerifyEnabled(e.target.checked)}
-                            className="accent-emerald-500"
-                          />
-                          Enable Auto-Verify
-                        </label>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-sky-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={gmailPaymentVerifyEnabled}
+                              onChange={(e) => setGmailPaymentVerifyEnabled(e.target.checked)}
+                              className="accent-sky-400"
+                            />
+                            Gmail Auto-Scan
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-emerald-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={autoVerifyEnabled}
+                              onChange={(e) => setAutoVerifyEnabled(e.target.checked)}
+                              className="accent-emerald-500"
+                            />
+                            Enable Auto-Verify
+                          </label>
+                        </div>
                       </div>
 
                       <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={trustedPaymentSenders}
+                          onChange={(e) => setTrustedPaymentSenders(e.target.value)}
+                          placeholder="Extra trusted bank/payment senders (optional, e.g. alerts@sbi.co.in)"
+                          className="w-full h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                        />
                         <input
                           type="text"
                           value={razorpayKeyIdInput}
@@ -1769,7 +1936,7 @@ export function OwnerDashboard({
                         disabled={savingAutoVerify}
                         className="w-full h-10 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-60"
                       >
-                        {savingAutoVerify ? 'Saving Gateway...' : 'Save Razorpay & Auto-Verify Settings'}
+                        {savingAutoVerify ? 'Saving Gateway...' : 'Save Gmail, Razorpay & Auto-Verify Settings'}
                       </button>
                     </form>
 
@@ -2039,24 +2206,24 @@ export function OwnerDashboard({
                 <div className="space-y-4">
                   <div>
                     <h3 className="font-display text-lg font-bold text-white">
-                      Official Paytm QR &amp; UPI Receiver Setup
+                      Custom UPI Gateway Setup (FamPay QR / Paytm QR)
                     </h3>
                     <p className="text-xs text-slate-400">
-                      This exact Paytm QR image (Payee: {payeeName}, UPI: {upiId || 'sudip0007@ptyes'}) is displayed directly to users during checkout.
+                      Upload your FamPay QR or Paytm QR image and enter your <code className="text-sky-300">@fam</code> / UPI ID (current: {upiId || 'sudip0007@ptyes'}). Buyers get a direct &quot;Pay in FamPay / UPI App&quot; button plus QR scan &amp; auto-UTR verify!
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="owner-upi-id" className="block text-xs text-slate-300 mb-1">
-                        Official UPI ID
+                        Official FamPay / Paytm UPI ID
                       </label>
                       <input
                         id="owner-upi-id"
                         type="text"
                         value={upiId}
                         onChange={(e) => setUpiId(e.target.value)}
-                        placeholder="sudip0007@ptyes"
+                        placeholder="e.g. yourname@fam or sudip0007@ptyes"
                         className="w-full h-11 px-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
                       />
                     </div>

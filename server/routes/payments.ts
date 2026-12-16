@@ -29,6 +29,11 @@ import {
   normalizeUtrCode,
   parseBankCreditAlert,
 } from '../../src/lib/paymentVerification.ts';
+import {
+  getGmailScannerStatus,
+  getOwnerGmailImapConfig,
+  runGmailPaymentInboxScan,
+} from '../paymentEmailScanner.ts';
 
 export const OFFICIAL_PAYTM_QR_SQUARE_URL = '/assets/payments/paytm_qr_square.jpg';
 export const OFFICIAL_PAYTM_QR_URL = '/assets/payments/paytm_qr_full.jpg';
@@ -138,6 +143,7 @@ export function getPaymentAutoVerifyStatus() {
     )
     .all();
 
+  const gmailCfg = getOwnerGmailImapConfig();
   return {
     autoVerifyEnabled: row?.auto_verify_enabled !== 0,
     gatewayConfigured: Boolean(keyId && keySecret),
@@ -148,6 +154,9 @@ export function getPaymentAutoVerifyStatus() {
     razorpayWebhookPath: '/api/payments/webhook',
     maskedBankWebhookSecret: maskedBankSecret,
     recentBankCredits,
+    gmailPaymentVerifyEnabled: gmailCfg.enabled,
+    trustedPaymentSenders: gmailCfg.trustedSendersRaw,
+    gmailScanner: getGmailScannerStatus(),
   };
 }
 
@@ -464,6 +473,22 @@ export async function tryAutoVerifyWithBankCreditOrGateway(txnIdOrOrderId: strin
         return { verified: true, method: 'bank_credit_auto_match', note };
       }
     }
+
+    // 1b. If not yet in DB ledger, trigger Owner Gmail Inbox scan (throttled every ~10s)
+    //     so incoming PhonePe / Bank email notifications auto-verify seamlessly.
+    const emailScan = await scanGmailPaymentInboxNow(false);
+    if (!emailScan.skipped && emailScan.matchedOrdersCount > 0) {
+      const updatedTxn = db
+        .prepare('SELECT status, owner_note FROM transactions WHERE id = ?')
+        .get(txn.id) as { status: string; owner_note?: string } | undefined;
+      if (updatedTxn?.status === 'verified') {
+        return {
+          verified: true,
+          method: 'bank_credit_auto_match',
+          note: updatedTxn.owner_note || 'Auto-verified via Owner Gmail payment alert',
+        };
+      }
+    }
   }
 
   // 2. Check live Razorpay Orders / Payments API if gateway credentials are configured
@@ -669,6 +694,27 @@ export async function processVerifiedBankCredit(input: {
   };
 }
 
+export async function scanGmailPaymentInboxNow(force = false) {
+  return runGmailPaymentInboxScan({
+    force,
+    reason: force ? 'owner_manual_scan' : 'auto_poll',
+    onCreditFound: async (credit) => {
+      const res = await processVerifiedBankCredit({
+        utr: credit.utr,
+        amountInr: credit.amountInr,
+        payerUpi: credit.payerUpi,
+        source: 'gmail_inbox_imap',
+        rawPayload: {
+          senderEmail: credit.senderEmail,
+          subject: credit.subject,
+          utrCandidates: credit.utrCandidates,
+        },
+      });
+      return { autoApproved: res.autoApproved };
+    },
+  });
+}
+
 paymentsRouter.get('/catalog', (_req, res) => {
   const items = db.prepare('SELECT * FROM premium_items ORDER BY created_at ASC').all();
   const { keyId, keySecret } = getRazorpayConfig();
@@ -681,7 +727,11 @@ paymentsRouter.get('/catalog', (_req, res) => {
     gatewayConfigured: Boolean(keyId && keySecret),
     autoVerifyEnabled: autoStatus.autoVerifyEnabled,
     manualPayment: getManualPaymentSettings(),
-    supportedMethods: ['Instant Razorpay UPI / Card', 'Paytm QR + Auto-UTR Verify', 'GPay / PhonePe'],
+    supportedMethods: [
+      'Direct FamPay / UPI App',
+      'FamPay & Paytm QR + Auto-UTR Verify',
+      'GPay / PhonePe / BHIM',
+    ],
   });
 });
 

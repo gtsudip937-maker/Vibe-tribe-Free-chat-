@@ -202,13 +202,27 @@ musicRouter.get('/search', async (req, res) => {
 // Fast single-track preview resolver (used when playing/attaching curated Indian tracks)
 musicRouter.get('/preview', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
-  if (!q) {
+  const fallback = typeof req.query.fallback === 'string' ? req.query.fallback.trim().slice(0, 100) : '';
+  if (!q && !fallback) {
     res.json({ found: false });
     return;
   }
 
-  const { results, liveAvailable } = await queryItunesIndia(q, 3);
-  const first = results[0];
+  let liveAvailable = true;
+  let first: LiveIndianSongResult | undefined;
+
+  if (q) {
+    const primary = await queryItunesIndia(q, 3);
+    liveAvailable = primary.liveAvailable;
+    first = primary.results.find((r) => Boolean(r.previewUrl));
+  }
+
+  if ((!first || !first.previewUrl) && fallback && fallback.toLowerCase() !== q.toLowerCase()) {
+    const secondary = await queryItunesIndia(fallback, 5);
+    liveAvailable = secondary.liveAvailable;
+    first = secondary.results.find((r) => Boolean(r.previewUrl));
+  }
+
   if (!first || !first.previewUrl) {
     res.json({ found: false, liveAvailable });
     return;

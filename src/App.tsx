@@ -1424,7 +1424,7 @@ export default function App() {
           isProfileView ? 'hidden md:block' : ''
         }`}
       >
-        <div className="max-w-7xl mx-auto min-h-[56px] md:h-16 pt-1.5 pb-1 md:py-0 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-6">
+        <div className="max-w-7xl mx-auto min-h-[56px] md:h-16 pt-1.5 pb-1 md:py-0 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4">
           <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
             <button
               type="button"
@@ -1458,7 +1458,7 @@ export default function App() {
             </button>
           </div>
 
-          <nav aria-label="Primary Desktop Navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <nav aria-label="Primary Desktop Navigation" className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium">
             {(
               [
                 ['home', t.navHome],
@@ -1522,9 +1522,9 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* Desktop Inline User Search */}
-            <div className="relative hidden lg:block w-56">
+            <div className="relative hidden lg:block w-36 xl:w-52">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"

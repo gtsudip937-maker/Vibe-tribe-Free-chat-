@@ -1607,6 +1607,7 @@ interface LanguageCatalogBlueprint {
   language: Exclude<IndianSongLanguage, 'All'>;
   category: Exclude<IndianSongCategory, 'All'>;
   altCategory: Exclude<IndianSongCategory, 'All'>;
+  categories: Array<Exclude<IndianSongCategory, 'All'>>;
   artists: string[];
   albums: string[];
   prefixes: string[];
@@ -1622,6 +1623,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Hindi',
     category: 'Bollywood',
     altCategory: 'Romantic',
+    categories: ['Bollywood', 'Romantic', 'Party & DJ', 'Sad & Soul', 'Bhakti', 'Indie & Lo-Fi'],
     artists: [
       'Arijit Singh', 'Shreya Ghoshal', 'Vishal Mishra', 'Jubin Nautiyal', 'Sachet-Parampara',
       'Pritam', 'Sachin-Jigar', 'Anuv Jain', 'Badshah', 'Neha Kakkar', 'Darshan Raval',
@@ -1655,6 +1657,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Punjabi',
     category: 'Punjabi',
     altCategory: 'Party & DJ',
+    categories: ['Punjabi', 'Party & DJ', 'Romantic', 'Sad & Soul', 'Indie & Lo-Fi'],
     artists: [
       'Karan Aujla', 'Diljit Dosanjh', 'Shubh', 'Sidhu Moose Wala', 'AP Dhillon', 'Guru Randhawa',
       'Harrdy Sandhu', 'Ammy Virk', 'Parmish Verma', 'B Praak', 'Sunanda Sharma', 'Nimrat Khaira',
@@ -1687,6 +1690,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Telugu',
     category: 'South Hits',
     altCategory: 'Latest 2025-26',
+    categories: ['South Hits', 'Romantic', 'Party & DJ', 'Sad & Soul', 'Bhakti'],
     artists: [
       'Devi Sri Prasad', 'Anirudh Ravichander', 'Thaman S', 'Sid Sriram', 'M.M. Keeravani',
       'Armaan Malik', 'Shreya Ghoshal', 'Ram Miriyala', 'Mangli', 'Haricharan',
@@ -1719,6 +1723,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Tamil',
     category: 'South Hits',
     altCategory: 'Party & DJ',
+    categories: ['South Hits', 'Party & DJ', 'Romantic', 'Sad & Soul', 'Bhakti', 'Indie & Lo-Fi'],
     artists: [
       'Anirudh Ravichander', 'A.R. Rahman', 'Yuvan Shankar Raja', 'Sid Sriram', 'Dhanush',
       'G.V. Prakash', 'Santhosh Narayanan', 'Shreya Ghoshal', 'Chinmayi', 'Vijay Antony',
@@ -1751,6 +1756,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Bhojpuri',
     category: 'Bhojpuri & Desi',
     altCategory: 'Party & DJ',
+    categories: ['Bhojpuri & Desi', 'Party & DJ', 'Romantic', 'Bhakti', 'Sad & Soul'],
     artists: [
       'Pawan Singh', 'Khesari Lal Yadav', 'Shilpi Raj', 'Neelkamal Singh', 'Ritesh Pandey',
       'Arvind Akela Kallu', 'Pramod Premi', 'Ankush Raja', 'Antra Singh Priyanka', 'Dinesh Lal Yadav',
@@ -1783,6 +1789,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Haryanvi',
     category: 'Bhojpuri & Desi',
     altCategory: 'Party & DJ',
+    categories: ['Bhojpuri & Desi', 'Party & DJ', 'Romantic', 'Sad & Soul'],
     artists: [
       'Renuka Panwar', 'Sapna Choudhary', 'Dhanda Nyoliwala', 'Masoom Sharma', 'Raju Punjabi',
       'Pranjal Dahiya', 'Sumit Goswami', 'Khasa Aala Chahar', 'Gulzaar Chhaniwala', 'GD Kaur',
@@ -1815,6 +1822,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Marathi',
     category: 'Bhojpuri & Desi',
     altCategory: 'Romantic',
+    categories: ['Bhojpuri & Desi', 'Romantic', 'Party & DJ', 'Bhakti', 'Sad & Soul'],
     artists: [
       'Ajay-Atul', 'Shreya Ghoshal', 'Avadhoot Gupte', 'Bela Shende', 'Vaishali Samant',
       'Adarsh Shinde', 'Swapnil Bandodkar', 'Arya Ambekar', 'Nakash Aziz', 'Salil Kulkarni',
@@ -1847,6 +1855,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Gujarati',
     category: 'Bhojpuri & Desi',
     altCategory: 'Party & DJ',
+    categories: ['Bhojpuri & Desi', 'Party & DJ', 'Bhakti', 'Romantic', 'Sad & Soul'],
     artists: [
       'Aditya Gadhvi', 'Kinjal Dave', 'Geeta Rabari', 'Jigardan Gadhavi', 'Kirtidan Gadhvi',
       'Darshan Raval', 'Osman Mir', 'Parthiv Gohil', 'Aishwarya Majmudar', 'Umesh Barot',
@@ -1879,6 +1888,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Bengali',
     category: 'Bhojpuri & Desi',
     altCategory: 'Indie & Lo-Fi',
+    categories: ['Bhojpuri & Desi', 'Indie & Lo-Fi', 'Romantic', 'Sad & Soul', 'Bhakti'],
     artists: [
       'Anupam Roy', 'Arijit Singh', 'Iman Chakraborty', 'Shreya Ghoshal', 'Nachiketa',
       'Lagnajita Chakraborty', 'Rupam Islam', 'Jeet Gannguli', 'Monali Thakur', 'Somlata Acharyya',
@@ -1911,6 +1921,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Malayalam',
     category: 'South Hits',
     altCategory: 'Indie & Lo-Fi',
+    categories: ['South Hits', 'Indie & Lo-Fi', 'Romantic', 'Sad & Soul', 'Party & DJ'],
     artists: [
       'Sushin Shyam', 'Vineeth Sreenivasan', 'Hesham Abdul Wahab', 'Vijay Yesudas', 'KS Harisankar',
       'Sithara Krishnakumar', 'Shaan Rahman', 'Gopi Sundar', 'Jakes Bejoy', 'Dabzee',
@@ -1943,6 +1954,7 @@ const LANGUAGE_BLUEPRINTS: LanguageCatalogBlueprint[] = [
     language: 'Instrumental',
     category: 'Indie & Lo-Fi',
     altCategory: 'Bhakti',
+    categories: ['Indie & Lo-Fi', 'Bhakti', 'Romantic', 'Sad & Soul'],
     artists: [
       'VIBE Studio', 'Sudip Beats', 'Ananya Strings', 'Bansuri Collective', 'Sitar Lo-Fi Lab',
       'Tabla Groove', 'Raga Chill', 'Deccan Synth', 'Himalayan Flute', 'Mumbai Midnight',
@@ -2014,12 +2026,8 @@ function buildIndiaMusicCatalog(): VibeSong[] {
 
       const isLatest = addedForLang % 4 === 0;
       const isTrending = addedForLang % 7 === 0;
-      const category =
-        isLatest && addedForLang < 600
-          ? 'Latest 2025-26'
-          : addedForLang % 2 === 0
-            ? bp.category
-            : bp.altCategory;
+      const cats = bp.categories && bp.categories.length > 0 ? bp.categories : [bp.category, bp.altCategory];
+      const category = cats[addedForLang % cats.length];
 
       catalog.push({
         id: `in_lib_${langPrefix}_${addedForLang + 1}`,

@@ -11,7 +11,7 @@ import { socialRouter } from './server/routes/social.ts';
 import { storiesRouter } from './server/routes/stories.ts';
 import { mediaRouter } from './server/routes/media.ts';
 import { chatRouter } from './server/routes/chat.ts';
-import { paymentsRouter, razorpayWebhookHandler } from './server/routes/payments.ts';
+import { paymentsRouter, razorpayWebhookHandler, scanGmailPaymentInboxNow } from './server/routes/payments.ts';
 import { ownerRouter } from './server/routes/owner.ts';
 import { groupsRouter } from './server/routes/groups.ts';
 import { pushRouter } from './server/routes/push.ts';
@@ -568,9 +568,24 @@ async function startServer() {
   });
 
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let paymentEmailPollTimer: ReturnType<typeof setInterval> | null = null;
 
   httpServer.listen(port, host, () => {
     console.log(`VIBE TRIBE standalone server [${isProd ? 'production' : 'development'}] listening on http://${host}:${port}`);
+
+    paymentEmailPollTimer = setInterval(() => {
+      try {
+        const pendingRow = db
+          .prepare("SELECT COUNT(*) as c FROM transactions WHERE status IN ('pending', 'pending_approval')")
+          .get() as { c: number } | undefined;
+        if (pendingRow && pendingRow.c > 0) {
+          void scanGmailPaymentInboxNow(false).catch(() => {});
+        }
+      } catch {
+        // Ignore transient poll error
+      }
+    }, 25_000);
+    paymentEmailPollTimer.unref();
 
     if (isProd) {
       const cfg = getServerDeploymentConfig();
@@ -604,6 +619,10 @@ async function startServer() {
     if (keepAliveTimer) {
       clearInterval(keepAliveTimer);
       keepAliveTimer = null;
+    }
+    if (paymentEmailPollTimer) {
+      clearInterval(paymentEmailPollTimer);
+      paymentEmailPollTimer = null;
     }
     httpServer.close(async () => {
       try {

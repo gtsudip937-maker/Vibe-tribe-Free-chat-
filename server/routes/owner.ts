@@ -20,6 +20,7 @@ import {
   getPaymentAutoVerifyStatus,
   getSubscriptionPlans,
   processVerifiedBankCredit,
+  scanGmailPaymentInboxNow,
   unlockFeatureForUser,
 } from './payments.ts';
 import { parseBankCreditAlert } from '../../src/lib/paymentVerification.ts';
@@ -380,6 +381,8 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
     razorpayKeySecret,
     razorpayWebhookSecret,
     autoVerifyEnabled,
+    gmailPaymentVerifyEnabled,
+    trustedPaymentSenders,
     regenerateWebhookSecret,
   } = req.body as {
     upiId?: string;
@@ -390,12 +393,14 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
     razorpayKeySecret?: string;
     razorpayWebhookSecret?: string;
     autoVerifyEnabled?: boolean;
+    gmailPaymentVerifyEnabled?: boolean;
+    trustedPaymentSenders?: string;
     regenerateWebhookSecret?: boolean;
   };
 
   const existing = db
     .prepare(
-      "SELECT upi_id, payee_name, qr_image_url, instructions, razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc, auto_verify_secret_enc, auto_verify_enabled FROM payment_settings WHERE id = 'default'"
+      "SELECT upi_id, payee_name, qr_image_url, instructions, razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc, auto_verify_secret_enc, auto_verify_enabled, gmail_payment_verify_enabled, trusted_payment_senders FROM payment_settings WHERE id = 'default'"
     )
     .get() as
     | {
@@ -408,6 +413,8 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
         razorpay_webhook_secret_enc?: string;
         auto_verify_secret_enc?: string;
         auto_verify_enabled?: number;
+        gmail_payment_verify_enabled?: number;
+        trusted_payment_senders?: string;
       }
     | undefined;
 
@@ -454,13 +461,23 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
         ? 1
         : 0
       : existing?.auto_verify_enabled ?? 1;
+  const nextGmailVerifyEnabled =
+    typeof gmailPaymentVerifyEnabled === 'boolean'
+      ? gmailPaymentVerifyEnabled
+        ? 1
+        : 0
+      : existing?.gmail_payment_verify_enabled ?? 1;
+  const nextTrustedSenders =
+    trustedPaymentSenders !== undefined
+      ? trustedPaymentSenders.trim().slice(0, 500)
+      : existing?.trusted_payment_senders || '';
 
   db.prepare(
     `INSERT INTO payment_settings (
        id, upi_id, payee_name, qr_image_url, instructions,
        razorpay_key_id, razorpay_key_secret_enc, razorpay_webhook_secret_enc,
-       auto_verify_enabled, updated_at
-     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       auto_verify_enabled, gmail_payment_verify_enabled, trusted_payment_senders, updated_at
+     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        upi_id = excluded.upi_id,
        payee_name = excluded.payee_name,
@@ -470,6 +487,8 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
        razorpay_key_secret_enc = excluded.razorpay_key_secret_enc,
        razorpay_webhook_secret_enc = excluded.razorpay_webhook_secret_enc,
        auto_verify_enabled = excluded.auto_verify_enabled,
+       gmail_payment_verify_enabled = excluded.gmail_payment_verify_enabled,
+       trusted_payment_senders = excluded.trusted_payment_senders,
        updated_at = excluded.updated_at`
   ).run(
     cleanUpi,
@@ -480,6 +499,8 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
     nextRazorpaySecretEnc,
     nextRazorpayWebhookEnc,
     nextAutoEnabled,
+    nextGmailVerifyEnabled,
+    nextTrustedSenders,
     Date.now()
   );
 
@@ -496,6 +517,23 @@ ownerRouter.put('/payment-settings', (req: AuthedRequest, res) => {
     paymentSettings: getManualPaymentSettings(),
     autoVerifyStatus: getPaymentAutoVerifyStatus(),
     revealedSecret,
+  });
+});
+
+ownerRouter.post('/scan-payment-emails', async (req: AuthedRequest, res) => {
+  const scanResult = await scanGmailPaymentInboxNow(true);
+  if (scanResult.ok) {
+    logAdminAction(
+      req.user!.id,
+      'scan_payment_emails',
+      'payment_settings',
+      'default',
+      `Scanned Owner Gmail Inbox (${scanResult.scannedCount} checked, ${scanResult.matchedOrdersCount} matched)`
+    );
+  }
+  res.json({
+    scanResult,
+    autoVerifyStatus: getPaymentAutoVerifyStatus(),
   });
 });
 
