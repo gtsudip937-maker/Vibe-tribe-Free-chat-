@@ -19,16 +19,33 @@ This codebase runs **100% independently** on your own domain and server without 
    sudo systemctl restart vibetribe
    ```
 
-### Option B: Docker / Cloud Container (Railway, Render, Fly.io, VPS Docker)
+### Option B: Zeabur Free Plan (Zero Credit Card — Recommended Free Host)
+1. Push this repository to GitHub (via AI Studio **GitHub** button or `git push`).
+2. Create a free PostgreSQL database on **Neon.tech** or **Supabase** (no credit card required) and copy its `DATABASE_URL` connection string so user accounts, chats, payments, and media persist permanently across Zeabur container restarts/redeploys.
+3. Log into **zeabur.com** with GitHub → **Create Project** → **Deploy New Service** → **Git** → select this repository. Zeabur automatically detects the root `Dockerfile` on port `3000`.
+4. Add these **Environment Variables** in the Zeabur service:
+   - `NODE_ENV=production`
+   - `PORT=3000`
+   - `HOST=0.0.0.0`
+   - `DATA_DIR=/app/data`
+   - `APP_URL=https://vibetribeofficial.in`
+   - `PUBLIC_URL=https://vibetribeofficial.in`
+   - `CUSTOM_DOMAIN=vibetribeofficial.in`
+   - `ALLOWED_ORIGINS=https://vibetribeofficial.in,https://www.vibetribeofficial.in`
+   - `OWNER_EMAIL=gtsudip937@gmail.com`
+   - `DATABASE_URL=<your-neon-or-supabase-postgres-url>`
+5. In Zeabur **Domains**, generate a `.zeabur.app` domain first to test, then add `vibetribeofficial.in` and update your DNS CNAME/A records (if using **Cloudflare**, keep SSL/TLS mode on **Full** — not Full Strict — and proxy enabled to save server bandwidth).
+
+### Option C: Local Docker / Other Cloud Containers (Back4App, Render, VPS Docker)
 ```bash
 cp .env.example .env
 # Edit .env with your APP_URL=https://vibetribeofficial.in and CUSTOM_DOMAIN=vibetribeofficial.in
 docker compose up -d --build
 ```
 All user data, SQLite DB (`vibe-tribe.db`), and uploads persist inside the `/app/data` Docker volume.
-On free ephemeral hosts like Render Free Tier, add a `DATABASE_URL` environment variable (from a free Neon or Supabase PostgreSQL database) so accounts, chats, settings, and uploaded media automatically restore across restarts and redeploys.
+On free ephemeral hosts, always set `DATABASE_URL` (from Neon or Supabase PostgreSQL) so accounts, chats, settings, and uploaded media automatically restore across restarts and redeploys.
 
-### Option C: Local / Manual Standalone Production Start
+### Option D: Local / Manual Standalone Production Start
 ```bash
 npm ci
 npm run build:standalone

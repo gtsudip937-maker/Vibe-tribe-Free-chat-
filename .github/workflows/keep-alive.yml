@@ -1,10 +1,12 @@
-name: Keep Render Server Awake
+name: Manual Server Health Check
 
 on:
-  schedule:
-    # Ping every 5 minutes to keep Render Free Tier awake automatically
-    - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      health_url:
+        description: 'Public /api/ping URL to check'
+        required: false
+        default: 'https://vibetribeofficial.in/api/ping'
 
 jobs:
   ping-server:
@@ -12,8 +14,7 @@ jobs:
     steps:
       - name: Ping VIBE TRIBE backend
         run: |
-          STATUS=$(curl -sS --retry 2 --retry-delay 5 -o /tmp/ping.json -w "%{http_code}" --max-time 60 "https://vibe-tribe-3or6.onrender.com/api/ping" || echo "000")
-          echo "Render ping HTTP status: $STATUS"
+          TARGET_URL="${{ github.event.inputs.health_url || 'https://vibetribeofficial.in/api/ping' }}"
+          STATUS=$(curl -sS --retry 2 --retry-delay 5 -o /tmp/ping.json -w "%{http_code}" --max-time 60 "$TARGET_URL" || echo "000")
+          echo "Health ping ($TARGET_URL) HTTP status: $STATUS"
           cat /tmp/ping.json || true
-          DOMAIN_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 "https://vibetribeofficial.in/api/ping" || echo "000")
-          echo "Custom domain ping HTTP status: $DOMAIN_STATUS"

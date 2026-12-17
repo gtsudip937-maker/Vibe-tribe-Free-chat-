@@ -587,7 +587,7 @@ async function startServer() {
     }, 25_000);
     paymentEmailPollTimer.unref();
 
-    if (isProd) {
+    if (isProd && process.env.ENABLE_KEEP_ALIVE === 'true') {
       const cfg = getServerDeploymentConfig();
       const rawKeepAliveUrl = (process.env.RENDER_EXTERNAL_URL || cfg.publicUrl || '').trim();
       try {

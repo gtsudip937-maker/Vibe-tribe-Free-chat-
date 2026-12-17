@@ -789,7 +789,7 @@ export function getServerDeploymentConfig(): ServerDeploymentConfig {
       ? process.env.PUBLIC_URL
       : process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
         ? process.env.APP_URL
-        : '';
+        : process.env.ZEABUR_WEB_URL || '';
 
   return {
     customDomain: (row?.custom_domain || process.env.CUSTOM_DOMAIN || '').trim(),
