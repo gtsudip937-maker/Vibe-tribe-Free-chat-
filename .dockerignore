@@ -10,3 +10,4 @@ android-apk/.gradle
 android-apk/app/build
 android-apk/build
 *.log
+public/assets/aistudio

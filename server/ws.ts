@@ -55,20 +55,48 @@ export function sendToUser(userId: string, event: string, payload: unknown) {
   const sockets = clientsByUser.get(userId);
   if (!sockets) return;
   const message = JSON.stringify({ event, payload });
-  for (const ws of sockets) {
+  for (const ws of Array.from(sockets)) {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(message);
+      try {
+        ws.send(message);
+      } catch {
+        sockets.delete(ws);
+        try {
+          ws.terminate();
+        } catch {
+          // Ignore terminate error
+        }
+      }
+    } else if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      sockets.delete(ws);
     }
+  }
+  if (sockets.size === 0) {
+    clientsByUser.delete(userId);
   }
 }
 
 export function broadcastAll(event: string, payload: unknown) {
   const message = JSON.stringify({ event, payload });
-  for (const sockets of clientsByUser.values()) {
-    for (const ws of sockets) {
+  for (const [uid, sockets] of Array.from(clientsByUser.entries())) {
+    for (const ws of Array.from(sockets)) {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(message);
+        try {
+          ws.send(message);
+        } catch {
+          sockets.delete(ws);
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore terminate error
+          }
+        }
+      } else if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        sockets.delete(ws);
       }
+    }
+    if (sockets.size === 0) {
+      clientsByUser.delete(uid);
     }
   }
 }
@@ -169,8 +197,46 @@ export function createNotification(
 
 export function attachWebSocketServer(httpServer: HttpServer) {
   const wss = new WebSocketServer({ server: httpServer, path: '/ws', maxPayload: 64 * 1024 });
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+
+  wss.on('error', (err) => {
+    console.error('[WS] Server error:', err?.message || err);
+  });
+
+  // Sweep dead/zombie connections every 30s to keep RAM tight on free containers
+  const heartbeatTimer = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (aliveSockets.get(ws) === false) {
+        try {
+          ws.terminate();
+        } catch {
+          // Ignore
+        }
+        continue;
+      }
+      aliveSockets.set(ws, false);
+      try {
+        ws.ping();
+      } catch {
+        // Ignore
+      }
+    }
+  }, 30_000);
+  heartbeatTimer.unref();
+
+  wss.on('close', () => {
+    clearInterval(heartbeatTimer);
+  });
 
   wss.on('connection', (ws, req) => {
+    aliveSockets.set(ws, true);
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
+    ws.on('error', () => {
+      // Prevent uncaught socket error from crashing the server process
+    });
+
     const url = new URL(req.url || '/ws', 'http://localhost');
     const token =
       url.searchParams.get('token') ||

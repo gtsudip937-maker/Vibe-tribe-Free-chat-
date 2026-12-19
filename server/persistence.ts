@@ -289,3 +289,203 @@ export async function shutdownRemotePersistence(db: DatabaseSync, dbFilePath: st
     await p.end().catch(() => {});
   }
 }
+
+export interface MigrationSummaryCounts {
+  users: number;
+  posts: number;
+  stories: number;
+  messages: number;
+  groups: number;
+  transactions: number;
+  mediaRestored: number;
+  syncedToCloud: boolean;
+}
+
+export function createAtomicBackupSnapshot(db: DatabaseSync, dbFilePath: string): string {
+  const backupPath = `${dbFilePath}.export.${process.pid}.${Date.now()}.tmp`;
+  const escaped = backupPath.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${escaped}'`);
+  return backupPath;
+}
+
+function readTableCounts(db: DatabaseSync): Omit<MigrationSummaryCounts, 'mediaRestored' | 'syncedToCloud'> {
+  const countTable = (name: string): number => {
+    try {
+      const row = db.prepare(`SELECT COUNT(*) as c FROM "${name}"`).get() as { c: number } | undefined;
+      return Number(row?.c || 0);
+    } catch {
+      return 0;
+    }
+  };
+  return {
+    users: countTable('users'),
+    posts: countTable('posts'),
+    stories: countTable('stories'),
+    messages: countTable('messages'),
+    groups: countTable('groups'),
+    transactions: countTable('transactions'),
+  };
+}
+
+export async function restoreDbFromSqliteFile(
+  sourceFilePath: string,
+  targetDb: DatabaseSync,
+  dbFilePath: string,
+  DatabaseSyncCtor: typeof DatabaseSync
+): Promise<Omit<MigrationSummaryCounts, 'mediaRestored'>> {
+  const { isValidSqliteHeader } = await import('../src/lib/backupValidation.ts');
+  const fd = await fs.promises.open(sourceFilePath, 'r');
+  const headerBuf = Buffer.alloc(128);
+  try {
+    await fd.read(headerBuf, 0, 128, 0);
+  } finally {
+    await fd.close();
+  }
+  if (!isValidSqliteHeader(headerBuf)) {
+    throw new Error('Invalid file. Upload a real VIBE TRIBE SQLite .db backup file.');
+  }
+
+  // Validate integrity & required table before mutating the live database
+  const probe = new DatabaseSyncCtor(sourceFilePath, { readOnly: true });
+  let sourceTables: string[] = [];
+  try {
+    const check = probe.prepare('PRAGMA integrity_check;').get() as { integrity_check?: string } | undefined;
+    if (check?.integrity_check !== 'ok') {
+      throw new Error('Backup database integrity check failed.');
+    }
+    const rows = probe
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    sourceTables = rows.map((r) => r.name);
+    if (!sourceTables.includes('users')) {
+      throw new Error('Backup does not contain VIBE TRIBE users table.');
+    }
+  } finally {
+    try {
+      probe.close();
+    } catch {
+      // Ignore
+    }
+  }
+
+  // Save a single rotating safety copy of current live DB before swapping data
+  const safetyCopy = `${dbFilePath}.pre-migrate.bak`;
+  try {
+    await fs.promises.unlink(safetyCopy).catch(() => {});
+    const escapedSafety = safetyCopy.replace(/'/g, "''");
+    targetDb.exec(`VACUUM INTO '${escapedSafety}'`);
+  } catch {
+    // Non-fatal
+  }
+
+  const destTableRows = targetDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all() as Array<{ name: string }>;
+  const destTableSet = new Set(destTableRows.map((r) => r.name));
+  const commonTables = sourceTables.filter((t) => destTableSet.has(t));
+
+  const escapedSrc = sourceFilePath.replace(/'/g, "''");
+  targetDb.exec('PRAGMA foreign_keys = OFF;');
+  targetDb.exec(`ATTACH DATABASE '${escapedSrc}' AS old_src;`);
+  try {
+    targetDb.exec('BEGIN TRANSACTION;');
+    for (const table of commonTables) {
+      const destCols = (
+        targetDb.prepare(`PRAGMA main.table_info("${table}")`).all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      const srcCols = new Set(
+        (targetDb.prepare(`PRAGMA old_src.table_info("${table}")`).all() as Array<{ name: string }>).map(
+          (c) => c.name
+        )
+      );
+      const sharedCols = destCols.filter((c) => srcCols.has(c));
+      if (sharedCols.length === 0) continue;
+      const colList = sharedCols.map((c) => `"${c}"`).join(', ');
+      targetDb.exec(`DELETE FROM main."${table}";`);
+      targetDb.exec(`INSERT INTO main."${table}" (${colList}) SELECT ${colList} FROM old_src."${table}";`);
+    }
+    targetDb.exec('COMMIT;');
+  } catch (err) {
+    try {
+      targetDb.exec('ROLLBACK;');
+    } catch {
+      // Ignore
+    }
+    throw err;
+  } finally {
+    try {
+      targetDb.exec('DETACH DATABASE old_src;');
+    } catch {
+      // Ignore
+    }
+    targetDb.exec('PRAGMA foreign_keys = ON;');
+  }
+
+  const syncedToCloud = await syncDbSnapshotNow(targetDb, dbFilePath);
+  const counts = readTableCounts(targetDb);
+  return { ...counts, syncedToCloud };
+}
+
+export async function importRemoteDataFromPostgresUrl(
+  pgUrl: string,
+  targetDb: DatabaseSync,
+  dbFilePath: string,
+  uploadsDir: string,
+  DatabaseSyncCtor: typeof DatabaseSync
+): Promise<MigrationSummaryCounts> {
+  const { resolvePostgresConnectionConfig } = await import('../src/lib/persistenceConfig.ts');
+  const cfg = resolvePostgresConnectionConfig({ DATABASE_URL: pgUrl });
+  if (!cfg) {
+    throw new Error('Invalid PostgreSQL DATABASE_URL.');
+  }
+
+  const srcPool = new Pool({
+    connectionString: cfg.connectionString,
+    ssl: cfg.ssl,
+    max: 2,
+    connectionTimeoutMillis: 12_000,
+  });
+
+  const tmpFile = `${dbFilePath}.pgimport.${process.pid}.${Date.now()}.tmp`;
+  try {
+    const stateRes = await srcPool.query<{ db_bytes: Buffer }>(
+      "SELECT db_bytes FROM vibe_tribe_state WHERE id = 'primary'"
+    );
+    const snapshot = stateRes.rows[0]?.db_bytes;
+    if (!snapshot || snapshot.length === 0) {
+      throw new Error('No saved VIBE TRIBE backup found inside that PostgreSQL database.');
+    }
+
+    await fs.promises.writeFile(tmpFile, snapshot);
+    const tableResult = await restoreDbFromSqliteFile(tmpFile, targetDb, dbFilePath, DatabaseSyncCtor);
+
+    // Also pull media blobs safely (one-by-one to keep RAM low inside 256 MB)
+    let mediaRestored = 0;
+    try {
+      const mediaKeys = await srcPool.query<{ rel_path: string }>('SELECT rel_path FROM vibe_tribe_media');
+      for (const row of mediaKeys.rows) {
+        const cleanRel = String(row.rel_path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanRel || cleanRel.includes('..')) continue;
+        const blobRes = await srcPool.query<{ data: Buffer; mime_type: string }>(
+          'SELECT data, mime_type FROM vibe_tribe_media WHERE rel_path = $1',
+          [row.rel_path]
+        );
+        const blob = blobRes.rows[0];
+        if (!blob?.data || blob.data.length === 0) continue;
+        const absPath = path.resolve(uploadsDir, cleanRel);
+        if (!absPath.startsWith(path.resolve(uploadsDir) + path.sep)) continue;
+        await fs.promises.mkdir(path.dirname(absPath), { recursive: true });
+        await fs.promises.writeFile(absPath, blob.data);
+        await saveRemoteMediaBlob(cleanRel, blob.mime_type || 'application/octet-stream', absPath);
+        mediaRestored++;
+      }
+    } catch {
+      // Missing vibe_tribe_media table is fine
+    }
+
+    return { ...tableResult, mediaRestored };
+  } finally {
+    await srcPool.end().catch(() => {});
+    await fs.promises.unlink(tmpFile).catch(() => {});
+  }
+}

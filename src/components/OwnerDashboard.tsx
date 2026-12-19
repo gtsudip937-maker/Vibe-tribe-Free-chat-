@@ -30,8 +30,9 @@ import {
   ShieldCheck,
   ExternalLink,
   RefreshCw,
+  Database,
 } from 'lucide-react';
-import { apiFetch, formatRelativeTime, uploadFilesToCloud } from '../utils/api';
+import { apiFetch, formatRelativeTime, getAuthToken, uploadFilesToCloud } from '../utils/api';
 import type {
   ManualPaymentConfig,
   SubscriptionPlanItem,
@@ -337,6 +338,12 @@ export function OwnerDashboard({
   const [androidSha256Input, setAndroidSha256Input] = useState('');
   const [apkDownloadUrlInput, setApkDownloadUrlInput] = useState('');
   const [savingServerCfg, setSavingServerCfg] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [importingBackup, setImportingBackup] = useState(false);
+  const [migratePgUrl, setMigratePgUrl] = useState('');
+  const [migratingPg, setMigratingPg] = useState(false);
+  const [syncingCloudDb, setSyncingCloudDb] = useState(false);
+  const [migrationBanner, setMigrationBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   // Admin Promotion Reels Manager state (Admin always active)
   const [editingPromoPostId, setEditingPromoPostId] = useState<string | null>(null);
@@ -838,6 +845,133 @@ export function OwnerDashboard({
       onNotify(err instanceof Error ? err.message : 'Unable to save server configuration');
     } finally {
       setSavingServerCfg(false);
+    }
+  }
+
+  async function handleExportBackupDb() {
+    setExportingBackup(true);
+    setMigrationBanner(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch('/api/owner/backup/export', {
+        method: 'GET',
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || 'Backup export failed');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `VIBE-TRIBE-backup-${new Date().toISOString().slice(0, 10)}.db`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setMigrationBanner({ type: 'ok', text: 'Full backup (.db) downloaded safely. Keep it or upload it to Back4App.' });
+      onNotify('Backup downloaded!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to export backup';
+      setMigrationBanner({ type: 'error', text: msg });
+      onNotify(msg);
+    } finally {
+      setExportingBackup(false);
+    }
+  }
+
+  async function handleImportBackupDb(file: File | null) {
+    if (!file) return;
+    setImportingBackup(true);
+    setMigrationBanner(null);
+    try {
+      const form = new FormData();
+      form.append('backup', file);
+      const body = await apiFetch<{
+        ok: boolean;
+        result: {
+          users: number;
+          posts: number;
+          stories: number;
+          messages: number;
+          groups: number;
+          transactions: number;
+          syncedToCloud: boolean;
+        };
+      }>('/api/owner/backup/import', {
+        method: 'POST',
+        body: form,
+      });
+      const r = body.result;
+      const summary = `Restored ${r.users} users, ${r.posts} posts, ${r.messages} messages, ${r.groups} groups & ${r.transactions} payments${r.syncedToCloud ? ' · Synced to Cloud DB!' : '.'}`;
+      setMigrationBanner({ type: 'ok', text: summary });
+      onNotify('Old backup restored successfully!');
+      loadOverview();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to import backup file';
+      setMigrationBanner({ type: 'error', text: msg });
+      onNotify(msg);
+    } finally {
+      setImportingBackup(false);
+    }
+  }
+
+  async function handleMigrateFromPostgres() {
+    if (!migratePgUrl.trim()) {
+      setMigrationBanner({ type: 'error', text: 'Paste your old Render / Neon / Supabase DATABASE_URL first.' });
+      return;
+    }
+    setMigratingPg(true);
+    setMigrationBanner(null);
+    try {
+      const resp = await apiFetch<{
+        sourceHost?: string;
+        result: {
+          users: number;
+          posts: number;
+          messages: number;
+          groups: number;
+          transactions: number;
+          mediaRestored: number;
+          syncedToCloud: boolean;
+        };
+      }>('/api/owner/backup/migrate-postgres', {
+        method: 'POST',
+        body: JSON.stringify({ postgresUrl: migratePgUrl.trim() }),
+      });
+      const r = resp.result;
+      setMigratePgUrl('');
+      setMigrationBanner({
+        type: 'ok',
+        text: `Shifted old data from ${resp.sourceHost || 'PostgreSQL'}: ${r.users} users, ${r.posts} posts, ${r.messages} msgs, ${r.transactions} payments & ${r.mediaRestored} media files${r.syncedToCloud ? ' · Synced to active Cloud DB!' : '.'}`,
+      });
+      onNotify('Old data shifted safely!');
+      loadOverview();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Migration failed';
+      setMigrationBanner({ type: 'error', text: msg });
+      onNotify(msg);
+    } finally {
+      setMigratingPg(false);
+    }
+  }
+
+  async function handleSyncCloudNow() {
+    setSyncingCloudDb(true);
+    setMigrationBanner(null);
+    try {
+      await apiFetch('/api/owner/backup/sync-cloud', { method: 'POST' });
+      setMigrationBanner({ type: 'ok', text: 'Live database synced safely to cloud PostgreSQL!' });
+      onNotify('Cloud DB synced!');
+      loadOverview();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cloud sync failed';
+      setMigrationBanner({ type: 'error', text: msg });
+      onNotify(msg);
+    } finally {
+      setSyncingCloudDb(false);
     }
   }
 
@@ -3390,6 +3524,97 @@ export function OwnerDashboard({
                   {savingServerCfg ? 'Saving...' : 'Save Domain & APK Settings'}
                 </button>
               </form>
+
+              {/* Safe Data Backup & Old Data Migration Card (Render -> Back4App / Neon / Supabase) */}
+              <div className="rounded-3xl bg-[#131026] border border-emerald-400/25 p-6 space-y-4">
+                <div>
+                  <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                    <Database className="w-5 h-5 text-emerald-400" />
+                    Data Backup &amp; Old Data Migration
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Shift all old users, posts, stories, chats, groups, payments &amp; owner settings safely into Back4App or download a complete 1-click `.db` backup.
+                  </p>
+                </div>
+
+                {migrationBanner && (
+                  <div
+                    role="status"
+                    className={`rounded-xl px-3.5 py-2.5 text-xs font-medium border ${
+                      migrationBanner.type === 'ok'
+                        ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                        : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
+                    }`}
+                  >
+                    {migrationBanner.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleExportBackupDb}
+                    disabled={exportingBackup}
+                    className="h-10 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-100 flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {exportingBackup ? 'Preparing...' : 'Download Backup (.db)'}
+                  </button>
+
+                  <label className="h-10 px-4 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-xs font-semibold text-violet-100 flex items-center gap-1.5 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{importingBackup ? 'Restoring...' : 'Restore Old Backup (.db)'}</span>
+                    <input
+                      type="file"
+                      accept=".db,.sqlite,.sqlite3"
+                      className="sr-only"
+                      disabled={importingBackup}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleImportBackupDb(f);
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={handleSyncCloudNow}
+                    disabled={syncingCloudDb || data.serverConfig?.persistence?.mode !== 'postgresql-cloud'}
+                    className="h-10 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingCloudDb ? 'animate-spin' : ''}`} />
+                    {syncingCloudDb ? 'Syncing...' : 'Sync Now to Cloud DB'}
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2.5">
+                  <label htmlFor="owner-migrate-pg-url" className="block text-xs font-semibold text-slate-200">
+                    1-Click Shift from Old Render / Neon / Supabase PostgreSQL URL
+                  </label>
+                  <input
+                    id="owner-migrate-pg-url"
+                    type="password"
+                    value={migratePgUrl}
+                    onChange={(e) => setMigratePgUrl(e.target.value)}
+                    placeholder="postgresql://user:pass@host/dbname?sslmode=require"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#131026] border border-white/10 text-xs text-white font-mono placeholder:text-slate-500"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-slate-400">
+                      Safely saves a rollback copy first, pulls all tables &amp; media blobs, then syncs to your active Cloud DB.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleMigrateFromPostgres}
+                      disabled={migratingPg}
+                      className="h-9 px-4 rounded-xl bg-gradient-to-r from-[#10B981] to-[#06B6D4] text-xs font-semibold text-white disabled:opacity-60 shrink-0"
+                    >
+                      {migratingPg ? 'Migrating...' : 'Pull & Shift Old Data'}
+                    </button>
+                  </div>
+                </div>
+              </div>
 
               <div className="rounded-3xl bg-[#131026] border border-white/10 p-6 space-y-4">
                 <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">

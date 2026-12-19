@@ -1,8 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import multer from 'multer';
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { DATA_DIR, db, getPersistenceStatus, getServerDeploymentConfig } from '../db.ts';
+import { DATA_DIR, DB_FILE_PATH, UPLOADS_DIR, db, flushRemoteDbSync, getPersistenceStatus, getServerDeploymentConfig } from '../db.ts';
+import {
+  createAtomicBackupSnapshot,
+  importRemoteDataFromPostgresUrl,
+  restoreDbFromSqliteFile,
+} from '../persistence.ts';
+import { validatePostgresMigrateUrl } from '../../src/lib/backupValidation.ts';
 import {
   requireOwner,
   recordSecurityEvent,
@@ -1313,4 +1321,105 @@ ownerRouter.put('/server-config', (req: AuthedRequest, res) => {
       persistence: getPersistenceStatus(),
     },
   });
+});
+
+// Disk-backed upload keeps RAM flat inside 256 MB Back4App free containers
+const backupUpload = multer({
+  dest: DATA_DIR,
+  limits: { fileSize: 40 * 1024 * 1024 },
+});
+
+ownerRouter.get('/backup/export', (req: AuthedRequest, res) => {
+  let tmpPath = '';
+  try {
+    tmpPath = createAtomicBackupSnapshot(db, DB_FILE_PATH);
+    const stamp = new Date().toISOString().slice(0, 10);
+    logAdminAction(req.user!.id, 'export_backup', 'database', 'primary', `Exported VIBE TRIBE backup (${stamp})`);
+    res.download(tmpPath, `VIBE-TRIBE-backup-${stamp}.db`, () => {
+      fs.promises.unlink(tmpPath).catch(() => {});
+    });
+  } catch (err) {
+    if (tmpPath) {
+      fs.promises.unlink(tmpPath).catch(() => {});
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to export backup snapshot.' });
+  }
+});
+
+ownerRouter.post('/backup/import', backupUpload.single('backup'), async (req: AuthedRequest, res) => {
+  const uploaded = req.file;
+  if (!uploaded) {
+    res.status(400).json({ error: 'Attach a VIBE TRIBE SQLite .db backup file.' });
+    return;
+  }
+  try {
+    const result = await restoreDbFromSqliteFile(uploaded.path, db, DB_FILE_PATH, DatabaseSync);
+    logAdminAction(
+      req.user!.id,
+      'import_backup',
+      'database',
+      'primary',
+      `Restored backup (${result.users} users, ${result.posts} posts, ${result.messages} msgs)`
+    );
+    res.json({
+      ok: true,
+      result: { ...result, mediaRestored: 0 },
+      persistence: getPersistenceStatus(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to restore backup file.' });
+  } finally {
+    fs.promises.unlink(uploaded.path).catch(() => {});
+  }
+});
+
+ownerRouter.post('/backup/migrate-postgres', async (req: AuthedRequest, res) => {
+  const { postgresUrl } = req.body as { postgresUrl?: string };
+  const check = validatePostgresMigrateUrl(postgresUrl || '');
+  if (!check.valid) {
+    res.status(400).json({ error: check.reason || 'Invalid PostgreSQL URL.' });
+    return;
+  }
+  try {
+    const result = await importRemoteDataFromPostgresUrl(
+      (postgresUrl || '').trim(),
+      db,
+      DB_FILE_PATH,
+      UPLOADS_DIR,
+      DatabaseSync
+    );
+    logAdminAction(
+      req.user!.id,
+      'migrate_from_postgres',
+      'database',
+      'primary',
+      `Shifted old data from ${check.host} (${result.users} users, ${result.posts} posts, ${result.mediaRestored} media)`
+    );
+    res.json({
+      ok: true,
+      sourceHost: check.host,
+      result,
+      persistence: getPersistenceStatus(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to migrate from PostgreSQL.' });
+  }
+});
+
+ownerRouter.post('/backup/sync-cloud', async (req: AuthedRequest, res) => {
+  const persistence = getPersistenceStatus();
+  if (persistence.mode !== 'postgresql-cloud') {
+    res.status(400).json({
+      error: 'Set DATABASE_URL (free Neon/Supabase PostgreSQL) in your host environment variables first.',
+    });
+    return;
+  }
+  const ok = await flushRemoteDbSync();
+  const updated = getPersistenceStatus();
+  if (!ok) {
+    res.status(502).json({ error: updated.lastError || 'Cloud PostgreSQL sync failed. Check DATABASE_URL.' });
+    return;
+  }
+  logAdminAction(req.user!.id, 'sync_cloud_db', 'database', 'primary', `Synced snapshot to ${updated.host || 'PostgreSQL'}`);
+  res.json({ ok: true, persistence: updated });
 });

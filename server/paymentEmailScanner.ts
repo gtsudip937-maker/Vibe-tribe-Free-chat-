@@ -1,4 +1,3 @@
-import { ImapFlow } from 'imapflow';
 import { db } from './db.ts';
 import { decryptSecret } from './authUtils.ts';
 import {
@@ -190,6 +189,7 @@ export async function runGmailPaymentInboxScan(input: {
 
   activeScanPromise = (async (): Promise<GmailScanResult> => {
     scannerState.scanning = true;
+    const { ImapFlow } = await import('imapflow');
     const client = new ImapFlow({
       host: 'imap.gmail.com',
       port: 993,

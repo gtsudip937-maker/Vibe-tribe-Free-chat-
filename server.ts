@@ -32,6 +32,7 @@ import {
   VIBE_TRIBE_PRIVACY_UPDATED,
   renderPrivacyPolicyHtml,
 } from './src/lib/privacyPolicy.ts';
+import { summarizeMemoryMb } from './src/lib/backupValidation.ts';
 
 async function startServer() {
   const app = express();
@@ -252,9 +253,17 @@ async function startServer() {
     return null;
   };
 
+  const resolveBundledApkPath = () => {
+    const candidates = [
+      path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk'),
+      path.resolve(process.cwd(), 'dist', 'VIBE-TRIBE.apk'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  };
+
   const streamApkToClient = async (req: express.Request, res: express.Response, forceStream: boolean) => {
     const cfg = getServerDeploymentConfig();
-    const bundledApk = path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk');
+    const bundledApk = resolveBundledApkPath();
 
     if (cfg.apkDownloadUrl) {
       const wantsSameOriginStream =
@@ -273,7 +282,20 @@ async function startServer() {
             res.setHeader('Cache-Control', 'no-store, no-cache');
             if (len) res.setHeader('Content-Length', len);
             const { Readable } = await import('node:stream');
-            Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+            const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+            nodeStream.on('error', () => {
+              if (!res.headersSent) {
+                res.status(502).json({ error: 'APK stream interrupted.' });
+              } else {
+                res.destroy();
+              }
+            });
+            res.on('close', () => {
+              if (!res.writableEnded) {
+                nodeStream.destroy();
+              }
+            });
+            nodeStream.pipe(res);
             return;
           }
         } catch {
@@ -284,7 +306,7 @@ async function startServer() {
       return;
     }
 
-    if (fs.existsSync(bundledApk)) {
+    if (bundledApk) {
       res.download(bundledApk, 'VibeTribeOfficial.apk');
       return;
     }
@@ -456,7 +478,7 @@ async function startServer() {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     const cfg = getServerDeploymentConfig();
-    const hasBundledApk = fs.existsSync(path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk'));
+    const hasBundledApk = Boolean(resolveBundledApkPath());
     const apkDownloadReady = Boolean(cfg.apkDownloadUrl || hasBundledApk);
     res.json({
       buildId: serverBuildInfo.buildId,
@@ -484,12 +506,13 @@ async function startServer() {
       buildId: serverBuildInfo.buildId,
       customDomain: cfg.customDomain || null,
       publicUrl: cfg.publicUrl || null,
-      apkDownloadReady: Boolean(cfg.apkDownloadUrl),
+      apkDownloadReady: Boolean(cfg.apkDownloadUrl || resolveBundledApkPath()),
       persistence: {
         mode: persistence.mode,
         connected: persistence.connected,
         lastSyncedAt: persistence.lastSyncedAt,
       },
+      memoryMb: summarizeMemoryMb(process.memoryUsage()),
       uptimeSec: Math.floor(process.uptime()),
     });
   });
@@ -516,6 +539,9 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
+  // Prevent premature 502 disconnects behind reverse proxies (Back4App / Cloudflare)
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
   attachWebSocketServer(httpServer);
 
   if (!isProd) {
@@ -569,9 +595,20 @@ async function startServer() {
 
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   let paymentEmailPollTimer: ReturnType<typeof setInterval> | null = null;
+  let walCheckpointTimer: ReturnType<typeof setInterval> | null = null;
 
   httpServer.listen(port, host, () => {
     console.log(`VIBE TRIBE standalone server [${isProd ? 'production' : 'development'}] listening on http://${host}:${port}`);
+
+    // Keep SQLite WAL file compact so 256 MB containers never bloat memory/disk
+    walCheckpointTimer = setInterval(() => {
+      try {
+        db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+      } catch {
+        // Ignore transient busy WAL checkpoint
+      }
+    }, 5 * 60 * 1000);
+    walCheckpointTimer.unref();
 
     paymentEmailPollTimer = setInterval(() => {
       try {
@@ -624,6 +661,10 @@ async function startServer() {
       clearInterval(paymentEmailPollTimer);
       paymentEmailPollTimer = null;
     }
+    if (walCheckpointTimer) {
+      clearInterval(walCheckpointTimer);
+      walCheckpointTimer = null;
+    }
     httpServer.close(async () => {
       try {
         await shutdownRemotePersistence(db, DB_FILE_PATH);
@@ -643,5 +684,12 @@ async function startServer() {
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled promise rejection prevented crash:', reason instanceof Error ? reason.message : String(reason));
+});
+process.on('uncaughtException', (err) => {
+  console.error('[Process] Uncaught exception prevented crash:', err?.message || err);
+});
 
 startServer();

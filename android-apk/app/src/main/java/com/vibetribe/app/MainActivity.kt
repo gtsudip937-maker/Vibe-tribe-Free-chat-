@@ -869,14 +869,15 @@ class MainActivity : AppCompatActivity() {
             val startedAt = System.currentTimeMillis()
             var serverReady = false
             var stage = 0
+            var suspendedDetected = false
 
-            // Wait cleanly behind VIBE TRIBE studio orbital splash until backend responds
-            while (!isDestroyedFlag && System.currentTimeMillis() - startedAt < 55_000L) {
+            // Wait briefly behind VIBE TRIBE studio splash (12s max so dead/suspended hosts never hang 55s)
+            while (!isDestroyedFlag && System.currentTimeMillis() - startedAt < 12_000L) {
                 try {
                     val conn = (java.net.URL(pingUrl).openConnection() as java.net.HttpURLConnection).apply {
                         instanceFollowRedirects = true
-                        connectTimeout = 3_500
-                        readTimeout = 3_500
+                        connectTimeout = 3_000
+                        readTimeout = 3_000
                         requestMethod = "GET"
                         setRequestProperty("Cache-Control", "no-cache")
                     }
@@ -885,12 +886,20 @@ class MainActivity : AppCompatActivity() {
                     val body = try {
                         conn.inputStream.bufferedReader().use { it.readText() }
                     } catch (_: Exception) {
-                        ""
+                        try {
+                            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                        } catch (_: Exception) {
+                            ""
+                        }
                     } finally {
                         conn.disconnect()
                     }
                     if (code == 200 && contentType.contains("application/json") && body.contains("\"ok\":true")) {
                         serverReady = true
+                        break
+                    }
+                    if (body.contains("suspended", ignoreCase = true) || code == 402 || code == 451) {
+                        suspendedDetected = true
                         break
                     }
                 } catch (_: Exception) {
@@ -899,7 +908,7 @@ class MainActivity : AppCompatActivity() {
 
                 val elapsedSec = (System.currentTimeMillis() - startedAt) / 1000L
                 if (!isDestroyedFlag) {
-                    if (elapsedSec >= 8L && stage < 2) {
+                    if (elapsedSec >= 7L && stage < 2) {
                         stage = 2
                         runOnUiThread {
                             startupStatusText.text = "Almost ready — syncing your tribe..."
@@ -920,6 +929,12 @@ class MainActivity : AppCompatActivity() {
 
             if (!isDestroyedFlag) {
                 runOnUiThread {
+                    if (suspendedDetected) {
+                        hideStartupOverlay(immediate = true)
+                        webView.visibility = View.GONE
+                        offlinePanel.visibility = View.VISIBLE
+                        return@runOnUiThread
+                    }
                     if (serverReady) {
                         startupStatusText.text = "Opening VIBE TRIBE..."
                     }
