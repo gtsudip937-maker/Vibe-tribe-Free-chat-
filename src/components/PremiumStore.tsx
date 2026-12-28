@@ -480,7 +480,6 @@ export function PremiumStore({
         prefill: {
           name: currentUser.displayName,
           email: currentUser.email || undefined,
-          contact: currentUser.phoneE164 || undefined,
         },
         theme: { color: '#7C3AED' },
         handler: async (response: {

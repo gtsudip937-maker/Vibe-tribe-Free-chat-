@@ -1,7 +1,13 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import { db } from '../db.ts';
-import { requireAuth, syncExpiredSubscriptions, type AuthedRequest } from '../authUtils.ts';
+import {
+  requireAuth,
+  syncExpiredSubscriptions,
+  unwrapMessageAtRest,
+  wrapMessageAtRest,
+  type AuthedRequest,
+} from '../authUtils.ts';
 import { createNotification, isUserOnline, sendToUser } from '../ws.ts';
 import {
   buildReplyPreview,
@@ -10,6 +16,7 @@ import {
   stripVoiceWaveToken,
   toggleReactionMap,
 } from '../../src/lib/chatHelpers.ts';
+import { isE2eeMessage, maskEncryptedPreview } from '../../src/lib/e2ee.ts';
 
 export const chatRouter = Router();
 
@@ -47,11 +54,13 @@ interface RawMessageRow {
 }
 
 function serializeDmMessage(m: RawMessageRow) {
+  const text = unwrapMessageAtRest(m.text);
   return {
     id: m.id,
     senderId: m.sender_id,
     receiverId: m.receiver_id,
-    text: m.text,
+    text,
+    encrypted: isE2eeMessage(text),
     mediaUrl: m.media_url,
     mediaType: m.media_type,
     fileName: m.file_name,
@@ -152,16 +161,21 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
           canMessage: followStatus.canMessage,
         },
         lastMessage: lastMsg
-          ? {
-              id: lastMsg.id,
-              text:
-                lastMsg.media_type === 'audio'
-                  ? buildReplyPreview({ text: lastMsg.text, mediaType: 'audio' })
-                  : stripVoiceWaveToken(lastMsg.text) || (lastMsg.media_type ? `[${lastMsg.media_type}]` : ''),
-              senderId: lastMsg.sender_id,
-              status: lastMsg.status,
-              createdAt: lastMsg.created_at,
-            }
+          ? (() => {
+              const dec = unwrapMessageAtRest(lastMsg.text);
+              const preview = isE2eeMessage(dec)
+                ? '🔒 Encrypted message'
+                : lastMsg.media_type === 'audio'
+                  ? buildReplyPreview({ text: dec, mediaType: 'audio' })
+                  : stripVoiceWaveToken(dec) || (lastMsg.media_type ? `[${lastMsg.media_type}]` : '');
+              return {
+                id: lastMsg.id,
+                text: preview,
+                senderId: lastMsg.sender_id,
+                status: lastMsg.status,
+                createdAt: lastMsg.created_at,
+              };
+            })()
           : null,
         unreadCount,
       };
@@ -245,11 +259,13 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     replyToId?: string;
   };
 
-  const cleanText = (text || '').trim().slice(0, 2000);
+  const cleanText = (text || '').trim().slice(0, 6000);
   if (!cleanText && !mediaUrl) {
     res.status(400).json({ error: 'Message text or media attachment is required.' });
     return;
   }
+
+  const isClientE2ee = isE2eeMessage(cleanText);
 
   let resolvedReplyId = '';
   let resolvedReplyPreview = '';
@@ -268,11 +284,14 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
       | undefined;
     if (target) {
       resolvedReplyId = target.id;
-      resolvedReplyPreview = buildReplyPreview({
-        text: target.text,
-        mediaType: target.media_type,
-        fileName: target.file_name,
-      });
+      const targetPlain = unwrapMessageAtRest(target.text);
+      resolvedReplyPreview = isE2eeMessage(targetPlain)
+        ? '🔒 Encrypted message'
+        : buildReplyPreview({
+            text: targetPlain,
+            mediaType: target.media_type,
+            fileName: target.file_name,
+          });
       resolvedReplySender = target.display_name;
     }
   }
@@ -280,17 +299,18 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   const id = `msg_${crypto.randomUUID()}`;
   const now = Date.now();
   const initialStatus = isUserOnline(peerId) ? 'delivered' : 'sent';
+  const wrapped = wrapMessageAtRest(cleanText);
 
   db.prepare(
     `INSERT INTO messages (
        id, sender_id, receiver_id, text, media_url, media_type, file_name, status,
-       reply_to_id, reply_preview, reply_sender_name, reactions_json, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)`
+       reply_to_id, reply_preview, reply_sender_name, reactions_json, encrypted, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)`
   ).run(
     id,
     user.id,
     peerId,
-    cleanText,
+    wrapped.stored,
     mediaUrl || '',
     mediaType || '',
     fileName || '',
@@ -298,6 +318,7 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     resolvedReplyId,
     resolvedReplyPreview,
     resolvedReplySender,
+    wrapped.encrypted,
     now
   );
 
@@ -306,6 +327,7 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     senderId: user.id,
     receiverId: peerId,
     text: cleanText,
+    encrypted: isClientE2ee,
     mediaUrl: mediaUrl || '',
     mediaType: mediaType || '',
     fileName: fileName || '',
@@ -318,8 +340,9 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   };
 
   sendToUser(peerId, 'chat:message', msgObj);
-  const cleanPreview =
-    mediaType === 'audio'
+  const cleanPreview = isClientE2ee
+    ? maskEncryptedPreview(cleanText)
+    : mediaType === 'audio'
       ? buildReplyPreview({ text: cleanText, mediaType: 'audio' })
       : stripVoiceWaveToken(cleanText);
   createNotification(

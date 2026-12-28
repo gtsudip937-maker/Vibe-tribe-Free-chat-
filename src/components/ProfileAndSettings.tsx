@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  Bookmark,
+  Archive,
+  Star,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -35,9 +38,16 @@ import type { FeedPost, StoryItem, UserProfile } from '../types/vibe';
 import { apiFetch, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
 import { Avatar } from './Avatar';
 import { sanitizeBioLinks } from '../lib/bioLinks';
+import { formatSocialBindingLabel, sanitizeSocialBindings } from '../lib/socialBindings';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { NICKNAME_DESIGNS } from '../lib/nicknames';
 import { NicknameCreatorModal } from './NicknameCreatorModal';
+import { InstagramHighlightsRow } from './InstagramHighlightsRow';
+import {
+  CloseFriendsModal,
+  InstagramArchivedPanel,
+  InstagramSavedPanel,
+} from './InstagramSavedArchiveTabs';
 import {
   buildProfileSharePayload,
   computePostViewEstimate,
@@ -122,6 +132,8 @@ export function ProfileAndSettings({
   onNotify,
 }: ProfileAndSettingsProps) {
   const [activeGridTab, setActiveGridTab] = useState<ProfileGridTab>('posts');
+  const [extraProfileView, setExtraProfileView] = useState<'none' | 'saved' | 'archived'>('none');
+  const [closeFriendsOpen, setCloseFriendsOpen] = useState(false);
 
   // Modals & Settings Drawer
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
@@ -164,6 +176,9 @@ export function ProfileAndSettings({
   const [bioLink1Url, setBioLink1Url] = useState(currentUser?.bioLinks?.[0]?.url || '');
   const [bioLink2Label, setBioLink2Label] = useState(currentUser?.bioLinks?.[1]?.label || '');
   const [bioLink2Url, setBioLink2Url] = useState(currentUser?.bioLinks?.[1]?.url || '');
+  const [bindInstagram, setBindInstagram] = useState(currentUser?.socialBindings?.instagram || '');
+  const [bindWhatsApp, setBindWhatsApp] = useState(currentUser?.socialBindings?.whatsapp || '');
+  const [bindFacebook, setBindFacebook] = useState(currentUser?.socialBindings?.facebook || '');
   const [saving, setSaving] = useState(false);
 
   // DP Studio
@@ -181,6 +196,9 @@ export function ProfileAndSettings({
     setBioLink1Url(currentUser.bioLinks?.[0]?.url || '');
     setBioLink2Label(currentUser.bioLinks?.[1]?.label || '');
     setBioLink2Url(currentUser.bioLinks?.[1]?.url || '');
+    setBindInstagram(currentUser.socialBindings?.instagram || '');
+    setBindWhatsApp(currentUser.socialBindings?.whatsapp || '');
+    setBindFacebook(currentUser.socialBindings?.facebook || '');
     setInterestsInput(currentUser.interests.join(', '));
   }, [currentUser]);
 
@@ -338,6 +356,16 @@ export function ProfileAndSettings({
         setSaving(false);
         return;
       }
+      const checkedBindings = sanitizeSocialBindings({
+        instagram: bindInstagram,
+        whatsapp: bindWhatsApp,
+        facebook: bindFacebook,
+      });
+      if (!checkedBindings.valid) {
+        onNotify(checkedBindings.error || 'Please check your bound social accounts.');
+        setSaving(false);
+        return;
+      }
       const interests = interestsInput
         .split(',')
         .map((s) => s.trim())
@@ -348,6 +376,7 @@ export function ProfileAndSettings({
           displayName,
           bio,
           bioLinks: checkedLinks.links,
+          socialBindings: checkedBindings.bindings,
           interests,
           language,
         }),
@@ -683,13 +712,61 @@ export function ProfileAndSettings({
               </div>
             </div>
 
-            {/* Bio & Bio Links */}
-            {(currentUser.bio || (currentUser.bioLinks && currentUser.bioLinks.length > 0)) && (
-              <div className="space-y-1.5">
+            {/* Bio, Bio Links & Bound Social Accounts */}
+            {(currentUser.bio ||
+              (currentUser.bioLinks && currentUser.bioLinks.length > 0) ||
+              currentUser.socialBindings?.instagram ||
+              currentUser.socialBindings?.whatsappBound ||
+              currentUser.socialBindings?.facebook) && (
+              <div className="space-y-2">
                 {currentUser.bio && (
                   <p className="text-sm text-slate-200 whitespace-pre-line leading-relaxed">
                     {currentUser.bio}
                   </p>
+                )}
+                {(currentUser.socialBindings?.instagram ||
+                  currentUser.socialBindings?.whatsappBound ||
+                  currentUser.socialBindings?.facebook) && (
+                  <div
+                    data-testid="profile-social-bindings"
+                    className="flex flex-wrap items-center gap-2 pt-0.5"
+                  >
+                    {currentUser.socialBindings?.instagram && (
+                      <a
+                        href={currentUser.socialBindings.instagram}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 border border-pink-400/35 text-[11px] font-semibold text-pink-200 transition-colors"
+                      >
+                        <span>Instagram</span>
+                        <span className="text-pink-100/90 font-normal">
+                          {formatSocialBindingLabel('instagram', currentUser.socialBindings.instagram)}
+                        </span>
+                      </a>
+                    )}
+                    {currentUser.socialBindings?.whatsappBound && (
+                      <span
+                        title="Encrypted — number visible only in Admin Panel"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-[11px] font-semibold text-emerald-200"
+                      >
+                        <span>WhatsApp</span>
+                        <span className="text-emerald-100/80 font-normal">Bound · Private</span>
+                      </span>
+                    )}
+                    {currentUser.socialBindings?.facebook && (
+                      <a
+                        href={currentUser.socialBindings.facebook}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-[11px] font-semibold text-sky-200 transition-colors"
+                      >
+                        <span>Facebook</span>
+                        <span className="text-sky-100/90 font-normal">
+                          {formatSocialBindingLabel('facebook', currentUser.socialBindings.facebook)}
+                        </span>
+                      </a>
+                    )}
+                  </div>
                 )}
                 {currentUser.bioLinks && currentUser.bioLinks.length > 0 && (
                   <div className="flex flex-wrap items-center gap-3 pt-0.5">
@@ -730,13 +807,13 @@ export function ProfileAndSettings({
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </button>
 
-            {/* Side-by-Side Action Buttons: Edit Profile & Share Profile */}
-            <div className="grid grid-cols-2 gap-2.5">
+            {/* Side-by-Side Action Buttons: Edit Profile, Share Profile & Close Friends */}
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 data-testid="profile-edit-btn"
                 onClick={() => setEditProfileOpen(true)}
-                className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs sm:text-sm font-semibold text-white whitespace-nowrap transition-colors"
+                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white whitespace-nowrap transition-colors"
               >
                 Edit profile
               </button>
@@ -744,12 +821,24 @@ export function ProfileAndSettings({
                 type="button"
                 data-testid="profile-share-btn"
                 onClick={handleShareProfile}
-                className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs sm:text-sm font-semibold text-white whitespace-nowrap flex items-center justify-center gap-1.5 transition-colors"
+                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
               >
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
-                Share profile
+                Share
+              </button>
+              <button
+                type="button"
+                data-testid="profile-close-friends-btn"
+                onClick={() => setCloseFriendsOpen(true)}
+                className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-200 whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
+              >
+                <Star className="w-3.5 h-3.5 shrink-0 fill-emerald-400 text-emerald-400" />
+                Close
               </button>
             </div>
+
+            {/* Permanent Story Highlights Row */}
+            <InstagramHighlightsRow userId={currentUser.id} isOwner onNotify={onNotify} />
 
             {/* Highlights / Stories Circular Row */}
             <div className="flex items-start gap-4 overflow-x-auto pb-1 pt-1">
@@ -805,57 +894,113 @@ export function ProfileAndSettings({
             <div
               role="tablist"
               aria-label="Profile content sections"
-              className="grid grid-cols-3 border-t border-b border-white/10"
+              className="grid grid-cols-5 border-t border-b border-white/10"
             >
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeGridTab === 'posts'}
+                aria-selected={extraProfileView === 'none' && activeGridTab === 'posts'}
                 data-testid="profile-tab-posts"
-                onClick={() => setActiveGridTab('posts')}
-                className={`min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
-                  activeGridTab === 'posts'
+                onClick={() => {
+                  setExtraProfileView('none');
+                  setActiveGridTab('posts');
+                }}
+                className={`min-h-[46px] flex items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors ${
+                  extraProfileView === 'none' && activeGridTab === 'posts'
                     ? 'border-white text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <LayoutGrid className="w-4 h-4" />
-                <span>Posts</span>
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Posts</span>
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeGridTab === 'reels'}
+                aria-selected={extraProfileView === 'none' && activeGridTab === 'reels'}
                 data-testid="profile-tab-reels"
-                onClick={() => setActiveGridTab('reels')}
-                className={`min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
-                  activeGridTab === 'reels'
+                onClick={() => {
+                  setExtraProfileView('none');
+                  setActiveGridTab('reels');
+                }}
+                className={`min-h-[46px] flex items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors ${
+                  extraProfileView === 'none' && activeGridTab === 'reels'
                     ? 'border-white text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Film className="w-4 h-4" />
-                <span>Reels</span>
+                <Film className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Reels</span>
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeGridTab === 'photos'}
+                aria-selected={extraProfileView === 'none' && activeGridTab === 'photos'}
                 data-testid="profile-tab-photos"
-                onClick={() => setActiveGridTab('photos')}
-                className={`min-h-[48px] flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
-                  activeGridTab === 'photos'
+                onClick={() => {
+                  setExtraProfileView('none');
+                  setActiveGridTab('photos');
+                }}
+                className={`min-h-[46px] flex items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors ${
+                  extraProfileView === 'none' && activeGridTab === 'photos'
                     ? 'border-white text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Camera className="w-4 h-4" />
-                <span>Photos</span>
+                <Camera className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Photos</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={extraProfileView === 'saved'}
+                data-testid="profile-tab-saved"
+                onClick={() => setExtraProfileView('saved')}
+                className={`min-h-[46px] flex items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors ${
+                  extraProfileView === 'saved'
+                    ? 'border-pink-400 text-pink-200'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Bookmark className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Saved</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={extraProfileView === 'archived'}
+                data-testid="profile-tab-archived"
+                onClick={() => setExtraProfileView('archived')}
+                className={`min-h-[46px] flex items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors ${
+                  extraProfileView === 'archived'
+                    ? 'border-violet-400 text-violet-200'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Archive className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Archive</span>
               </button>
             </div>
 
+            {extraProfileView === 'saved' && (
+              <div className="p-3">
+                <InstagramSavedPanel onNotify={onNotify} />
+              </div>
+            )}
+            {extraProfileView === 'archived' && (
+              <div className="p-3">
+                <InstagramArchivedPanel onNotify={onNotify} />
+              </div>
+            )}
+
+            <CloseFriendsModal
+              open={closeFriendsOpen}
+              onClose={() => setCloseFriendsOpen(false)}
+              onNotify={onNotify}
+            />
+
             {/* Edge-to-Edge 3-Column Content Grid */}
-            {visiblePosts.length === 0 ? (
+            {extraProfileView !== 'none' ? null : visiblePosts.length === 0 ? (
               <div className="py-16 px-4 text-center space-y-2">
                 <p className="text-sm font-medium text-slate-300">
                   {activeGridTab === 'reels'
@@ -1015,6 +1160,66 @@ export function ProfileAndSettings({
                   onChange={(e) => setBio(e.target.value)}
                   className="w-full p-3.5 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
                 />
+              </div>
+
+              <div
+                data-testid="bind-social-accounts-card"
+                className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                    <Share2 className="w-3.5 h-3.5 text-violet-300" />
+                    Bind Social Accounts (Instagram, WhatsApp, Facebook)
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Links your verified profile handles and contact number on your Vibe Tribe profile (handle linking — does not replace login).
+                </p>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:items-center">
+                    <label htmlFor="bind-instagram" className="text-[11px] font-semibold text-pink-200">
+                      Instagram
+                    </label>
+                    <input
+                      id="bind-instagram"
+                      type="text"
+                      value={bindInstagram}
+                      onChange={(e) => setBindInstagram(e.target.value)}
+                      placeholder="@username or instagram.com/..."
+                      className="sm:col-span-2 h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:items-center">
+                    <label htmlFor="bind-whatsapp" className="text-[11px] font-semibold text-emerald-200">
+                      WhatsApp (Private)
+                    </label>
+                    <input
+                      id="bind-whatsapp"
+                      type="text"
+                      value={bindWhatsApp}
+                      onChange={(e) => setBindWhatsApp(e.target.value)}
+                      placeholder={
+                        currentUser.socialBindings?.whatsappBound
+                          ? 'Bound (Encrypted · Admin Only) — enter to update'
+                          : 'Number (Encrypted · Admin Panel Only)'
+                      }
+                      className="sm:col-span-2 h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:items-center">
+                    <label htmlFor="bind-facebook" className="text-[11px] font-semibold text-sky-200">
+                      Facebook
+                    </label>
+                    <input
+                      id="bind-facebook"
+                      type="text"
+                      value={bindFacebook}
+                      onChange={(e) => setBindFacebook(e.target.value)}
+                      placeholder="username or facebook.com/..."
+                      className="sm:col-span-2 h-10 px-3 rounded-xl bg-[#131026] border border-white/10 text-xs text-white"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2.5">

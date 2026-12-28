@@ -19,24 +19,15 @@ This codebase runs **100% independently** on your own domain and server without 
    sudo systemctl restart vibetribe
    ```
 
-### Option B: Zeabur Free Plan (Zero Credit Card — Recommended Free Host)
+### Option B: Render Free Tier (1-Click Blueprint via `render.yaml`)
 1. Push this repository to GitHub (via AI Studio **GitHub** button or `git push`).
-2. Create a free PostgreSQL database on **Neon.tech** or **Supabase** (no credit card required) and copy its `DATABASE_URL` connection string so user accounts, chats, payments, and media persist permanently across Zeabur container restarts/redeploys.
-3. Log into **zeabur.com** with GitHub → **Create Project** → **Deploy New Service** → **Git** → select this repository. Zeabur automatically detects the root `Dockerfile` on port `3000`.
-4. Add these **Environment Variables** in the Zeabur service:
-   - `NODE_ENV=production`
-   - `PORT=3000`
-   - `HOST=0.0.0.0`
-   - `DATA_DIR=/app/data`
-   - `APP_URL=https://vibetribeofficial.in`
-   - `PUBLIC_URL=https://vibetribeofficial.in`
-   - `CUSTOM_DOMAIN=vibetribeofficial.in`
-   - `ALLOWED_ORIGINS=https://vibetribeofficial.in,https://www.vibetribeofficial.in`
-   - `OWNER_EMAIL=gtsudip937@gmail.com`
-   - `DATABASE_URL=<your-neon-or-supabase-postgres-url>`
-5. In Zeabur **Domains**, generate a `.zeabur.app` domain first to test, then add `vibetribeofficial.in` and update your DNS CNAME/A records (if using **Cloudflare**, keep SSL/TLS mode on **Full** — not Full Strict — and proxy enabled to save server bandwidth).
+2. In **dashboard.render.com**, click **New → Blueprint** (or **New → Web Service** using Docker), select this repo, and Render reads `render.yaml` automatically (`region: singapore`, `healthCheckPath: /api/health`, `ENABLE_KEEP_ALIVE=false`, `--max-old-space-size=384` for Render's 512 MB RAM).
+3. Add your permanent **PostgreSQL `DATABASE_URL`** (free **Neon.tech** or **Supabase** — never let Render free DB expire after 30 days) so all users, posts, chats, payments, and uploaded media stay safe across restarts/redeploys.
+4. Keep **auto-ping / keep-alive OFF** and put **Cloudflare (Free)** in front of `vibetribeofficial.in` so static images/videos are cached and you stay comfortably within Render's 5 GB/month free bandwidth.
+5. If shifting data from Back4App or an old backup, open **Owner Panel → Server & APK → Data Backup & Old Data Migration** and upload your `.db` backup or pull from your old Postgres URL.
+*(Note: On Render Free Tier, monthly bandwidth resets automatically on the 1st of every month.)*
 
-### Option C: Local Docker / Other Cloud Containers (Back4App, Render, VPS Docker)
+### Option C: Local Docker / Other Cloud Containers (Back4App, Zeabur, VPS Docker)
 ```bash
 cp .env.example .env
 # Edit .env with your APP_URL=https://vibetribeofficial.in and CUSTOM_DOMAIN=vibetribeofficial.in

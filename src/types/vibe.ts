@@ -3,17 +3,27 @@ export interface BioSocialLink {
   url: string;
 }
 
+export interface SocialBindings {
+  instagram?: string;
+  whatsapp?: string;
+  whatsappBound?: boolean;
+  facebook?: string;
+}
+
 export interface UserProfile {
   id: string;
   username: string;
   displayName: string;
   phoneMasked: string | null;
   phoneE164?: string | null;
+  hasPhone?: boolean;
+  e2eeReady?: boolean;
   email?: string | null;
   usernameChangedAt?: number;
   role: 'user' | 'owner';
   bio: string;
   bioLinks?: BioSocialLink[];
+  socialBindings?: SocialBindings;
   interests: string[];
   avatarUrl: string;
   coverUrl: string;
@@ -336,6 +346,13 @@ export interface SupportSettings {
   configured: boolean;
 }
 
+export interface GroupNotificationPrefs {
+  muteCalls: boolean;
+  muteMessages: boolean;
+  muteMentions: boolean;
+  dndEnabled: boolean;
+}
+
 export interface GroupMember {
   userId: string;
   username: string;
@@ -344,7 +361,7 @@ export interface GroupMember {
   avatarUrl: string;
   profileFrame: string;
   isPremium: boolean;
-  role: 'admin' | 'member';
+  role: 'owner' | 'admin' | 'member';
   joinedAt: number;
 }
 
@@ -380,11 +397,15 @@ export interface GroupChat {
   bgColor: string;
   emoji: string;
   announcement: string;
+  inviteCode?: string;
   createdBy: string;
   createdAt: number;
   updatedAt: number;
   membersCount: number;
-  myRole: 'admin' | 'member' | null;
+  adminsCount?: number;
+  maxAdmins?: number;
+  myRole: 'owner' | 'admin' | 'member' | null;
+  notifications?: GroupNotificationPrefs;
   lastMessage?: {
     id: string;
     text: string;

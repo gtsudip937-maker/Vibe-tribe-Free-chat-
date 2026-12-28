@@ -28,6 +28,8 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let firstPendingAt = 0;
 let syncInFlight: Promise<boolean> | null = null;
 let syncQueued = false;
+let remoteStateVerified = false;
+let lastBackupPrevAt = 0;
 
 async function ensureSchema(pgPool: Pool): Promise<void> {
   await pgPool.query(`
@@ -88,7 +90,7 @@ export async function restoreRemoteDbBeforeOpen(dbFilePath: string): Promise<Per
     return getPersistenceStatus();
   }
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
     try {
       await ensureSchema(pgPool);
       const result = await pgPool.query<{ db_bytes: Buffer; updated_at: string }>(
@@ -103,6 +105,7 @@ export async function restoreRemoteDbBeforeOpen(dbFilePath: string): Promise<Per
         lastSyncedAt: result.rows[0] ? Number(result.rows[0].updated_at) || null : null,
         lastError: null,
       };
+      remoteStateVerified = true;
 
       const snapshot = result.rows[0]?.db_bytes;
       if (snapshot && snapshot.length > 0) {
@@ -130,8 +133,10 @@ export async function restoreRemoteDbBeforeOpen(dbFilePath: string): Promise<Per
       status.connected = false;
       status.host = configuredHost;
       status.lastError = message;
-      if (attempt === 1) {
-        await new Promise((r) => setTimeout(r, 1200));
+      remoteStateVerified = false;
+      if (attempt < 4) {
+        const waitMs = attempt * 1500;
+        await new Promise((r) => setTimeout(r, waitMs));
       } else {
         console.error(`[Persistence] Remote restore error (${configuredHost}): ${message}`);
       }
@@ -147,10 +152,42 @@ async function runSnapshotSync(db: DatabaseSync, dbFilePath: string): Promise<bo
   const tmpSnap = `${dbFilePath}.snap.${process.pid}.${Date.now()}.tmp`;
   try {
     await ensureSchema(pgPool);
+
+    // Safety guard: never overwrite an existing remote database if startup restore never succeeded
+    if (!remoteStateVerified) {
+      const existing = await pgPool.query<{ sz: string }>(
+        "SELECT octet_length(db_bytes) AS sz FROM vibe_tribe_state WHERE id = 'primary'"
+      );
+      const existingBytes = existing.rows[0] ? Number(existing.rows[0].sz || 0) : 0;
+      if (existingBytes > 0) {
+        status.lastError = 'Sync paused safely to prevent overwriting un-restored remote database.';
+        console.error(`[Persistence] ${status.lastError}`);
+        return false;
+      }
+      remoteStateVerified = true;
+    }
+
     const escapedPath = tmpSnap.replace(/'/g, "''");
     db.exec(`VACUUM INTO '${escapedPath}'`);
     const bytes = await fs.promises.readFile(tmpSnap);
+    if (!bytes || bytes.length < 4096) {
+      status.lastError = 'Skipped suspiciously small SQLite snapshot.';
+      return false;
+    }
+
     const now = Date.now();
+    // Maintain a rolling backup_prev copy every 10 minutes before replacing primary
+    if (now - lastBackupPrevAt >= 10 * 60 * 1000) {
+      await pgPool.query(
+        `INSERT INTO vibe_tribe_state (id, db_bytes, updated_at)
+         SELECT 'backup_prev', db_bytes, updated_at FROM vibe_tribe_state WHERE id = 'primary' AND octet_length(db_bytes) >= 4096
+         ON CONFLICT (id) DO UPDATE SET
+           db_bytes = excluded.db_bytes,
+           updated_at = excluded.updated_at`
+      );
+      lastBackupPrevAt = now;
+    }
+
     await pgPool.query(
       `INSERT INTO vibe_tribe_state (id, db_bytes, updated_at)
        VALUES ('primary', $1, $2)
@@ -198,13 +235,13 @@ export async function syncDbSnapshotNow(db: DatabaseSync, dbFilePath: string): P
   return ok;
 }
 
-export function scheduleDbSync(db: DatabaseSync, dbFilePath: string, delayMs = 800): void {
+export function scheduleDbSync(db: DatabaseSync, dbFilePath: string, delayMs = 8_000): void {
   if (!isRemotePersistenceEnabled()) return;
   const now = Date.now();
   if (!firstPendingAt) {
     firstPendingAt = now;
   }
-  if (now - firstPendingAt >= 4000) {
+  if (now - firstPendingAt >= 30_000) {
     void syncDbSnapshotNow(db, dbFilePath);
     return;
   }
@@ -215,7 +252,7 @@ export function scheduleDbSync(db: DatabaseSync, dbFilePath: string, delayMs = 8
     syncTimer = null;
     firstPendingAt = 0;
     void syncDbSnapshotNow(db, dbFilePath);
-  }, delayMs);
+  }, Math.max(delayMs, 2_000));
   syncTimer.unref?.();
 }
 

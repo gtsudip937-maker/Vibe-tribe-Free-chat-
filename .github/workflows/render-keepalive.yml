@@ -1,0 +1,27 @@
+# Optional GitHub Actions Keep-Alive for Render Free Plan
+# NOTE: On PRIVATE repos, running every 12 min uses ~3,720 min/month (> 2,000 free quota).
+# For private repos, prefer free cron-job.org (every 10 min) or UptimeRobot (every 5 min)
+# pointing at https://vibetribeofficial.in/api/ping (0 GitHub minutes used!).
+# To enable this workflow on a PUBLIC repo, add repo variable:
+#   ENABLE_GH_KEEPALIVE = true
+#   RENDER_KEEPALIVE_URL = https://<your-service>.onrender.com/api/ping (optional)
+name: Render Keep-Alive Ping
+
+on:
+  schedule:
+    - cron: "*/12 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ENABLE_GH_KEEPALIVE == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping /api/ping
+        env:
+          TARGET_URL: ${{ vars.RENDER_KEEPALIVE_URL || 'https://vibetribeofficial.in/api/ping' }}
+        run: |
+          echo "Pinging $TARGET_URL"
+          curl -fsS --retry 2 --retry-delay 5 --max-time 25 "$TARGET_URL" >/dev/null
+          echo "OK"

@@ -141,6 +141,107 @@ export function decryptSecret(payload: string): string {
   return '';
 }
 
+const E2EE_PREFIX = 'v1.e2ee.';
+const SRV_AT_REST_PREFIX = 'v1.srv.';
+
+export function computePhoneHash(phoneE164: string): string {
+  const clean = (phoneE164 || '').trim();
+  if (!clean) return '';
+  const key = getEncryptionKeyBuffer();
+  return crypto.createHmac('sha256', key).update(`phone:${clean}`).digest('hex');
+}
+
+export function encryptPhone(phoneE164: string | null | undefined): string {
+  const clean = (phoneE164 || '').trim();
+  if (!clean) return '';
+  return encryptSecret(clean);
+}
+
+export function decryptPhone(row: { phone_enc?: string | null; phone_e164?: string | null }): string | null {
+  if (row.phone_enc) {
+    const dec = decryptSecret(row.phone_enc);
+    if (dec) return dec;
+  }
+  if (row.phone_e164 && row.phone_e164.startsWith('+')) {
+    return row.phone_e164;
+  }
+  return null;
+}
+
+export function wrapMessageAtRest(text: string): { stored: string; encrypted: number } {
+  if (!text) return { stored: '', encrypted: 0 };
+  // Never re-encrypt or inspect real client-side E2EE ciphertext
+  if (text.startsWith(E2EE_PREFIX)) {
+    return { stored: text, encrypted: 1 };
+  }
+  if (text.startsWith(SRV_AT_REST_PREFIX)) {
+    return { stored: text, encrypted: 1 };
+  }
+  return { stored: `${SRV_AT_REST_PREFIX}${encryptSecret(text)}`, encrypted: 1 };
+}
+
+export function unwrapMessageAtRest(stored: string | null | undefined): string {
+  if (!stored) return '';
+  if (stored.startsWith(E2EE_PREFIX)) return stored;
+  if (stored.startsWith(SRV_AT_REST_PREFIX)) {
+    const dec = decryptSecret(stored.slice(SRV_AT_REST_PREFIX.length));
+    return dec || '🔒 Encrypted message';
+  }
+  return stored;
+}
+
+export function encryptSocialBindingsForStorage(bindings: {
+  instagram?: string;
+  whatsapp?: string;
+  facebook?: string;
+}): string {
+  const out: Record<string, string> = {};
+  if (bindings.instagram && bindings.instagram.startsWith('https://')) {
+    out.instagram = bindings.instagram;
+  }
+  if (bindings.facebook && bindings.facebook.startsWith('https://')) {
+    out.facebook = bindings.facebook;
+  }
+  if (bindings.whatsapp && bindings.whatsapp.startsWith('https://')) {
+    out.whatsapp_enc = encryptSecret(bindings.whatsapp);
+  }
+  return JSON.stringify(out);
+}
+
+export function parseSocialBindingsForResponse(
+  rawJson: string | undefined,
+  includeOwnPrivate: boolean,
+  includeOwnerPrivate: boolean
+): Record<string, string | boolean> {
+  try {
+    const parsed = JSON.parse(rawJson || '{}') as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string | boolean> = {};
+    if (typeof parsed.instagram === 'string' && parsed.instagram.startsWith('https://')) {
+      out.instagram = parsed.instagram;
+    }
+    if (typeof parsed.facebook === 'string' && parsed.facebook.startsWith('https://')) {
+      out.facebook = parsed.facebook;
+    }
+    const rawWa = typeof parsed.whatsapp === 'string' && parsed.whatsapp.startsWith('https://') ? parsed.whatsapp : '';
+    const encWa = typeof parsed.whatsapp_enc === 'string' && parsed.whatsapp_enc ? parsed.whatsapp_enc : '';
+    const hasWa = Boolean(rawWa || encWa);
+    if (includeOwnerPrivate && hasWa) {
+      const dec = encWa ? decryptSecret(encWa) : rawWa;
+      if (dec && dec.startsWith('https://')) {
+        out.whatsapp = dec;
+      }
+      out.whatsappBound = true;
+    } else if (includeOwnPrivate && hasWa) {
+      // Strictly never expose raw WhatsApp number outside the Admin/Owner Panel
+      out.whatsappBound = true;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -247,10 +348,15 @@ export interface AuthUser {
   username: string;
   display_name: string;
   phone_e164: string | null;
+  phone_hash?: string | null;
+  phone_enc?: string | null;
+  e2ee_public_key?: string | null;
+  e2ee_key_updated_at?: number | null;
   email: string | null;
   role: 'user' | 'owner';
   bio: string;
   bio_links_json?: string;
+  social_bindings_json?: string;
   interests_json: string;
   avatar_url: string;
   cover_url: string;
@@ -440,7 +546,11 @@ export function checkRateLimit(rateKey: string, maxRequests: number, windowMs: n
   return true;
 }
 
-export function sanitizeUserPublic(u: AuthUser, includeOwnPrivate = false) {
+export function sanitizeUserPublic(
+  u: AuthUser,
+  includeOwnPrivate = false,
+  includeOwnerPrivate = false
+) {
   const followerCount = (
     db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(u.id) as { c: number }
   ).c;
@@ -448,17 +558,25 @@ export function sanitizeUserPublic(u: AuthUser, includeOwnPrivate = false) {
     db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(u.id) as { c: number }
   ).c;
 
+  // Phone numbers are strictly decrypted and exposed ONLY in the Owner/Admin Panel
+  const ownerPhone = includeOwnerPrivate ? decryptPhone(u) : null;
+  const hasPhoneOnFile = Boolean(u.phone_enc || u.phone_e164);
+
   return {
     id: u.id,
     username: u.username,
     displayName: u.display_name,
-    phoneMasked:
-      includeOwnPrivate && u.phone_e164
-        ? `${u.phone_e164.slice(0, 3)}••••${u.phone_e164.slice(-3)}`
-        : null,
+    phoneMasked: includeOwnerPrivate && ownerPhone
+      ? `${ownerPhone.slice(0, 3)}••••${ownerPhone.slice(-3)}`
+      : null,
+    ...(includeOwnerPrivate
+      ? {
+          phoneE164: ownerPhone,
+        }
+      : {}),
     ...(includeOwnPrivate
       ? {
-          phoneE164: u.phone_e164,
+          hasPhone: hasPhoneOnFile,
           email: u.email,
           usernameChangedAt: u.username_changed_at || 0,
         }
@@ -473,6 +591,12 @@ export function sanitizeUserPublic(u: AuthUser, includeOwnPrivate = false) {
         return [];
       }
     })(),
+    socialBindings: parseSocialBindingsForResponse(
+      u.social_bindings_json,
+      includeOwnPrivate,
+      includeOwnerPrivate
+    ),
+    e2eeReady: Boolean(u.e2ee_public_key),
     interests: JSON.parse(u.interests_json || '[]') as string[],
     avatarUrl: u.avatar_url,
     coverUrl: u.cover_url,

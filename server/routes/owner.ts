@@ -121,7 +121,7 @@ ownerRouter.get('/overview', (_req, res) => {
       premiumRevenueInr: premiumRevenuePaise / 100,
     },
     users: allUsers.map((u) => ({
-      ...sanitizeUserPublic(u, true),
+      ...sanitizeUserPublic(u, true, true),
       online: isUserOnline(u.id),
       suspendedUntil: u.suspended_until,
     })),

@@ -20,6 +20,8 @@ import {
   clearSessionCookie,
   encryptSecret,
   decryptSecret,
+  computePhoneHash,
+  encryptPhone,
   getSessionSecret,
   type AuthedRequest,
   type AuthUser,
@@ -952,7 +954,10 @@ authRouter.post('/send-email-otp', async (req, res) => {
         res.status(400).json({ error: 'Enter a valid mobile number.', field: 'phone' });
         return;
       }
-      const existingPhone = db.prepare('SELECT id FROM users WHERE phone_e164 = ?').get(phoneE164);
+      const phoneHash = computePhoneHash(phoneE164);
+      const existingPhone = db
+        .prepare('SELECT id FROM users WHERE phone_hash = ? OR phone_e164 = ?')
+        .get(phoneHash, phoneE164);
       if (existingPhone) {
         res.status(409).json({
           error: 'This mobile number is already registered. Please Sign In instead.',
@@ -1190,7 +1195,10 @@ authRouter.post('/check-availability', (req, res) => {
       res.status(400).json({ error: 'Enter a valid mobile number.', field: 'phone' });
       return;
     }
-    const existingPhone = db.prepare('SELECT id FROM users WHERE phone_e164 = ?').get(phoneE164);
+    const phoneHash = computePhoneHash(phoneE164);
+    const existingPhone = db
+      .prepare('SELECT id FROM users WHERE phone_hash = ? OR phone_e164 = ?')
+      .get(phoneHash, phoneE164);
     if (existingPhone) {
       res.status(409).json({
         error: 'This mobile number is already registered. Please Sign In instead.',
@@ -1359,7 +1367,10 @@ authRouter.post('/register', (req, res) => {
   }
 
   if (phoneE164) {
-    const existingPhone = db.prepare('SELECT id FROM users WHERE phone_e164 = ?').get(phoneE164);
+    const phoneHash = computePhoneHash(phoneE164);
+    const existingPhone = db
+      .prepare('SELECT id FROM users WHERE phone_hash = ? OR phone_e164 = ?')
+      .get(phoneHash, phoneE164);
     if (existingPhone) {
       res.status(409).json({
         error: 'This mobile number is already registered. Please Sign In.',
@@ -1412,11 +1423,14 @@ authRouter.post('/register', (req, res) => {
   const now = Date.now();
   const passHash = hashPassword(rawPassword);
 
+  const phoneHash = phoneE164 ? computePhoneHash(phoneE164) : null;
+  const phoneEnc = phoneE164 ? encryptPhone(phoneE164) : '';
+
   try {
     db.prepare(
-      `INSERT INTO users (id, username, display_name, phone_e164, email, password_hash, role, bio, interests_json, last_active_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'user', '', '[]', ?, ?)`
-    ).run(id, cleanUsername, cleanName, phoneE164, cleanEmail, passHash, now, now);
+      `INSERT INTO users (id, username, display_name, phone_e164, phone_hash, phone_enc, email, password_hash, role, bio, interests_json, last_active_at, created_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 'user', '', '[]', ?, ?)`
+    ).run(id, cleanUsername, cleanName, phoneHash, phoneEnc, cleanEmail, passHash, now, now);
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
     if (msg.includes('username')) {
@@ -1432,7 +1446,7 @@ authRouter.post('/register', (req, res) => {
       res.status(409).json({ error: 'This Gmail address is already registered.', field: 'email' });
       return;
     }
-    if (msg.includes('phone_e164')) {
+    if (msg.includes('phone_e164') || msg.includes('phone_hash')) {
       res.status(409).json({ error: 'This mobile number is already registered.', field: 'phone' });
       return;
     }
@@ -1474,9 +1488,13 @@ authRouter.post('/login', (req, res) => {
   }
 
   const ownerEmailNorm = normalizeEmail(process.env.OWNER_EMAIL || 'gtsudip937@gmail.com');
+  const phoneLookupCandidate = normalizeE164('+91', (identifier || '').trim()) || (identifier || '').trim();
+  const phoneLookupHash = phoneLookupCandidate ? computePhoneHash(phoneLookupCandidate) : '';
   let row = db
-    .prepare('SELECT * FROM users WHERE lower(username) = ? OR lower(trim(email)) = ? OR phone_e164 = ?')
-    .get(cleanHandle, key, key) as (AuthUser & { password_hash: string | null }) | undefined;
+    .prepare(
+      'SELECT * FROM users WHERE lower(username) = ? OR lower(trim(email)) = ? OR phone_hash = ? OR phone_e164 = ?'
+    )
+    .get(cleanHandle, key, phoneLookupHash, key) as (AuthUser & { password_hash: string | null }) | undefined;
 
   if (!row && ownerEmailNorm && key === ownerEmailNorm) {
     row = db

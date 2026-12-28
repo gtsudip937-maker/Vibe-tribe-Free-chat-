@@ -3,6 +3,7 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { db, DB_FILE_PATH, getPersistenceStatus, getServerDeploymentConfig, triggerRemoteDbSync } from './server/db.ts';
 import { shutdownRemotePersistence } from './server/persistence.ts';
 import { attachWebSocketServer } from './server/ws.ts';
@@ -16,6 +17,9 @@ import { ownerRouter } from './server/routes/owner.ts';
 import { groupsRouter } from './server/routes/groups.ts';
 import { pushRouter } from './server/routes/push.ts';
 import { musicRouter } from './server/routes/music.ts';
+import { e2eeRouter } from './server/routes/e2ee.ts';
+import { instagramRouter } from './server/routes/instagram.ts';
+import { computePhoneHash, encryptPhone, encryptSecret } from './server/authUtils.ts';
 import { checkRateLimit } from './server/authUtils.ts';
 import {
   buildAllowedOriginsSet,
@@ -33,6 +37,11 @@ import {
   renderPrivacyPolicyHtml,
 } from './src/lib/privacyPolicy.ts';
 import { summarizeMemoryMb } from './src/lib/backupValidation.ts';
+import {
+  KEEP_ALIVE_INTERVAL_MS,
+  KEEP_ALIVE_WARMUP_MS,
+  buildKeepAlivePingTargets,
+} from './src/lib/keepAlive.ts';
 
 async function startServer() {
   const app = express();
@@ -88,7 +97,7 @@ async function startServer() {
       const cfg = getServerDeploymentConfig();
       const allowedOrigins = buildAllowedOriginsSet({
         APP_URL: process.env.APP_URL,
-        PUBLIC_URL: process.env.PUBLIC_URL,
+        PUBLIC_URL: process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL,
         CUSTOM_DOMAIN: process.env.CUSTOM_DOMAIN,
         ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
         dbCustomDomain: cfg.customDomain,
@@ -124,6 +133,39 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
+  // Lightweight gzip compression for GET JSON responses >= 1KB (saves ~70% outbound bandwidth on free tiers)
+  app.use('/api', (req, res, next) => {
+    const accept = String(req.headers['accept-encoding'] || '');
+    if (req.method !== 'GET' || !accept.includes('gzip')) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return origJson(body);
+      }
+      const raw = Buffer.from(JSON.stringify(body));
+      if (raw.length < 1024) {
+        return origJson(body);
+      }
+      try {
+        const compressed = zlib.gzipSync(raw, { level: 6 });
+        if (compressed.length < raw.length) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', String(compressed.length));
+          return res.end(compressed);
+        }
+      } catch {
+        // Fallback to uncompressed JSON
+      }
+      return origJson(body);
+    };
+    next();
+  });
+
   // Global API rate-limiting + CSRF Origin check on mutating API calls
   app.use('/api', (req, res, next) => {
     const ip = req.ip || 'unknown';
@@ -138,7 +180,7 @@ async function startServer() {
       const cfg = getServerDeploymentConfig();
       const allowedOrigins = buildAllowedOriginsSet({
         APP_URL: process.env.APP_URL,
-        PUBLIC_URL: process.env.PUBLIC_URL,
+        PUBLIC_URL: process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL,
         CUSTOM_DOMAIN: process.env.CUSTOM_DOMAIN,
         ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
         dbCustomDomain: cfg.customDomain,
@@ -491,6 +533,11 @@ async function startServer() {
     });
   });
 
+  app.head('/api/ping', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.status(200).end();
+  });
+
   app.get('/api/ping', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.json({ ok: true, ts: Date.now() });
@@ -527,6 +574,42 @@ async function startServer() {
   app.use('/api/groups', groupsRouter);
   app.use('/api/push', pushRouter);
   app.use('/api/music', musicRouter);
+  app.use('/api/e2ee', e2eeRouter);
+  app.use('/api/ig', instagramRouter);
+
+  // One-time startup safeguard: encrypt any legacy plaintext phone numbers & WhatsApp bindings at rest
+  try {
+    const legacyUsers = db
+      .prepare("SELECT id, phone_e164, phone_hash, phone_enc, social_bindings_json FROM users WHERE (phone_e164 IS NOT NULL AND phone_e164 != '') OR social_bindings_json LIKE '%\"whatsapp\"%'")
+      .all() as Array<{ id: string; phone_e164: string | null; phone_hash: string | null; phone_enc: string | null; social_bindings_json: string }>;
+    const updPhone = db.prepare('UPDATE users SET phone_hash = ?, phone_enc = ?, phone_e164 = NULL WHERE id = ?');
+    const updBindings = db.prepare('UPDATE users SET social_bindings_json = ? WHERE id = ?');
+    let migrated = 0;
+    for (const u of legacyUsers) {
+      if (u.phone_e164 && u.phone_e164.startsWith('+')) {
+        const h = u.phone_hash || computePhoneHash(u.phone_e164);
+        const enc = u.phone_enc || encryptPhone(u.phone_e164);
+        updPhone.run(h, enc, u.id);
+        migrated++;
+      }
+      if (u.social_bindings_json && u.social_bindings_json.includes('"whatsapp"')) {
+        try {
+          const parsed = JSON.parse(u.social_bindings_json) as Record<string, string>;
+          if (parsed.whatsapp && parsed.whatsapp.startsWith('https://')) {
+            parsed.whatsapp_enc = encryptSecret(parsed.whatsapp);
+            delete parsed.whatsapp;
+            updBindings.run(JSON.stringify(parsed), u.id);
+            migrated++;
+          }
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
+    }
+    if (migrated > 0) triggerRemoteDbSync(400);
+  } catch {
+    // Non-fatal
+  }
 
   // Unknown API route 404 (never fall through to HTML)
   app.use('/api', (_req, res) => {
@@ -559,7 +642,7 @@ async function startServer() {
   } else {
     app.use(
       express.static(distDir, {
-        maxAge: '1h',
+        maxAge: '1d',
         setHeaders: (res, filePath) => {
           if (
             filePath.endsWith('index.html') ||
@@ -574,6 +657,8 @@ async function startServer() {
             res.setHeader('Expires', '0');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(mp4|mp3|png|jpg|jpeg|webp|svg|ico)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
           }
         },
       })
@@ -594,6 +679,7 @@ async function startServer() {
   });
 
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let keepAliveWarmupTimer: ReturnType<typeof setTimeout> | null = null;
   let paymentEmailPollTimer: ReturnType<typeof setInterval> | null = null;
   let walCheckpointTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -626,33 +712,34 @@ async function startServer() {
 
     if (isProd && process.env.ENABLE_KEEP_ALIVE === 'true') {
       const cfg = getServerDeploymentConfig();
-      const rawKeepAliveUrl = (process.env.RENDER_EXTERNAL_URL || cfg.publicUrl || '').trim();
-      try {
-        if (rawKeepAliveUrl) {
-          const parsedUrl = new URL(rawKeepAliveUrl);
-          const h = parsedUrl.hostname.toLowerCase();
-          const isPublicHttps =
-            parsedUrl.protocol === 'https:' &&
-            h !== 'localhost' &&
-            h !== '127.0.0.1' &&
-            !h.startsWith('10.') &&
-            !h.startsWith('192.168.') &&
-            !h.endsWith('.local');
-          if (isPublicHttps) {
-            const pingTarget = `${parsedUrl.origin}/api/ping`;
-            keepAliveTimer = setInterval(() => {
-              fetch(pingTarget, { method: 'GET', headers: { 'Cache-Control': 'no-cache' } }).catch(() => {});
-            }, 9 * 60 * 1000);
-            keepAliveTimer.unref();
+      const pingTargets = buildKeepAlivePingTargets({
+        renderExternalUrl: process.env.RENDER_EXTERNAL_URL,
+        publicUrl: process.env.PUBLIC_URL || cfg.publicUrl,
+        customDomain: process.env.CUSTOM_DOMAIN || cfg.customDomain,
+      });
+      if (pingTargets.length > 0) {
+        const pingAll = () => {
+          for (const target of pingTargets) {
+            fetch(target, {
+              method: 'HEAD',
+              headers: { 'Cache-Control': 'no-cache' },
+              signal: AbortSignal.timeout(15_000),
+            }).catch(() => {});
           }
-        }
-      } catch {
-        // Ignore invalid keep-alive URL
+        };
+        keepAliveWarmupTimer = setTimeout(pingAll, KEEP_ALIVE_WARMUP_MS);
+        keepAliveWarmupTimer.unref();
+        keepAliveTimer = setInterval(pingAll, KEEP_ALIVE_INTERVAL_MS);
+        keepAliveTimer.unref();
       }
     }
   });
 
   const shutdown = () => {
+    if (keepAliveWarmupTimer) {
+      clearTimeout(keepAliveWarmupTimer);
+      keepAliveWarmupTimer = null;
+    }
     if (keepAliveTimer) {
       clearInterval(keepAliveTimer);
       keepAliveTimer = null;

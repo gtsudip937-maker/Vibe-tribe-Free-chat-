@@ -114,7 +114,9 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<ActiveView>(() => {
     try {
-      const view = new URLSearchParams(window.location.search).get('view');
+      const p = new URLSearchParams(window.location.search);
+      const view = p.get('view');
+      if (p.get('groupInvite')) return 'chats';
       if (view === 'chats' || view === 'reels' || view === 'explore' || view === 'camera' || view === 'profile' || view === 'store' || view === 'home') {
         return view;
       }
@@ -207,9 +209,17 @@ export default function App() {
       return null;
     }
   });
+  const [chatGroupInviteCode, setChatGroupInviteCode] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('groupInvite');
+    } catch {
+      return null;
+    }
+  });
   const [chatInitialTab, setChatInitialTab] = useState<'direct' | 'groups'>(() => {
     try {
-      return new URLSearchParams(window.location.search).get('group') ? 'groups' : 'direct';
+      const p = new URLSearchParams(window.location.search);
+      return p.get('group') || p.get('groupInvite') ? 'groups' : 'direct';
     } catch {
       return 'direct';
     }
@@ -568,8 +578,10 @@ export default function App() {
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     const interval = window.setInterval(() => {
-      void checkForLiveAppUpdate(false);
-    }, 90_000);
+      if (document.visibilityState === 'visible') {
+        void checkForLiveAppUpdate(false);
+      }
+    }, 300_000);
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
@@ -1923,6 +1935,17 @@ export default function App() {
           ws={wsState}
           initialPeerId={chatPeerId}
           initialGroupId={chatGroupId}
+          initialGroupInviteCode={chatGroupInviteCode}
+          onConsumeGroupInviteCode={() => {
+            setChatGroupInviteCode(null);
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('groupInvite');
+              window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            } catch {
+              // Ignore
+            }
+          }}
           initialTab={chatInitialTab}
           openCreateGroupOnMount={openCreateGroupShortcut}
           onConsumeGroupShortcut={() => setOpenCreateGroupShortcut(false)}

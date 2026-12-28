@@ -864,10 +864,12 @@ export function ProfileSettingsDrawer({
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
                   <span className="text-xs text-slate-400 flex items-center gap-1.5">
                     <Phone className="w-3.5 h-3.5 text-emerald-300" />
-                    Phone (Private)
+                    Phone (Encrypted)
                   </span>
-                  <span className="text-xs text-slate-200 tabular-nums">
-                    {currentUser.phoneMasked || 'Private'}
+                  <span className="text-xs text-emerald-200/90">
+                    {currentUser.hasPhone || currentUser.phoneMasked
+                      ? 'Hidden · Admin Only'
+                      : 'Not added'}
                   </span>
                 </div>
               </div>

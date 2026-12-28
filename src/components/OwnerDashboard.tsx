@@ -1335,7 +1335,25 @@ export function OwnerDashboard({
                                 <p className="text-slate-200 flex items-center gap-1.5 font-mono">
                                   <Phone className="w-3 h-3 text-emerald-300 shrink-0" />
                                   <span>{u.phoneE164 || 'No phone'}</span>
+                                  {u.phoneE164 && (
+                                    <span className="text-[9px] font-sans font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                                      Admin Only
+                                    </span>
+                                  )}
                                 </p>
+                                {u.socialBindings?.whatsapp && (
+                                  <p className="text-[11px] text-emerald-300/90 flex items-center gap-1.5 font-mono">
+                                    <span>WA:</span>
+                                    <a
+                                      href={u.socialBindings.whatsapp}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="underline hover:text-emerald-200 truncate max-w-[190px]"
+                                    >
+                                      {u.socialBindings.whatsapp.replace(/^https:\/\/wa\.me\//, '+')}
+                                    </a>
+                                  </p>
+                                )}
                                 <p className="text-slate-300 flex items-center gap-1.5 break-all">
                                   <Mail className="w-3 h-3 text-sky-300 shrink-0" />
                                   <span>{u.email || 'No email'}</span>

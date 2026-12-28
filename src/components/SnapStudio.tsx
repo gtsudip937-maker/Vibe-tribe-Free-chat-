@@ -29,7 +29,8 @@ import {
   Check,
   FlipHorizontal2,
   Grid3x3,
-  Maximize,
+  Undo2,
+  Trash2,
 } from 'lucide-react';
 import {
   ALL_CATALOG_FILTERS,
@@ -51,10 +52,16 @@ import {
 } from '../lib/effectsAndTemplates';
 import {
   DEFAULT_STUDIO_ADJUSTMENTS,
+  buildExtendedFilterCss,
   buildFilterThumbnailCss,
+  computeAspectCropDimensions,
   countActiveEdits,
+  getCropAspectCss,
   hasCustomAdjustments,
+  type StudioAdjustParam,
+  type StudioCropAspect,
   type StudioEditorStep,
+  type StudioTextStyle,
   type StudioToolTab,
 } from '../lib/studioEditor';
 import {
@@ -183,19 +190,34 @@ export function SnapStudio({
   const [brightness, setBrightness] = useState(DEFAULT_STUDIO_ADJUSTMENTS.brightness);
   const [contrast, setContrast] = useState(DEFAULT_STUDIO_ADJUSTMENTS.contrast);
   const [saturation, setSaturation] = useState(DEFAULT_STUDIO_ADJUSTMENTS.saturation);
+  const [warmth, setWarmth] = useState(DEFAULT_STUDIO_ADJUSTMENTS.warmth);
+  const [fade, setFade] = useState(DEFAULT_STUDIO_ADJUSTMENTS.fade);
+  const [vignette, setVignette] = useState(DEFAULT_STUDIO_ADJUSTMENTS.vignette);
+  const [softBlur, setSoftBlur] = useState(DEFAULT_STUDIO_ADJUSTMENTS.softBlur);
+  const [activeAdjustParam, setActiveAdjustParam] = useState<StudioAdjustParam>('brightness');
   const [rotation, setRotation] = useState(0);
   const [flipHorizontal, setFlipHorizontal] = useState(false);
-  const [cropSquare, setCropSquare] = useState(false);
+  const [cropAspect, setCropAspect] = useState<StudioCropAspect>('original');
+  const [showAllFiltersDrawer, setShowAllFiltersDrawer] = useState(false);
   const [compareBefore, setCompareBefore] = useState(false);
   const [compareSplit, setCompareSplit] = useState(50);
 
-  // Overlays: Text, Stickers, Draw
+  // Overlays: Draggable Styled Text, Draggable Stickers, Brush Draw with Undo
   const [overlayText, setOverlayText] = useState('');
+  const [textStyle, setTextStyle] = useState<StudioTextStyle>('pill');
+  const [textColor, setTextColor] = useState('#FFFFFF');
+  const [textPos, setTextPos] = useState<{ x: number; y: number }>({ x: 50, y: 80 });
   const [placedStickers, setPlacedStickers] = useState<Array<{ emoji: string; x: number; y: number }>>([]);
+  const [draggingItem, setDraggingItem] = useState<{ kind: 'text' | 'sticker'; index?: number } | null>(null);
   const [drawMode, setDrawMode] = useState(false);
-  const [drawColor, setDrawColor] = useState('#EC4899');
+  const [drawColor, setDrawColor] = useState('#FFFFFF');
+  const [drawSize, setDrawSize] = useState<number>(6);
   const [isDrawing, setIsDrawing] = useState(false);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [showHudGrid, setShowHudGrid] = useState(false);
+  const drawHistoryRef = useRef<string[]>([]);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const cropSquare = cropAspect === '1:1';
 
   // Send / Publish state
   const [caption, setCaption] = useState('');
@@ -396,7 +418,7 @@ export function SnapStudio({
   }
 
   useEffect(() => {
-    onFullscreenChange?.(mode === 'camera');
+    onFullscreenChange?.(mode === 'camera' || (mode === 'editor' && editorStep === 'edit'));
     if (mode === 'camera') {
       startCamera(facingMode);
     } else {
@@ -405,7 +427,7 @@ export function SnapStudio({
     return () => {
       stopCamera();
     };
-  }, [mode, facingMode]);
+  }, [mode, facingMode, editorStep]);
 
   useEffect(() => {
     const track = streamRef.current?.getVideoTracks()[0];
@@ -464,11 +486,11 @@ export function SnapStudio({
     setRecordedVideoUrl('');
     setRotation(0);
     setFlipHorizontal(false);
-    setCropSquare(aspectRatio === '1:1');
+    setCropAspect(aspectRatio === '1:1' ? '1:1' : aspectRatio === '9:16' ? '9:16' : aspectRatio === '3:4' ? '4:5' : 'original');
     setPublishFormat(aspectRatio === '9:16' ? 'story' : 'post');
     setEditorStep('edit');
     setMode('editor');
-    onNotify('Photo captured in Studio preview — edit, save, send in chat, or choose Post.');
+    onNotify('Photo ready in Instagram-style HUD Editor!');
   }
 
   function handleCaptureClick() {
@@ -624,12 +646,10 @@ export function SnapStudio({
     });
 
     const out = document.createElement('canvas');
-    const size = cropSquare ? Math.min(img.width, img.height) : 0;
-    const w = cropSquare ? size : img.width;
-    const h = cropSquare ? size : img.height;
+    const cropRect = computeAspectCropDimensions(img.width, img.height, cropAspect);
     const rotated = rotation % 180 !== 0;
-    out.width = rotated ? h : w;
-    out.height = rotated ? w : h;
+    out.width = rotated ? cropRect.sh : cropRect.sw;
+    out.height = rotated ? cropRect.sw : cropRect.sh;
 
     const ctx = out.getContext('2d')!;
     ctx.save();
@@ -638,21 +658,42 @@ export function SnapStudio({
     if (flipHorizontal) {
       ctx.scale(-1, 1);
     }
-    const baseFilter = buildCanvasFilterString(selectedFilter, {
-      intensity,
-      brightness,
-      contrast,
-      saturation,
-    });
-    ctx.filter = selectedEffect ? `${baseFilter} ${selectedEffect.cssFilterExtra}` : baseFilter;
-
-    const sx = cropSquare ? (img.width - size) / 2 : 0;
-    const sy = cropSquare ? (img.height - size) / 2 : 0;
-    ctx.drawImage(img, sx, sy, w, h, -w / 2, -h / 2, w, h);
+    ctx.filter = buildExtendedFilterCss(
+      selectedFilter,
+      { intensity, brightness, contrast, saturation, warmth, fade, vignette, softBlur },
+      selectedEffect?.cssFilterExtra,
+      selectedEffect?.blurPx
+    );
+    ctx.drawImage(
+      img,
+      cropRect.sx,
+      cropRect.sy,
+      cropRect.sw,
+      cropRect.sh,
+      -cropRect.sw / 2,
+      -cropRect.sh / 2,
+      cropRect.sw,
+      cropRect.sh
+    );
     ctx.restore();
 
     if (selectedFilter.tint) {
       ctx.fillStyle = selectedFilter.tint;
+      ctx.fillRect(0, 0, out.width, out.height);
+    }
+
+    if (vignette > 0) {
+      const grad = ctx.createRadialGradient(
+        out.width / 2,
+        out.height / 2,
+        Math.min(out.width, out.height) * 0.28,
+        out.width / 2,
+        out.height / 2,
+        Math.max(out.width, out.height) * 0.72
+      );
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, vignette / 115).toFixed(2)})`);
+      ctx.fillStyle = grad;
       ctx.fillRect(0, 0, out.width, out.height);
     }
 
@@ -684,18 +725,46 @@ export function SnapStudio({
       ctx.drawImage(drawCanvasRef.current, 0, 0, out.width, out.height);
     }
 
-    if (overlayText.trim()) {
-      ctx.font = `700 ${Math.max(24, Math.round(out.width * 0.045))}px Outfit, sans-serif`;
-      ctx.fillStyle = '#FFFFFF';
+    if (overlayText.trim() && !selectedTemplate) {
+      const tx = (textPos.x / 100) * out.width;
+      const ty = (textPos.y / 100) * out.height;
+      const fontSize = Math.max(24, Math.round(out.width * 0.052));
+      ctx.save();
+      ctx.font = `700 ${fontSize}px Outfit, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.shadowColor = 'rgba(0,0,0,0.6)';
-      ctx.shadowBlur = 10;
-      ctx.fillText(overlayText, out.width / 2, out.height * 0.85);
+      ctx.textBaseline = 'middle';
+      if (textStyle === 'pill') {
+        const metrics = ctx.measureText(overlayText);
+        const padX = Math.round(fontSize * 0.55);
+        const boxW = metrics.width + padX * 2;
+        const boxH = Math.round(fontSize * 1.45);
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ctx.beginPath();
+        ctx.roundRect(tx - boxW / 2, ty - boxH / 2, boxW, boxH, Math.round(fontSize * 0.35));
+        ctx.fill();
+      } else if (textStyle === 'neon') {
+        ctx.shadowColor = textColor === '#FFFFFF' ? '#EC4899' : textColor;
+        ctx.shadowBlur = 24;
+      } else if (textStyle === 'outline') {
+        ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.14));
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.strokeText(overlayText, tx, ty);
+      } else {
+        ctx.shadowColor = 'rgba(0,0,0,0.65)';
+        ctx.shadowBlur = 12;
+      }
+      ctx.fillStyle = textColor;
+      ctx.fillText(overlayText, tx, ty);
+      ctx.restore();
     }
 
     for (const s of placedStickers) {
-      ctx.font = `${Math.max(32, Math.round(out.width * 0.06))}px sans-serif`;
+      ctx.save();
+      ctx.font = `${Math.max(32, Math.round(out.width * 0.068))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillText(s.emoji, (s.x / 100) * out.width, (s.y / 100) * out.height);
+      ctx.restore();
     }
 
     return new Promise((resolve) => out.toBlob((b) => resolve(b!), 'image/jpeg', 0.94));
@@ -899,28 +968,77 @@ export function SnapStudio({
     }
   }
 
-  const baseCssFilter = buildCanvasFilterString(selectedFilter, {
-    intensity,
-    brightness,
-    contrast,
-    saturation,
-  });
-  const combinedCssFilter = [
-    baseCssFilter,
-    selectedEffect?.cssFilterExtra || '',
-    selectedEffect?.blurPx ? `blur(${selectedEffect.blurPx}px)` : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const combinedCssFilter = buildExtendedFilterCss(
+    selectedFilter,
+    { intensity, brightness, contrast, saturation, warmth, fade, vignette, softBlur },
+    selectedEffect?.cssFilterExtra,
+    selectedEffect?.blurPx
+  );
+
+  function pushDrawHistory() {
+    if (!drawCanvasRef.current) return;
+    try {
+      const snap = drawCanvasRef.current.toDataURL('image/png');
+      drawHistoryRef.current = [...drawHistoryRef.current.slice(-14), snap];
+    } catch {
+      // Ignore
+    }
+  }
+
+  function handleUndoDraw() {
+    const c = drawCanvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const prev = drawHistoryRef.current.pop();
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (!prev) return;
+    const img = new Image();
+    img.onload = () => ctx.drawImage(img, 0, 0);
+    img.src = prev;
+  }
+
+  function handleClearDraw() {
+    const c = drawCanvasRef.current;
+    if (!c) return;
+    pushDrawHistory();
+    c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+  }
+
+  function handleResetAllEdits() {
+    setSelectedFilter(INITIAL_FILTERS[0]);
+    setSelectedEffect(null);
+    setSelectedTemplate(null);
+    setIntensity(DEFAULT_STUDIO_ADJUSTMENTS.intensity);
+    setBrightness(DEFAULT_STUDIO_ADJUSTMENTS.brightness);
+    setContrast(DEFAULT_STUDIO_ADJUSTMENTS.contrast);
+    setSaturation(DEFAULT_STUDIO_ADJUSTMENTS.saturation);
+    setWarmth(DEFAULT_STUDIO_ADJUSTMENTS.warmth);
+    setFade(DEFAULT_STUDIO_ADJUSTMENTS.fade);
+    setVignette(DEFAULT_STUDIO_ADJUSTMENTS.vignette);
+    setSoftBlur(DEFAULT_STUDIO_ADJUSTMENTS.softBlur);
+    setRotation(0);
+    setFlipHorizontal(false);
+    setCropAspect('original');
+    setOverlayText('');
+    setPlacedStickers([]);
+    setTextPos({ x: 50, y: 80 });
+    drawHistoryRef.current = [];
+    const c = drawCanvasRef.current;
+    if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+    onNotify('All photo edits reset.');
+  }
 
   function startDraw(e: React.PointerEvent<HTMLCanvasElement>) {
     if (!drawMode || !drawCanvasRef.current) return;
+    pushDrawHistory();
     setIsDrawing(true);
     const rect = drawCanvasRef.current.getBoundingClientRect();
     const ctx = drawCanvasRef.current.getContext('2d')!;
     ctx.strokeStyle = drawColor;
-    ctx.lineWidth = 4;
+    ctx.lineWidth = drawSize;
     ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     ctx.moveTo(
       ((e.clientX - rect.left) / rect.width) * drawCanvasRef.current.width,
@@ -937,6 +1055,19 @@ export function SnapStudio({
       ((e.clientY - rect.top) / rect.height) * drawCanvasRef.current.height
     );
     ctx.stroke();
+  }
+
+  function handleStagePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!draggingItem || !stageBoxRef.current) return;
+    const rect = stageBoxRef.current.getBoundingClientRect();
+    const x = Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(8, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100));
+    if (draggingItem.kind === 'text') {
+      setTextPos({ x, y });
+    } else if (draggingItem.kind === 'sticker' && typeof draggingItem.index === 'number') {
+      const idx = draggingItem.index;
+      setPlacedStickers((prev) => prev.map((s, i) => (i === idx ? { ...s, x, y } : s)));
+    }
   }
 
   function handleCycleAspectRatio() {
@@ -1218,7 +1349,7 @@ export function SnapStudio({
               title="Cycle Aspect Ratio"
               className="min-h-[44px] min-w-[44px] px-2 rounded-2xl bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/15 text-white flex flex-col items-center justify-center gap-0.5"
             >
-              <Maximize className="w-3.5 h-3.5" />
+              <Crop className="w-3.5 h-3.5" />
               <span className="text-[9px] font-bold leading-none tabular-nums uppercase">
                 {aspectRatio}
               </span>
@@ -1397,239 +1528,376 @@ export function SnapStudio({
     );
   }
 
+  const currentAdjustments = {
+    intensity,
+    brightness,
+    contrast,
+    saturation,
+    warmth,
+    fade,
+    vignette,
+    softBlur,
+  };
+
   const activeEditsCount = countActiveEdits({
     filterId: selectedFilter.id,
     defaultFilterId: INITIAL_FILTERS[0].id,
     hasEffect: Boolean(selectedEffect),
     hasTemplate: Boolean(selectedTemplate),
-    adjustments: { intensity, brightness, contrast, saturation },
+    adjustments: currentAdjustments,
     rotation,
     flipHorizontal,
     cropSquare,
+    cropAspect,
     hasOverlayText: Boolean(overlayText.trim()),
     stickersCount: placedStickers.length,
   });
 
+  const adjustParamConfigs: Array<{
+    id: StudioAdjustParam;
+    label: string;
+    val: number;
+    set: (v: number) => void;
+    min: number;
+    max: number;
+    def: number;
+    suffix: string;
+  }> = [
+    { id: 'brightness', label: 'Brightness', val: brightness, set: setBrightness, min: 50, max: 150, def: 100, suffix: '%' },
+    { id: 'contrast', label: 'Contrast', val: contrast, set: setContrast, min: 50, max: 150, def: 100, suffix: '%' },
+    { id: 'saturation', label: 'Saturation', val: saturation, set: setSaturation, min: 0, max: 200, def: 100, suffix: '%' },
+    { id: 'warmth', label: 'Warmth', val: warmth, set: setWarmth, min: -50, max: 50, def: 0, suffix: '' },
+    { id: 'fade', label: 'Fade', val: fade, set: setFade, min: 0, max: 60, def: 0, suffix: '' },
+    { id: 'vignette', label: 'Vignette', val: vignette, set: setVignette, min: 0, max: 100, def: 0, suffix: '' },
+    { id: 'softBlur', label: 'Soft Blur', val: softBlur, set: setSoftBlur, min: 0, max: 6, def: 0, suffix: 'px' },
+    { id: 'intensity', label: 'Filter Strength', val: intensity, set: setIntensity, min: 0, max: 100, def: 100, suffix: '%' },
+  ];
+
+  const activeAdjustMeta =
+    adjustParamConfigs.find((a) => a.id === activeAdjustParam) || adjustParamConfigs[0];
+
+  const textStyleClass =
+    textStyle === 'pill'
+      ? 'px-3.5 py-1.5 rounded-xl bg-black/75 backdrop-blur-sm'
+      : textStyle === 'neon'
+        ? 'drop-shadow-[0_0_16px_rgba(236,72,153,0.95)]'
+        : textStyle === 'outline'
+          ? '[text-shadow:_-2px_-2px_0_#000,_2px_-2px_0_#000,_-2px_2px_0_#000,_2px_2px_0_#000]'
+          : 'drop-shadow-[0_2px_8px_rgba(0,0,0,0.75)]';
+
   function renderPreviewStage(compactForPublish = false) {
+    const aspectCss = getCropAspectCss(cropAspect);
     return (
       <div
+        ref={!compactForPublish ? stageBoxRef : undefined}
+        onPointerMove={!compactForPublish ? handleStagePointerMove : undefined}
+        onPointerUp={!compactForPublish ? () => setDraggingItem(null) : undefined}
+        onPointerLeave={!compactForPublish ? () => setDraggingItem(null) : undefined}
         style={
           selectedTemplate
             ? { background: selectedTemplate.bgGradient, borderColor: tplAccentColor }
             : undefined
         }
-        className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-[#070511] border border-white/15 transition-colors shadow-xl"
+        className={`relative overflow-hidden bg-black flex items-center justify-center ${
+          compactForPublish
+            ? 'rounded-2xl sm:rounded-3xl border border-white/15 h-56 sm:h-72 shadow-xl'
+            : 'w-full h-full max-w-full max-h-full select-none'
+        }`}
       >
-        {recordedVideoUrl ? (
-          <div
-            className={`relative flex items-center justify-center bg-black ${
-              compactForPublish
-                ? 'h-48 sm:h-64'
-                : 'h-[27dvh] min-h-[175px] max-h-[245px] sm:h-[340px] lg:h-auto lg:min-h-[360px] lg:max-h-[480px]'
-            }`}
-          >
-            <video
-              src={recordedVideoUrl}
-              controls
-              playsInline
-              style={{ filter: combinedCssFilter }}
-              className="w-full h-full object-contain mx-auto"
-            />
-            {selectedEffect && (
-              <div
-                aria-hidden="true"
-                style={{
-                  background: selectedEffect.overlayGradient,
-                  mixBlendMode: selectedEffect.mixBlendMode,
-                }}
-                className="absolute inset-0 pointer-events-none"
+        <div
+          style={aspectCss ? { aspectRatio: aspectCss } : undefined}
+          className={`relative overflow-hidden bg-black flex items-center justify-center ${
+            aspectCss
+              ? 'max-w-full max-h-full h-full w-auto border border-white/15 shadow-2xl'
+              : 'w-full h-full'
+          }`}
+        >
+          {recordedVideoUrl ? (
+            <>
+              <video
+                src={recordedVideoUrl}
+                controls
+                playsInline
+                style={{ filter: combinedCssFilter }}
+                className="w-full h-full object-contain mx-auto"
               />
-            )}
-          </div>
-        ) : (
-          <div
-            className={`relative flex items-center justify-center overflow-hidden bg-black ${
-              compactForPublish
-                ? 'h-52 sm:h-72'
-                : 'h-[27dvh] min-h-[175px] max-h-[245px] sm:h-[340px] lg:h-auto lg:min-h-[360px] lg:max-h-[480px]'
-            }`}
-          >
-            <img
-              src={sourceImageSrc}
-              alt="Edited photo preview"
-              style={{
-                filter: combinedCssFilter,
-                transform: `rotate(${rotation}deg)${flipHorizontal ? ' scaleX(-1)' : ''}`,
-                aspectRatio: cropSquare ? '1 / 1' : undefined,
-              }}
-              className={`h-full w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
-            />
-
-            {compareBefore && (
-              <div
-                style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}
-                className="absolute inset-0 flex items-center justify-center pointer-events-none"
-              >
-                <img
-                  src={sourceImageSrc}
-                  alt="Original before comparison"
+              {selectedEffect && (
+                <div
+                  aria-hidden="true"
                   style={{
-                    transform: `rotate(${rotation}deg)${flipHorizontal ? ' scaleX(-1)' : ''}`,
-                    aspectRatio: cropSquare ? '1 / 1' : undefined,
+                    background: selectedEffect.overlayGradient,
+                    mixBlendMode: selectedEffect.mixBlendMode,
                   }}
-                  className={`h-full w-full ${cropSquare ? 'object-cover max-w-[460px]' : 'object-contain'}`}
+                  className="absolute inset-0 pointer-events-none"
                 />
-              </div>
-            )}
-
-            {selectedFilter.tint && (
-              <div
-                aria-hidden="true"
-                style={{ backgroundColor: selectedFilter.tint }}
-                className="absolute inset-0 pointer-events-none"
-              />
-            )}
-
-            {selectedEffect && (
-              <div
-                aria-hidden="true"
-                style={{
-                  background: selectedEffect.overlayGradient,
-                  mixBlendMode: selectedEffect.mixBlendMode,
-                }}
-                className="absolute inset-0 pointer-events-none"
-              />
-            )}
-
-            <canvas
-              ref={drawCanvasRef}
-              width={800}
-              height={600}
-              onPointerDown={startDraw}
-              onPointerMove={moveDraw}
-              onPointerUp={() => setIsDrawing(false)}
-              onPointerLeave={() => setIsDrawing(false)}
-              className={`absolute inset-0 w-full h-full ${drawMode ? 'cursor-crosshair' : 'pointer-events-none'}`}
-            />
-
-            {selectedTemplate && (tplHeadline.trim() || tplSubline.trim()) && (
-              <div
-                style={{ borderColor: `${tplAccentColor}88` }}
-                className="absolute bottom-3 inset-x-3 rounded-2xl bg-[#070913]/75 backdrop-blur-md border px-3 py-2 text-center pointer-events-none"
-              >
-                <p style={{ color: tplTextColor }} className="font-display text-sm sm:text-lg font-bold leading-tight">
-                  {tplHeadline}
-                </p>
-                <p style={{ color: tplAccentColor }} className="text-[11px] font-semibold mt-0.5">
-                  {tplSubline}
-                </p>
-              </div>
-            )}
-
-            {overlayText && !selectedTemplate && (
-              <div className="absolute bottom-4 inset-x-4 text-center pointer-events-none">
-                <span className="px-3 py-1 rounded-lg bg-black/55 text-white font-display text-base sm:text-xl font-bold">
-                  {overlayText}
-                </span>
-              </div>
-            )}
-
-            {placedStickers.map((s, idx) => (
-              <span
-                key={idx}
-                style={{ left: `${s.x}%`, top: `${s.y}%` }}
-                className="absolute text-2xl sm:text-3xl -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-              >
-                {s.emoji}
-              </span>
-            ))}
-
-            {/* Subtle Active Look Tag Overlay */}
-            <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
-              <span className="px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md text-[11px] font-medium text-white truncate max-w-[65%]">
-                {selectedFilter.name}
-                {selectedEffect ? ` + ${selectedEffect.name}` : ''}
-              </span>
-              {activeEditsCount > 0 && (
-                <span className="px-2 py-1 rounded-lg bg-violet-600/80 backdrop-blur-md text-[10px] font-semibold text-white tabular-nums">
-                  {activeEditsCount} edit{activeEditsCount > 1 ? 's' : ''}
-                </span>
               )}
-            </div>
-          </div>
-        )}
+            </>
+          ) : (
+            <>
+              <img
+                src={sourceImageSrc}
+                alt="Edited photo preview"
+                draggable={false}
+                style={{
+                  filter: combinedCssFilter,
+                  transform: `rotate(${rotation}deg)${flipHorizontal ? ' scaleX(-1)' : ''}`,
+                }}
+                className={`w-full h-full ${aspectCss ? 'object-cover' : 'object-contain'}`}
+              />
 
-        {/* Quick Studio Action Bar (Always Attached Under Preview) */}
-        {!compactForPublish && (
-          <>
-            <div className="flex items-center justify-between gap-1.5 px-2.5 py-2 bg-[#131026] border-t border-white/10 overflow-x-auto no-scrollbar">
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setRotation((r) => (r + 90) % 360)}
-                  className="min-h-[34px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-[11px] font-medium text-white flex items-center gap-1 whitespace-nowrap"
+              {compareBefore && (
+                <div
+                  style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}
+                  className="absolute inset-0 flex items-center justify-center pointer-events-none"
                 >
-                  <RotateCw className="w-3.5 h-3.5" /> Rotate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFlipHorizontal((f) => !f)}
-                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
-                    flipHorizontal ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40' : 'bg-white/5 hover:bg-white/10 text-white'
-                  }`}
-                >
-                  <FlipHorizontal2 className="w-3.5 h-3.5" /> Flip
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCropSquare((c) => !c)}
-                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
-                    cropSquare ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40' : 'bg-white/5 text-white'
-                  }`}
-                >
-                  <Crop className="w-3.5 h-3.5" /> {cropSquare ? '1:1' : 'Original'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawMode((d) => !d)}
-                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
-                    drawMode ? 'bg-pink-500/30 text-pink-200 border border-pink-400/40' : 'bg-white/5 text-white'
-                  }`}
-                >
-                  <PenTool className="w-3.5 h-3.5" /> Draw
-                </button>
-                {drawMode && (
-                  <input
-                    type="color"
-                    value={drawColor}
-                    onChange={(e) => setDrawColor(e.target.value)}
-                    aria-label="Drawing ink color"
-                    className="w-7 h-7 rounded-lg bg-transparent cursor-pointer shrink-0"
+                  <img
+                    src={sourceImageSrc}
+                    alt="Original before comparison"
+                    draggable={false}
+                    style={{
+                      transform: `rotate(${rotation}deg)${flipHorizontal ? ' scaleX(-1)' : ''}`,
+                    }}
+                    className={`w-full h-full ${aspectCss ? 'object-cover' : 'object-contain'}`}
                   />
-                )}
-                <button
-                  type="button"
-                  onClick={() => setCompareBefore((b) => !b)}
-                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 whitespace-nowrap ${
-                    compareBefore ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40' : 'bg-white/5 text-white'
+                  <div
+                    style={{ left: `${compareSplit}%` }}
+                    className="absolute inset-y-0 w-0.5 bg-white/90 shadow-lg"
+                  />
+                </div>
+              )}
+
+              {selectedFilter.tint && (
+                <div
+                  aria-hidden="true"
+                  style={{ backgroundColor: selectedFilter.tint }}
+                  className="absolute inset-0 pointer-events-none"
+                />
+              )}
+
+              {vignette > 0 && (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    background: `radial-gradient(circle, rgba(0,0,0,0) 40%, rgba(0,0,0,${Math.min(0.85, vignette / 115).toFixed(2)}) 100%)`,
+                  }}
+                  className="absolute inset-0 pointer-events-none"
+                />
+              )}
+
+              {selectedEffect && (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    background: selectedEffect.overlayGradient,
+                    mixBlendMode: selectedEffect.mixBlendMode,
+                  }}
+                  className="absolute inset-0 pointer-events-none"
+                />
+              )}
+
+              {showHudGrid && !compactForPublish && (
+                <div aria-hidden="true" className="absolute inset-0 pointer-events-none">
+                  <div className="absolute inset-y-0 left-1/3 w-px bg-white/30" />
+                  <div className="absolute inset-y-0 left-2/3 w-px bg-white/30" />
+                  <div className="absolute inset-x-0 top-1/3 h-px bg-white/30" />
+                  <div className="absolute inset-x-0 top-2/3 h-px bg-white/30" />
+                </div>
+              )}
+
+              <canvas
+                ref={drawCanvasRef}
+                width={800}
+                height={600}
+                onPointerDown={startDraw}
+                onPointerMove={moveDraw}
+                onPointerUp={() => setIsDrawing(false)}
+                onPointerLeave={() => setIsDrawing(false)}
+                className={`absolute inset-0 w-full h-full touch-none ${drawMode && !compactForPublish ? 'cursor-crosshair z-10' : 'pointer-events-none'}`}
+              />
+
+              {selectedTemplate && (tplHeadline.trim() || tplSubline.trim()) && (
+                <div
+                  style={{ borderColor: `${tplAccentColor}88` }}
+                  className="absolute bottom-4 inset-x-4 rounded-2xl bg-[#070913]/75 backdrop-blur-md border px-3 py-2 text-center pointer-events-none"
+                >
+                  <p style={{ color: tplTextColor }} className="font-display text-sm sm:text-lg font-bold leading-tight">
+                    {tplHeadline}
+                  </p>
+                  <p style={{ color: tplAccentColor }} className="text-[11px] font-semibold mt-0.5">
+                    {tplSubline}
+                  </p>
+                </div>
+              )}
+
+              {overlayText && !selectedTemplate && (
+                <div
+                  onPointerDown={(e) => {
+                    if (compactForPublish || drawMode) return;
+                    e.stopPropagation();
+                    setDraggingItem({ kind: 'text' });
+                  }}
+                  style={{ left: `${textPos.x}%`, top: `${textPos.y}%`, color: textColor }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 font-display text-lg sm:text-2xl font-bold whitespace-nowrap ${
+                    compactForPublish || drawMode ? 'pointer-events-none' : 'cursor-grab active:cursor-grabbing z-20'
+                  } ${textStyleClass}`}
+                >
+                  {overlayText}
+                </div>
+              )}
+
+              {placedStickers.map((s, idx) => (
+                <div
+                  key={`${s.emoji}-${idx}`}
+                  onPointerDown={(e) => {
+                    if (compactForPublish || drawMode) return;
+                    e.stopPropagation();
+                    setDraggingItem({ kind: 'sticker', index: idx });
+                  }}
+                  style={{ left: `${s.x}%`, top: `${s.y}%` }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 text-3xl sm:text-4xl group ${
+                    compactForPublish || drawMode ? 'pointer-events-none' : 'cursor-grab active:cursor-grabbing z-20'
                   }`}
                 >
-                  <Eye className="w-3.5 h-3.5" /> Compare
-                </button>
-              </div>
+                  <span>{s.emoji}</span>
+                  {!compactForPublish && !drawMode && (
+                    <button
+                      type="button"
+                      aria-label={`Remove sticker ${s.emoji}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPlacedStickers((prev) => prev.filter((_, i) => i !== idx));
+                      }}
+                      className="opacity-0 group-hover:opacity-100 absolute -top-2 -right-2 w-5 h-5 rounded-full bg-black/80 border border-white/30 text-white text-[10px] flex items-center justify-center transition-opacity"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
+  return (
+    <div data-testid="pro-post-studio" className="space-y-3 sm:space-y-5">
+      {editorStep === 'edit' ? (
+        /* STEP 1: Full-Screen Instagram-Style Translucent Darkroom HUD Photo Editor */
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Instagram-style HUD photo editor"
+          data-testid="ig-hud-photo-editor"
+          className="fixed inset-0 z-[70] w-screen h-[100dvh] bg-black text-white flex flex-col overflow-hidden"
+        >
+          {/* Floating Top Translucent HUD Bar */}
+          <header
+            style={{ paddingTop: 'max(0.65rem, var(--vt-safe-top))' }}
+            className="px-3 sm:px-5 pb-2.5 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2 z-30 shrink-0"
+          >
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={handleAiGrade}
-                className="min-h-[34px] px-3 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-[11px] font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                onClick={() => setMode('camera')}
+                aria-label="Back to camera"
+                className="min-h-[40px] min-w-[40px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white flex items-center justify-center gap-1"
               >
-                <Sparkles className="w-3.5 h-3.5" /> Auto Grade
+                <ArrowLeft className="w-4 h-4" />
+                <span className="hidden sm:inline text-xs font-semibold">Camera</span>
               </button>
+              {onOpenProGallery ? (
+                <button
+                  type="button"
+                  data-testid="studio-open-gallery-btn"
+                  onClick={() => onOpenProGallery(publishFormat)}
+                  aria-label="Choose from gallery"
+                  className="min-h-[40px] min-w-[40px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white flex items-center justify-center gap-1"
+                >
+                  <ImagePlus className="w-4 h-4 text-violet-300" />
+                  <span className="hidden sm:inline text-xs font-semibold">Gallery</span>
+                </button>
+              ) : (
+                <label className="min-h-[40px] min-w-[40px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white flex items-center justify-center gap-1 cursor-pointer">
+                  <ImagePlus className="w-4 h-4 text-violet-300" />
+                  <span className="hidden sm:inline text-xs font-semibold">Gallery</span>
+                  <input type="file" accept="image/*,video/*" onChange={handleGalleryUpload} className="sr-only" />
+                </label>
+              )}
             </div>
 
+            <div className="min-w-0 text-center px-1 hidden xs:block sm:block">
+              <p className="text-[11px] font-semibold text-white/95 truncate max-w-[140px] sm:max-w-[240px]">
+                {selectedFilter.name}
+                {selectedEffect ? ` + ${selectedEffect.name}` : ''}
+              </p>
+              {activeEditsCount > 0 && (
+                <p className="text-[10px] text-violet-300 font-medium tabular-nums">
+                  {activeEditsCount} edit{activeEditsCount > 1 ? 's' : ''} active
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activeEditsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetAllEdits}
+                  aria-label="Reset all edits"
+                  title="Reset all edits"
+                  className="min-h-[40px] min-w-[40px] rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white flex items-center justify-center"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={compareBefore}
+                aria-label="Compare before and after"
+                onClick={() => setCompareBefore((b) => !b)}
+                className={`min-h-[40px] min-w-[40px] rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  compareBefore
+                    ? 'bg-white text-slate-950 border-white'
+                    : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
+                }`}
+              >
+                <Eye className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Auto Grade"
+                title="Auto Grade"
+                onClick={handleAiGrade}
+                className="min-h-[40px] min-w-[40px] rounded-full bg-violet-500/30 hover:bg-violet-500/45 backdrop-blur-md border border-violet-300/40 text-violet-100 flex items-center justify-center"
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                data-testid="studio-next-publish"
+                onClick={() => {
+                  setDrawMode(false);
+                  setEditorStep('publish');
+                }}
+                className="min-h-[40px] px-4 rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center gap-1 shadow-lg whitespace-nowrap"
+              >
+                <span>Next</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </header>
+
+          {/* Full-Bleed Photo Canvas Stage */}
+          <div
+            data-testid="studio-sticky-preview"
+            className="flex-1 min-h-0 relative flex items-center justify-center px-2 sm:px-6 overflow-hidden"
+          >
+            {renderPreviewStage(false)}
+
             {compareBefore && (
-              <div className="px-3 py-2 bg-[#0D0A1B] border-t border-white/5 flex items-center gap-3">
-                <span className="text-[11px] text-slate-400">Before</span>
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 w-[min(88vw,340px)] px-3 py-1.5 rounded-full bg-black/75 backdrop-blur-md border border-white/15 flex items-center gap-2 z-30">
+                <span className="text-[10px] font-semibold text-slate-300">Before</span>
                 <input
                   type="range"
                   min={0}
@@ -1637,215 +1905,39 @@ export function SnapStudio({
                   value={compareSplit}
                   onChange={(e) => setCompareSplit(Number(e.target.value))}
                   aria-label="Before and after split slider"
-                  className="flex-1 accent-violet-500"
+                  className="flex-1 accent-white"
                 />
-                <span className="text-[11px] text-slate-400">After</span>
+                <span className="text-[10px] font-semibold text-white">After</span>
               </div>
             )}
-          </>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div data-testid="pro-post-studio" className="space-y-3 sm:space-y-5">
-      {/* Compact Top Studio Navigation Bar (Instagram/CapCut 2-Step Header) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl sm:rounded-3xl bg-[#131026] border border-white/10 px-3 py-2.5 sm:px-4 sm:py-3">
-        <div className="flex items-center gap-2 min-w-0">
-          {editorStep === 'publish' ? (
-            <button
-              type="button"
-              onClick={() => setEditorStep('edit')}
-              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Edit Media
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setMode('camera')}
-              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Camera className="w-4 h-4 text-pink-300" />
-              Camera
-            </button>
-          )}
-
-          {onOpenProGallery ? (
-            <button
-              type="button"
-              data-testid="studio-open-gallery-btn"
-              onClick={() => onOpenProGallery(publishFormat)}
-              className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <ImagePlus className="w-4 h-4 text-violet-300" />
-              <span>Gallery</span>
-            </button>
-          ) : (
-            <label className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-              <ImagePlus className="w-4 h-4 text-violet-300" />
-              <span>Gallery</span>
-              <input
-                type="file"
-                accept="image/*,video/*"
-                onChange={handleGalleryUpload}
-                className="sr-only"
-              />
-            </label>
-          )}
-        </div>
-
-        {/* Step Indicator Switch */}
-        <div className="hidden sm:flex items-center p-1 rounded-xl bg-[#0B0918] border border-white/10">
-          <button
-            type="button"
-            onClick={() => setEditorStep('edit')}
-            className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              editorStep === 'edit'
-                ? 'bg-white/15 text-white'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            1. Edit &amp; Filters
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditorStep('publish')}
-            className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-              editorStep === 'publish'
-                ? 'bg-white/15 text-white'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            2. Caption &amp; Post
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {editorStep === 'edit' ? (
-            <button
-              type="button"
-              data-testid="studio-next-publish"
-              onClick={() => setEditorStep('publish')}
-              className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center gap-1.5 shadow-lg whitespace-nowrap"
-            >
-              <span>Next</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleAction(publishFormat)}
-              className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center gap-1.5 shadow-lg whitespace-nowrap disabled:opacity-60"
-            >
-              <Check className="w-4 h-4" />
-              <span>
-                {busy
-                  ? 'Sharing...'
-                  : publishFormat === 'reel'
-                    ? 'Share Reel'
-                    : publishFormat === 'story'
-                      ? 'Share Story'
-                      : 'Share Post'}
-              </span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {editorStep === 'edit' ? (
-        /* STEP 1: Split-Screen Pro Editor — Pinned Sticky Preview on Mobile + Instant Bottom Tool Dock */
-        <div className="flex flex-col lg:grid lg:grid-cols-12 gap-3 sm:gap-5 items-start">
-          {/* Pinned Live Preview Stage (stays visible right above Filters/Adjustments with ZERO scroll!) */}
-          <div
-            data-testid="studio-sticky-preview"
-            className="w-full lg:col-span-7 sticky top-[calc(58px+var(--vt-safe-top))] lg:top-20 z-20 bg-[#0B0A1A] pb-1 lg:pb-0"
-          >
-            {renderPreviewStage(false)}
           </div>
 
-          {/* Interactive Tool Dock directly under/beside the Preview */}
-          <div className="w-full lg:col-span-5 rounded-2xl sm:rounded-3xl bg-[#131026] border border-white/10 p-2.5 sm:p-5 space-y-2.5 sm:space-y-3.5">
-            {/* Pro Tool Category Tabs */}
-            <div
-              role="tablist"
-              aria-label="Studio editing tools"
-              className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-[#0B0918] border border-white/10"
-            >
-              {(
-                [
-                  { id: 'filters', label: 'Filters', icon: Sliders },
-                  { id: 'effects', label: 'Effects', icon: Layers },
-                  { id: 'templates', label: 'Frames', icon: LayoutTemplate },
-                  { id: 'adjust', label: 'Adjust', icon: Sparkles },
-                  { id: 'overlay', label: 'Text', icon: TypeIcon },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                const active = studioTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setStudioTab(tab.id)}
-                    className={`min-h-[42px] px-1 rounded-xl text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white shadow'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
+          {/* Bottom Translucent Instagram-Style HUD Control Dock */}
+          <div
+            style={{ paddingBottom: 'max(0.6rem, var(--vt-safe-bottom))' }}
+            className="bg-gradient-to-t from-black via-black/92 to-black/75 backdrop-blur-xl border-t border-white/10 pt-2.5 px-3 sm:px-5 space-y-2.5 z-30 shrink-0"
+          >
+            {/* Active Tool Tray */}
             {studioTab === 'filters' && (
-              <div className="space-y-3">
-                {/* Horizontal Live Visual Filter Preview Strip (Instagram-style instant preview strip!) */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-semibold text-slate-300">
-                      Live Filter Preview ({filteredCatalog.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowFavFiltersOnly((v) => !v)}
-                      aria-label="Filter favourite presets"
-                      className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 border ${
-                        showFavFiltersOnly
-                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                          : 'bg-[#0B0918] border-white/10 text-slate-300'
-                      }`}
-                    >
-                      <Star className={`w-3 h-3 ${showFavFiltersOnly ? 'fill-amber-300 text-amber-300' : ''}`} />
-                      Saved ({favFilterIds.length})
-                    </button>
-                  </div>
-
-                  <div className="flex items-stretch gap-2 overflow-x-auto pb-1.5">
-                    {filteredCatalog.slice(0, 36).map((filter) => {
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1 flex-1 no-scrollbar">
+                    {filteredCatalog.slice(0, 32).map((filter) => {
                       const locked = !canUseFilter(filter, isPremium);
                       const active = selectedFilter.id === filter.id;
                       const thumbFilter = buildFilterThumbnailCss(filter);
                       return (
                         <button
-                          key={`strip-${filter.id}`}
+                          key={`hud-f-${filter.id}`}
                           type="button"
                           onClick={() => handleSelectFilter(filter)}
-                          className={`w-[72px] shrink-0 rounded-xl p-1 border text-center transition-all ${
-                            active
-                              ? 'bg-violet-500/25 border-pink-400 ring-1 ring-pink-400/60'
-                              : 'bg-[#0D0A1B] border-white/10 hover:border-white/25'
-                          }`}
+                          className={`w-[62px] sm:w-[70px] shrink-0 text-center space-y-1 group`}
                         >
-                          <div className="relative w-full h-14 rounded-lg overflow-hidden bg-black">
+                          <div
+                            className={`relative w-full aspect-square rounded-xl overflow-hidden bg-zinc-900 border-2 transition-all ${
+                              active ? 'border-white scale-105' : 'border-transparent group-hover:border-white/30'
+                            }`}
+                          >
                             {recordedVideoUrl ? (
                               <div
                                 style={{ filter: thumbFilter }}
@@ -1865,212 +1957,436 @@ export function SnapStudio({
                               </span>
                             )}
                           </div>
-                          <span className="block text-[10px] font-semibold text-white truncate mt-1">
+                          <span className={`block text-[10px] truncate ${active ? 'text-white font-bold' : 'text-slate-400'}`}>
                             {filter.name}
                           </span>
                         </button>
                       );
                     })}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllFiltersDrawer((v) => !v)}
+                    className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white shrink-0 flex flex-col items-center justify-center"
+                  >
+                    <Search className="w-3.5 h-3.5 mb-0.5" />
+                    <span>{ALL_CATALOG_FILTERS.length}+</span>
+                  </button>
                 </div>
 
-                {/* Search + 20 Category Filter Bar */}
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={filterQuery}
-                    onChange={(e) => setFilterQuery(e.target.value)}
-                    placeholder={`Search ${ALL_CATALOG_FILTERS.length} filters across 20 styles...`}
-                    className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-500"
-                  />
-                </div>
-
-                <div className="flex gap-1.5 overflow-x-auto pb-1">
-                  {(['All', ...FILTER_CATEGORIES] as const).map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                        selectedCategory === cat
-                          ? 'bg-violet-500/35 text-violet-100 border border-violet-400/50'
-                          : 'bg-[#0B0918] text-slate-400 border border-white/5 hover:text-white'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-
-                {recentFilters.length > 0 && !filterQuery && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    <span className="text-[10px] text-slate-400 shrink-0">Recent:</span>
-                    {recentFilters.map((rf) => (
-                      <button
-                        key={rf.id}
-                        type="button"
-                        onClick={() => handleSelectFilter(rf)}
-                        className={`px-2 py-0.5 rounded-md text-[11px] whitespace-nowrap shrink-0 border ${
-                          selectedFilter.id === rf.id
-                            ? 'bg-pink-500/25 border-pink-400 text-white'
-                            : 'bg-white/5 border-white/10 text-slate-300'
-                        }`}
-                      >
-                        {rf.name}
-                      </button>
-                    ))}
+                {selectedFilter.id !== INITIAL_FILTERS[0].id && (
+                  <div className="flex items-center gap-3 px-1">
+                    <span className="text-[10px] text-slate-300 w-16 shrink-0">Strength</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={intensity}
+                      onChange={(e) => setIntensity(Number(e.target.value))}
+                      aria-label="Filter strength"
+                      className="flex-1 accent-white"
+                    />
+                    <span className="text-[11px] font-mono tabular-nums text-white w-9 text-right">{intensity}%</span>
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-                  {filteredCatalog.map((filter) => {
-                    const locked = !canUseFilter(filter, isPremium);
-                    const active = selectedFilter.id === filter.id;
-                    const isFav = favFilterIds.includes(filter.id);
-                    return (
-                      <div
-                        key={filter.id}
-                        className={`p-2 rounded-xl border transition-colors flex items-start justify-between gap-1 ${
-                          active
-                            ? 'bg-gradient-to-r from-[#8B5CF6]/25 to-[#EC4899]/25 border-violet-400 text-white'
-                            : 'bg-[#0D0A1B] border-white/5 text-slate-300 hover:border-white/20'
+                {showAllFiltersDrawer && (
+                  <div className="p-2.5 rounded-2xl bg-[#121020] border border-white/15 space-y-2 max-h-44 overflow-y-auto">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={filterQuery}
+                        onChange={(e) => setFilterQuery(e.target.value)}
+                        placeholder={`Search ${ALL_CATALOG_FILTERS.length} filters...`}
+                        className="flex-1 h-8 px-2.5 rounded-lg bg-black/60 border border-white/10 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowFavFiltersOnly((v) => !v)}
+                        className={`h-8 px-2 rounded-lg text-[10px] font-semibold border flex items-center gap-1 ${
+                          showFavFiltersOnly ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'bg-white/5 border-white/10 text-slate-300'
                         }`}
                       >
+                        <Star className={`w-3 h-3 ${showFavFiltersOnly ? 'fill-amber-300' : ''}`} />
+                        {favFilterIds.length}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllFiltersDrawer(false)}
+                        className="h-8 px-2 rounded-lg bg-white/10 text-xs"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                      {(['All', ...FILTER_CATEGORIES] as const).map((cat) => (
                         <button
+                          key={cat}
                           type="button"
-                          onClick={() => handleSelectFilter(filter)}
-                          className="flex-1 min-w-0 text-left"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                            selectedCategory === cat ? 'bg-white text-slate-950' : 'bg-white/10 text-slate-300'
+                          }`}
                         >
-                          <div className="flex items-center gap-1">
-                            <span className="text-xs font-medium truncate">{filter.name}</span>
-                            {locked && <Lock className="w-3 h-3 text-pink-300 shrink-0" />}
-                          </div>
-                          <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                            {filter.category} · {filter.tier === 'free' ? 'Free' : 'Pro'}
-                          </p>
+                          {cat}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleFavFilter(filter.id)}
-                          aria-label={`Favourite ${filter.name}`}
-                          className="p-0.5 shrink-0"
-                        >
-                          <Star className={`w-3 h-3 ${isFav ? 'fill-amber-400 text-amber-400' : 'text-slate-600'}`} />
-                        </button>
+                      ))}
+                    </div>
+                    {recentFilters.length > 0 && !filterQuery && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto">
+                        <span className="text-[10px] text-slate-400 shrink-0">Recent:</span>
+                        {recentFilters.map((rf) => (
+                          <button
+                            key={rf.id}
+                            type="button"
+                            onClick={() => handleSelectFilter(rf)}
+                            className="px-2 py-0.5 rounded bg-white/10 text-[10px] text-white shrink-0"
+                          >
+                            {rf.name}
+                          </button>
+                        ))}
                       </div>
+                    )}
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                      {filteredCatalog.map((f) => (
+                        <div key={f.id} className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg bg-white/5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectFilter(f)}
+                            className="truncate text-left flex-1 text-white"
+                          >
+                            {f.name}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Favourite ${f.name}`}
+                            onClick={() => toggleFavFilter(f.id)}
+                          >
+                            <Star className={`w-3 h-3 ${favFilterIds.includes(f.id) ? 'fill-amber-400 text-amber-400' : 'text-slate-600'}`} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {studioTab === 'adjust' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-3 px-1">
+                  <span className="text-[11px] font-semibold text-white w-24 truncate">
+                    {activeAdjustMeta.label}
+                  </span>
+                  <input
+                    type="range"
+                    min={activeAdjustMeta.min}
+                    max={activeAdjustMeta.max}
+                    step={activeAdjustMeta.id === 'softBlur' ? 0.5 : 1}
+                    value={activeAdjustMeta.val}
+                    onChange={(e) => activeAdjustMeta.set(Number(e.target.value))}
+                    aria-label={activeAdjustMeta.label}
+                    className="flex-1 accent-white"
+                  />
+                  <span className="text-[11px] font-mono tabular-nums text-white w-12 text-right">
+                    {activeAdjustMeta.val}{activeAdjustMeta.suffix}
+                  </span>
+                  {activeAdjustMeta.val !== activeAdjustMeta.def && (
+                    <button
+                      type="button"
+                      onClick={() => activeAdjustMeta.set(activeAdjustMeta.def)}
+                      className="text-[10px] text-pink-300 font-semibold shrink-0"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                  {adjustParamConfigs.map((item) => {
+                    const active = activeAdjustParam === item.id;
+                    const modified = item.val !== item.def;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveAdjustParam(item.id)}
+                        className={`min-h-[38px] px-3 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-white text-slate-950 border-white'
+                            : modified
+                              ? 'bg-violet-500/25 border-violet-400/50 text-white'
+                              : 'bg-white/10 border-white/10 text-slate-200'
+                        }`}
+                      >
+                        <span>{item.label}</span>
+                        {modified && !active && <span className="w-1.5 h-1.5 rounded-full bg-pink-400" />}
+                      </button>
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {studioTab === 'crop' && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                {(
+                  [
+                    ['original', 'Original'],
+                    ['1:1', '1:1'],
+                    ['4:5', '4:5'],
+                    ['9:16', '9:16'],
+                    ['16:9', '16:9'],
+                  ] as const
+                ).map(([asp, label]) => (
+                  <button
+                    key={asp}
+                    type="button"
+                    onClick={() => setCropAspect(asp)}
+                    className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-semibold shrink-0 ${
+                      cropAspect === asp
+                        ? 'bg-white text-slate-950 border-white'
+                        : 'bg-white/10 border-white/10 text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="w-px h-6 bg-white/15 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setRotation((r) => (r + 90) % 360)}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-1 shrink-0"
+                >
+                  <RotateCw className="w-3.5 h-3.5" /> 90°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlipHorizontal((f) => !f)}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1 shrink-0 ${
+                    flipHorizontal
+                      ? 'bg-violet-500/35 border-violet-300/60 text-white'
+                      : 'bg-white/10 border-white/10 text-white'
+                  }`}
+                >
+                  <FlipHorizontal2 className="w-3.5 h-3.5" /> Flip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHudGrid((g) => !g)}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1 shrink-0 ${
+                    showHudGrid
+                      ? 'bg-violet-500/35 border-violet-300/60 text-white'
+                      : 'bg-white/10 border-white/10 text-white'
+                  }`}
+                >
+                  <Grid3x3 className="w-3.5 h-3.5" /> Grid
+                </button>
               </div>
             )}
 
             {studioTab === 'effects' && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs text-slate-300 font-semibold">{EFFECTS_CATALOG.length} Visual Effects</p>
-                  {selectedEffect && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => handleSelectEffect(null)}
+                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold shrink-0 ${
+                    !selectedEffect ? 'bg-white text-slate-950 border-white' : 'bg-white/10 border-white/10 text-slate-200'
+                  }`}
+                >
+                  None
+                </button>
+                {EFFECTS_CATALOG.map((fx) => {
+                  const locked = !canUseEffect(fx, isPremium);
+                  const active = selectedEffect?.id === fx.id;
+                  return (
+                    <button
+                      key={fx.id}
+                      type="button"
+                      onClick={() => handleSelectEffect(active ? null : fx)}
+                      className={`min-h-[42px] px-3 rounded-xl border text-left shrink-0 ${
+                        active
+                          ? 'bg-gradient-to-r from-[#8B5CF6]/40 to-[#EC4899]/40 border-white text-white'
+                          : 'bg-white/10 border-white/10 text-slate-200'
+                      }`}
+                    >
+                      <span className="text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap">
+                        {fx.name}
+                        {locked && <Lock className="w-3 h-3 text-pink-300" />}
+                      </span>
+                      <span style={{ color: fx.accentColor }} className="text-[9px] font-bold uppercase block">
+                        {fx.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {studioTab === 'text' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    id="studio-overlay-text"
+                    type="text"
+                    value={overlayText}
+                    onChange={(e) => setOverlayText(e.target.value)}
+                    placeholder="Type text & drag on photo..."
+                    className="flex-1 h-9 px-3 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400"
+                  />
+                  {overlayText && (
                     <button
                       type="button"
-                      onClick={() => handleSelectEffect(null)}
-                      className="text-xs text-pink-300 hover:text-white"
+                      aria-label="Clear overlay text"
+                      onClick={() => setOverlayText('')}
+                      className="h-9 px-2.5 rounded-xl bg-rose-500/25 text-rose-200 text-xs"
                     >
-                      Clear Effect
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
-                  {EFFECTS_CATALOG.map((fx) => {
-                    const locked = !canUseEffect(fx, isPremium);
-                    const active = selectedEffect?.id === fx.id;
-                    return (
-                      <button
-                        key={fx.id}
-                        type="button"
-                        onClick={() => handleSelectEffect(active ? null : fx)}
-                        className={`p-2.5 rounded-xl text-left border transition-colors ${
-                          active
-                            ? 'bg-gradient-to-r from-[#8B5CF6]/25 to-[#EC4899]/25 border-pink-400 text-white'
-                            : 'bg-[#0D0A1B] border-white/10 text-slate-300 hover:border-white/25'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-semibold truncate">{fx.name}</span>
-                          {locked && <Lock className="w-3 h-3 text-pink-300 shrink-0" />}
-                        </div>
-                        <div className="flex items-center justify-between mt-1">
-                          <span
-                            style={{ color: fx.accentColor }}
-                            className="text-[10px] font-bold uppercase"
-                          >
-                            {fx.badge}
-                          </span>
-                          <span className="text-[10px] text-slate-400">
-                            {fx.tier === 'free' ? 'Free' : 'Pro'}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                  {(
+                    [
+                      ['classic', 'Classic'],
+                      ['pill', 'Pill'],
+                      ['neon', 'Neon'],
+                      ['outline', 'Outline'],
+                    ] as const
+                  ).map(([st, label]) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setTextStyle(st)}
+                      className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold shrink-0 border ${
+                        textStyle === st ? 'bg-white text-slate-950 border-white' : 'bg-white/10 text-white border-white/10'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  {['#FFFFFF', '#FDE047', '#F472B6', '#38BDF8', '#4ADE80', '#111827'].map((col) => (
+                    <button
+                      key={col}
+                      type="button"
+                      aria-label={`Text color ${col}`}
+                      onClick={() => setTextColor(col)}
+                      style={{ backgroundColor: col }}
+                      className={`w-6 h-6 rounded-full border shrink-0 ${
+                        textColor === col ? 'border-white ring-2 ring-pink-400' : 'border-white/30'
+                      }`}
+                    />
+                  ))}
+                  <span className="w-px h-5 bg-white/15 shrink-0" />
+                  {STICKERS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() =>
+                        setPlacedStickers((prev) => [
+                          ...prev,
+                          { emoji: em, x: 25 + ((prev.length * 17) % 55), y: 28 + ((prev.length * 13) % 44) },
+                        ])
+                      }
+                      className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-base shrink-0"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setStickerPickerOpen(true)}
+                    className="h-8 px-2.5 rounded-lg bg-violet-500/30 border border-violet-300/40 text-[11px] font-semibold text-white shrink-0"
+                  >
+                    + More
+                  </button>
                 </div>
               </div>
             )}
 
-            {studioTab === 'templates' && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs text-slate-300 font-semibold">{TEMPLATES_CATALOG.length} Story &amp; Frame Templates</p>
-                  {selectedTemplate && (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectTemplate(null)}
-                      className="text-xs text-pink-300 hover:text-white"
-                    >
-                      Remove Frame
-                    </button>
-                  )}
-                </div>
+            {studioTab === 'draw' && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                {['#FFFFFF', '#EC4899', '#A855F7', '#FACC15', '#22D3EE', '#4ADE80', '#EF4444', '#000000'].map((col) => (
+                  <button
+                    key={col}
+                    type="button"
+                    aria-label={`Brush color ${col}`}
+                    onClick={() => {
+                      setDrawColor(col);
+                      setDrawMode(true);
+                    }}
+                    style={{ backgroundColor: col }}
+                    className={`w-7 h-7 rounded-full border shrink-0 ${
+                      drawColor === col ? 'border-white ring-2 ring-violet-400 scale-110' : 'border-white/30'
+                    }`}
+                  />
+                ))}
+                <span className="w-px h-6 bg-white/15 shrink-0" />
+                {[
+                  { label: 'S', size: 3 },
+                  { label: 'M', size: 7 },
+                  { label: 'L', size: 14 },
+                ].map((b) => (
+                  <button
+                    key={b.label}
+                    type="button"
+                    onClick={() => {
+                      setDrawSize(b.size);
+                      setDrawMode(true);
+                    }}
+                    className={`w-8 h-8 rounded-lg text-xs font-bold shrink-0 border ${
+                      drawSize === b.size ? 'bg-white text-slate-950 border-white' : 'bg-white/10 text-white border-white/10'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleUndoDraw}
+                  className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white flex items-center gap-1 shrink-0"
+                >
+                  <Undo2 className="w-3.5 h-3.5" /> Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearDraw}
+                  className="h-8 px-2.5 rounded-lg bg-rose-500/20 text-[11px] font-semibold text-rose-200 shrink-0"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
 
+            {studioTab === 'templates' && (
+              <div className="space-y-2">
                 {selectedTemplate && (
-                  <div className="p-3 rounded-2xl bg-[#0B0918] border border-violet-400/30 space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <input
                       type="text"
                       value={tplHeadline}
                       onChange={(e) => setTplHeadline(e.target.value)}
-                      placeholder="Template headline..."
-                      className="w-full h-9 px-3 rounded-xl bg-[#16122B] border border-white/10 text-xs text-white"
+                      placeholder="Headline..."
+                      className="h-8 px-2.5 rounded-lg bg-white/10 border border-white/15 text-xs text-white"
                     />
                     <input
                       type="text"
                       value={tplSubline}
                       onChange={(e) => setTplSubline(e.target.value)}
-                      placeholder="Template subtitle..."
-                      className="w-full h-9 px-3 rounded-xl bg-[#16122B] border border-white/10 text-xs text-white"
+                      placeholder="Subline..."
+                      className="h-8 px-2.5 rounded-lg bg-white/10 border border-white/15 text-xs text-white"
                     />
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-                      <label className="flex items-center gap-1.5">
-                        Text Color
-                        <input
-                          type="color"
-                          value={tplTextColor}
-                          onChange={(e) => setTplTextColor(e.target.value)}
-                          className="w-6 h-6 rounded bg-transparent cursor-pointer"
-                        />
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        Frame Accent
-                        <input
-                          type="color"
-                          value={tplAccentColor}
-                          onChange={(e) => setTplAccentColor(e.target.value)}
-                          className="w-6 h-6 rounded bg-transparent cursor-pointer"
-                        />
-                      </label>
-                    </div>
                   </div>
                 )}
-
-                <div className="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTemplate(null)}
+                    className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold shrink-0 ${
+                      !selectedTemplate ? 'bg-white text-slate-950 border-white' : 'bg-white/10 border-white/10 text-slate-200'
+                    }`}
+                  >
+                    No Frame
+                  </button>
                   {TEMPLATES_CATALOG.map((tpl) => {
                     const locked = !canUseTemplate(tpl, isPremium);
                     const active = selectedTemplate?.id === tpl.id;
@@ -2080,19 +2396,14 @@ export function SnapStudio({
                         type="button"
                         onClick={() => handleSelectTemplate(active ? null : tpl)}
                         style={{ background: tpl.bgGradient }}
-                        className={`p-2.5 rounded-xl text-left border transition-all ${
-                          active ? 'border-white ring-2 ring-violet-400' : 'border-white/15 hover:border-white/40'
+                        className={`min-h-[40px] px-3 rounded-xl border text-left shrink-0 ${
+                          active ? 'border-white ring-1 ring-white' : 'border-white/20'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span style={{ color: tpl.textColor }} className="text-xs font-bold truncate">
-                            {tpl.name}
-                          </span>
-                          {locked && <Lock className="w-3 h-3 text-pink-200 shrink-0" />}
-                        </div>
-                        <p style={{ color: tpl.accentColor }} className="text-[10px] mt-0.5 truncate">
-                          {tpl.defaultStickers.join(' ')} · {tpl.tier === 'free' ? 'Free' : 'Pro'}
-                        </p>
+                        <span style={{ color: tpl.textColor }} className="text-[11px] font-bold flex items-center gap-1 whitespace-nowrap">
+                          {tpl.name}
+                          {locked && <Lock className="w-3 h-3 text-pink-200" />}
+                        </span>
                       </button>
                     );
                   })}
@@ -2100,121 +2411,78 @@ export function SnapStudio({
               </div>
             )}
 
-            {studioTab === 'adjust' && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold text-slate-200">Color &amp; Tone Adjustments</p>
-                  {hasCustomAdjustments({ intensity, brightness, contrast, saturation }) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIntensity(DEFAULT_STUDIO_ADJUSTMENTS.intensity);
-                        setBrightness(DEFAULT_STUDIO_ADJUSTMENTS.brightness);
-                        setContrast(DEFAULT_STUDIO_ADJUSTMENTS.contrast);
-                        setSaturation(DEFAULT_STUDIO_ADJUSTMENTS.saturation);
-                      }}
-                      className="text-xs text-pink-300 hover:text-white flex items-center gap-1"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Reset
-                    </button>
-                  )}
-                </div>
-
-                {[
-                  { label: 'Filter & Effect Intensity', val: intensity, set: setIntensity, min: 0, max: 100 },
-                  { label: 'Brightness', val: brightness, set: setBrightness, min: 50, max: 150 },
-                  { label: 'Contrast', val: contrast, set: setContrast, min: 50, max: 150 },
-                  { label: 'Saturation', val: saturation, set: setSaturation, min: 0, max: 200 },
-                ].map((s) => (
-                  <div key={s.label} className="space-y-1">
-                    <div className="flex justify-between text-xs text-slate-300">
-                      <span>{s.label}</span>
-                      <span className="font-mono tabular-nums text-violet-300">{s.val}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={s.min}
-                      max={s.max}
-                      value={s.val}
-                      onChange={(e) => s.set(Number(e.target.value))}
-                      aria-label={s.label}
-                      className="w-full accent-violet-500"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {studioTab === 'overlay' && (
-              <div className="space-y-3.5">
-                <div>
-                  <label htmlFor="studio-overlay-text" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Overlay Text on Media
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <TypeIcon className="w-4 h-4 text-slate-400 shrink-0" />
-                    <input
-                      id="studio-overlay-text"
-                      type="text"
-                      value={overlayText}
-                      onChange={(e) => setOverlayText(e.target.value)}
-                      placeholder="Type text to place on photo..."
-                      className="flex-1 h-10 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white placeholder:text-slate-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                      <Smile className="w-4 h-4 text-pink-300" /> Stickers &amp; Emojis
-                    </span>
-                    {(placedStickers.length > 0 || drawMode || overlayText) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOverlayText('');
-                          setPlacedStickers([]);
-                          const c = drawCanvasRef.current;
-                          if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
-                        }}
-                        className="text-xs text-rose-300 hover:text-white"
-                      >
-                        Clear All
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {STICKERS.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() =>
-                          setPlacedStickers((prev) => [
-                            ...prev,
-                            { emoji: em, x: 25 + ((prev.length * 17) % 55), y: 30 + ((prev.length * 13) % 45) },
-                          ])
-                        }
-                        className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/15 text-base"
-                      >
-                        {em}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setStickerPickerOpen(true)}
-                      className="px-3 h-9 rounded-xl bg-violet-500/20 border border-violet-400/30 text-xs font-semibold text-violet-200 hover:bg-violet-500/35"
-                    >
-                      + 100+ Emojis
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+            {/* Primary Instagram-Style Bottom HUD Icon Tab Rail */}
+            <nav
+              role="tablist"
+              aria-label="Photo editor HUD tools"
+              className="flex items-center justify-between sm:justify-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar pt-1 border-t border-white/10"
+            >
+              {(
+                [
+                  { id: 'filters', label: 'Filters', icon: Sliders },
+                  { id: 'adjust', label: 'Adjust', icon: Sparkles },
+                  { id: 'crop', label: 'Crop', icon: Crop },
+                  { id: 'effects', label: 'Effects', icon: Layers },
+                  { id: 'text', label: 'Text', icon: TypeIcon },
+                  { id: 'draw', label: 'Draw', icon: PenTool },
+                  { id: 'templates', label: 'Frames', icon: LayoutTemplate },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = studioTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setStudioTab(tab.id);
+                      setDrawMode(tab.id === 'draw');
+                    }}
+                    className={`min-h-[44px] min-w-[48px] px-2 sm:px-3.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active ? 'text-white bg-white/15' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 ${active ? 'text-pink-300' : ''}`} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
           </div>
         </div>
       ) : (
         /* STEP 2: Clean Publish Screen (Caption, Music, Tag People, Format & Share) */
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl sm:rounded-3xl bg-[#131026] border border-white/10 px-3 py-2.5 sm:px-4 sm:py-3">
+            <button
+              type="button"
+              onClick={() => setEditorStep('edit')}
+              className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Edit Media
+            </button>
+            <span className="text-xs font-semibold text-slate-300">Caption &amp; Share</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleAction(publishFormat)}
+              className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-bold text-white flex items-center gap-1.5 shadow-lg whitespace-nowrap disabled:opacity-60"
+            >
+              <Check className="w-4 h-4" />
+              <span>
+                {busy
+                  ? 'Sharing...'
+                  : publishFormat === 'reel'
+                    ? 'Share Reel'
+                    : publishFormat === 'story'
+                      ? 'Share Story'
+                      : 'Share Post'}
+              </span>
+            </button>
+          </div>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <div className="lg:col-span-5 space-y-3">
             {renderPreviewStage(true)}
@@ -2364,6 +2632,7 @@ export function SnapStudio({
             )}
           </div>
         </div>
+        </>
       )}
 
       <MediaLibraryPicker

@@ -51,5 +51,5 @@ export function canUseGroupTheme(themeId: string, isPremium: boolean): boolean {
 }
 
 export function canEditGroupSettings(memberRole: string | null | undefined): boolean {
-  return memberRole === 'admin';
+  return memberRole === 'owner' || memberRole === 'admin';
 }

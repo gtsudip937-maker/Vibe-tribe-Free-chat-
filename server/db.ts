@@ -432,12 +432,113 @@ for (const alterSql of [
   'ALTER TABLE posts ADD COLUMN is_promotion INTEGER NOT NULL DEFAULT 0',
   "ALTER TABLE posts ADD COLUMN promo_url TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE posts ADD COLUMN promo_label TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE users ADD COLUMN social_bindings_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE groups ADD COLUMN invite_code TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE group_members ADD COLUMN mute_calls INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_members ADD COLUMN mute_messages INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_members ADD COLUMN mute_mentions INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_members ADD COLUMN dnd_enabled INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN phone_hash TEXT',
+  "ALTER TABLE users ADD COLUMN phone_enc TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE users ADD COLUMN e2ee_public_key TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE users ADD COLUMN e2ee_key_updated_at INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE messages ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_messages ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN pinned_at INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN hide_likes INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN comments_disabled INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE posts ADD COLUMN audience TEXT NOT NULL DEFAULT 'everyone'",
+  "ALTER TABLE stories ADD COLUMN audience TEXT NOT NULL DEFAULT 'everyone'",
+  "ALTER TABLE post_comments ADD COLUMN parent_comment_id TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(alterSql);
   } catch {
     // Column already exists
   }
+}
+
+try {
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_hash
+      ON users(phone_hash) WHERE phone_hash IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS group_e2ee_keys (
+      group_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      sender_user_id TEXT NOT NULL,
+      wrapped_key TEXT NOT NULL,
+      key_version INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (group_id, user_id, key_version),
+      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS saved_posts (
+      user_id TEXT NOT NULL,
+      post_id TEXT NOT NULL,
+      collection_name TEXT NOT NULL DEFAULT 'All Posts',
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, post_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_saved_posts_user ON saved_posts(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS comment_likes (
+      comment_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (comment_id, user_id),
+      FOREIGN KEY (comment_id) REFERENCES post_comments(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS user_notes (
+      user_id TEXT PRIMARY KEY,
+      text TEXT NOT NULL DEFAULT '',
+      mood_emoji TEXT NOT NULL DEFAULT '',
+      song_title TEXT NOT NULL DEFAULT '',
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS close_friends (
+      owner_id TEXT NOT NULL,
+      friend_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, friend_id),
+      FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (friend_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS story_highlights (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      cover_url TEXT NOT NULL DEFAULT '',
+      cover_emoji TEXT NOT NULL DEFAULT '✨',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_highlights_user ON story_highlights(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS story_highlight_items (
+      highlight_id TEXT NOT NULL,
+      story_id TEXT NOT NULL,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (highlight_id, story_id),
+      FOREIGN KEY (highlight_id) REFERENCES story_highlights(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS search_history (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      query TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_search_history_user ON search_history(user_id, created_at DESC);
+  `);
+} catch {
+  // Ignore if already created
 }
 
 export function resolveMentionTagsFromDb(
@@ -645,8 +746,40 @@ db.exec(`
 
 try {
   db.exec('UPDATE users SET chat_call_unlocked = 1 WHERE chat_call_unlocked = 0;');
+  db.exec("ALTER TABLE groups ADD COLUMN invite_code TEXT NOT NULL DEFAULT ''");
 } catch {
   // Ignore
+}
+for (const groupAlter of [
+  'ALTER TABLE group_members ADD COLUMN mute_calls INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_members ADD COLUMN mute_messages INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_members ADD COLUMN mute_mentions INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_members ADD COLUMN dnd_enabled INTEGER NOT NULL DEFAULT 0',
+]) {
+  try {
+    db.exec(groupAlter);
+  } catch {
+    // Column already exists
+  }
+}
+try {
+  db.exec(
+    `UPDATE group_members
+     SET role = 'owner'
+     WHERE EXISTS (
+       SELECT 1 FROM groups g
+       WHERE g.id = group_members.group_id AND g.created_by = group_members.user_id
+     ) AND role != 'owner'`
+  );
+  const missingInvites = db
+    .prepare("SELECT id FROM groups WHERE invite_code IS NULL OR trim(invite_code) = ''")
+    .all() as Array<{ id: string }>;
+  for (const row of missingInvites) {
+    const code = `vt${crypto.randomBytes(6).toString('hex')}`;
+    db.prepare('UPDATE groups SET invite_code = ? WHERE id = ?').run(code, row.id);
+  }
+} catch {
+  // Ignore backfill failures
 }
 
 {
@@ -789,7 +922,7 @@ export function getServerDeploymentConfig(): ServerDeploymentConfig {
       ? process.env.PUBLIC_URL
       : process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
         ? process.env.APP_URL
-        : process.env.ZEABUR_WEB_URL || '';
+        : process.env.RENDER_EXTERNAL_URL || process.env.ZEABUR_WEB_URL || '';
 
   return {
     customDomain: (row?.custom_domain || process.env.CUSTOM_DOMAIN || '').trim(),

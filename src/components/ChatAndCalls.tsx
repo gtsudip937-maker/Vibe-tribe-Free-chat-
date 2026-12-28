@@ -35,6 +35,9 @@ import {
   Pause,
   ZoomIn,
   ArrowDown,
+  BellOff,
+  Crown,
+  Link2,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import type {
@@ -44,6 +47,7 @@ import type {
   GroupChat,
   GroupMember,
   GroupMessage,
+  GroupNotificationPrefs,
   UserProfile,
 } from '../types/vibe';
 import { apiFetch, formatRelativeTime, triggerDeviceDownload, uploadFilesToCloud } from '../utils/api';
@@ -52,6 +56,18 @@ import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
 import { ChatMediaLightbox, type ActiveChatMediaLightbox } from './ChatMediaLightbox';
 import { EmojiKeyboardPopover } from './EmojiKeyboardPopover';
+import { GroupManagementSections } from './GroupSettingsPanel';
+import { GroupInviteJoinModal, GroupShareLinkModal } from './GroupInviteModal';
+import { InstagramNotesBar } from './InstagramNotesBar';
+import {
+  decryptDmText,
+  decryptGroupText,
+  encryptDmText,
+  encryptGroupText,
+  ensureUserE2eeReady,
+  getDmSafetyFingerprint,
+} from '../lib/e2eeClient';
+import { isE2eeMessage } from '../lib/e2ee';
 import type { StartCallPeer } from '../hooks/useGlobalCall';
 import {
   GROUP_THEMES,
@@ -274,6 +290,8 @@ interface ChatAndCallsProps {
   ws: WebSocket | null;
   initialPeerId: string | null;
   initialGroupId?: string | null;
+  initialGroupInviteCode?: string | null;
+  onConsumeGroupInviteCode?: () => void;
   initialTab?: 'direct' | 'groups';
   openCreateGroupOnMount?: boolean;
   onConsumeGroupShortcut?: () => void;
@@ -292,6 +310,8 @@ export function ChatAndCalls({
   ws,
   initialPeerId,
   initialGroupId,
+  initialGroupInviteCode,
+  onConsumeGroupInviteCode,
   initialTab,
   openCreateGroupOnMount,
   onConsumeGroupShortcut,
@@ -346,6 +366,18 @@ export function ChatAndCalls({
   const [editGroupBgColor, setEditGroupBgColor] = useState('#0B0F1E');
   const [addMemberHandle, setAddMemberHandle] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
+  const [createdShareGroup, setCreatedShareGroup] = useState<{ name: string; inviteCode: string } | null>(null);
+  const [invitePreview, setInvitePreview] = useState<{
+    id: string;
+    name: string;
+    description: string;
+    iconUrl: string;
+    emoji: string;
+    inviteCode: string;
+    membersCount: number;
+    alreadyMember: boolean;
+  } | null>(null);
+  const [joiningByCode, setJoiningByCode] = useState(false);
 
   const newGroupDpInputRef = useRef<HTMLInputElement | null>(null);
   const editGroupDpInputRef = useRef<HTMLInputElement | null>(null);
@@ -503,7 +535,14 @@ export function ChatAndCalls({
         isFollowing?: boolean;
         followsMe?: boolean;
       }>(`/api/chat/messages/${peerId}`);
-      setMessages(data.messages);
+      const decryptedMessages = await Promise.all(
+        (data.messages || []).map(async (m) =>
+          isE2eeMessage(m.text)
+            ? { ...m, text: await decryptDmText(currentUser.id, peerId, m.text) }
+            : m
+        )
+      );
+      setMessages(decryptedMessages);
       if (typeof data.canMessage === 'boolean') {
         const flags = {
           canMessage: data.canMessage,
@@ -556,6 +595,11 @@ export function ChatAndCalls({
   }, [openCreateGroupOnMount]);
 
   useEffect(() => {
+    if (!currentUser?.id) return;
+    ensureUserE2eeReady(currentUser.id).catch(() => undefined);
+  }, [currentUser?.id]);
+
+  useEffect(() => {
     if (!createGroupOpen || !currentUser) return;
     apiFetch<{ users: UserProfile[] }>('/api/social/users')
       .then((res) => setGroupFriendCandidates((res.users || []).filter((u) => u.id !== currentUser.id).slice(0, 20)))
@@ -572,7 +616,14 @@ export function ChatAndCalls({
       }>(`/api/groups/${groupId}`);
       setActiveGroup(res.group);
       setGroupMembers(res.members || []);
-      setGroupMessages(res.messages || []);
+      const decryptedGroupMessages = await Promise.all(
+        (res.messages || []).map(async (gm) =>
+          isE2eeMessage(gm.text)
+            ? { ...gm, text: await decryptGroupText(currentUser.id, groupId, gm.text) }
+            : gm
+        )
+      );
+      setGroupMessages(decryptedGroupMessages);
       setEditGroupName(res.group.name);
       setEditGroupDesc(res.group.description || '');
       setEditGroupEmoji(res.group.emoji || '💬');
@@ -608,6 +659,32 @@ export function ChatAndCalls({
     loadCalls();
     loadGroups();
   }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (!initialGroupInviteCode || !currentUser) return;
+    setChatTab('groups');
+    apiFetch<{
+      group: {
+        id: string;
+        name: string;
+        description: string;
+        iconUrl: string;
+        emoji: string;
+        inviteCode: string;
+        membersCount: number;
+        alreadyMember: boolean;
+      };
+    }>(`/api/groups/invite/${encodeURIComponent(initialGroupInviteCode)}`)
+      .then((res) => {
+        if (res.group) setInvitePreview(res.group);
+      })
+      .catch((err) => {
+        onNotify(err instanceof Error ? err.message : 'Invalid or expired group invite link.');
+      })
+      .finally(() => {
+        onConsumeGroupInviteCode?.();
+      });
+  }, [initialGroupInviteCode, currentUser?.id]);
 
   useEffect(() => {
     setAttachMenuScope(null);
@@ -779,7 +856,14 @@ export function ChatAndCalls({
         if (event === 'chat:message') {
           const m = payload as unknown as ChatMessage;
           if (m.senderId === activePeerId || m.receiverId === activePeerId) {
-            setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+            const peerForKey = m.senderId === currentUser?.id ? m.receiverId : m.senderId;
+            void (async () => {
+              const displayMsg =
+                currentUser?.id && isE2eeMessage(m.text)
+                  ? { ...m, text: await decryptDmText(currentUser.id, peerForKey, m.text) }
+                  : m;
+              setMessages((prev) => (prev.some((x) => x.id === displayMsg.id) ? prev : [...prev, displayMsg]));
+            })();
             if (m.senderId === activePeerId) {
               ws?.send(JSON.stringify({ event: 'chat:read', payload: { peerId: activePeerId } }));
             }
@@ -804,7 +888,13 @@ export function ChatAndCalls({
         } else if (event === 'group:message') {
           const gm = payload as unknown as GroupMessage;
           if (gm.groupId === activeGroupId) {
-            setGroupMessages((prev) => (prev.some((x) => x.id === gm.id) ? prev : [...prev, gm]));
+            void (async () => {
+              const displayGm =
+                currentUser?.id && isE2eeMessage(gm.text)
+                  ? { ...gm, text: await decryptGroupText(currentUser.id, gm.groupId, gm.text) }
+                  : gm;
+              setGroupMessages((prev) => (prev.some((x) => x.id === displayGm.id) ? prev : [...prev, displayGm]));
+            })();
           }
           loadGroups();
         } else if (event === 'group:message_react') {
@@ -829,6 +919,39 @@ export function ChatAndCalls({
           if (updated.id === activeGroupId) {
             setActiveGroup((prev) => (prev ? { ...prev, ...updated } : prev));
             if (updated.themeId) setEditGroupThemeId(updated.themeId);
+          }
+        } else if (event === 'group:members_updated') {
+          const gid = String(payload.groupId || '');
+          loadGroups();
+          if (gid && gid === activeGroupId) loadGroupDetail(gid);
+        } else if (event === 'group:member_role') {
+          const gid = String(payload.groupId || '');
+          loadGroups();
+          if (gid && gid === activeGroupId) loadGroupDetail(gid);
+        } else if (event === 'group:member_removed') {
+          const gid = String(payload.groupId || '');
+          const removedId = String(payload.userId || '');
+          if (removedId === currentUser?.id) {
+            loadGroups();
+            if (gid === activeGroupId) {
+              setActiveGroup(null);
+              setActiveGroupId(null);
+              setGroupSettingsOpen(false);
+              setMobileThreadOpen(false);
+              onNotify('You were removed from the group.');
+            }
+          } else if (gid === activeGroupId) {
+            loadGroupDetail(gid);
+          }
+        } else if (event === 'group:deleted') {
+          const gid = String(payload.groupId || '');
+          setGroups((prev) => prev.filter((g) => g.id !== gid));
+          if (gid === activeGroupId) {
+            setActiveGroup(null);
+            setActiveGroupId(null);
+            setGroupSettingsOpen(false);
+            setMobileThreadOpen(false);
+            onNotify('This group was deleted by the owner.');
           }
         }
       } catch {
@@ -1001,12 +1124,13 @@ export function ChatAndCalls({
 
     const replyToId = replyingTo?.scope === 'dm' ? replyingTo.id : undefined;
     try {
+      const enc = await encryptDmText(currentUser.id, activePeerId, outgoingText);
       const data = await apiFetch<{ message: ChatMessage }>(`/api/chat/messages/${activePeerId}`, {
         method: 'POST',
-        body: JSON.stringify({ text: outgoingText, replyToId }),
+        body: JSON.stringify({ text: enc.text, replyToId }),
       });
       lastMsgSentByMeRef.current = true;
-      setMessages((prev) => [...prev, data.message]);
+      setMessages((prev) => [...prev, { ...data.message, text: outgoingText }]);
       setText('');
       if (replyingTo?.scope === 'dm') setReplyingTo(null);
       loadConversations();
@@ -1711,10 +1835,11 @@ export function ChatAndCalls({
     }
     setCreatingGroup(true);
     try {
-      const res = await apiFetch<{ id: string }>('/api/groups', {
+      const createdName = newGroupName.trim();
+      const res = await apiFetch<{ id: string; inviteCode?: string }>('/api/groups', {
         method: 'POST',
         body: JSON.stringify({
-          name: newGroupName.trim(),
+          name: createdName,
           description: newGroupDesc.trim(),
           emoji: newGroupEmoji.trim() || '💬',
           iconUrl: newGroupIconUrl.trim(),
@@ -1731,7 +1856,10 @@ export function ChatAndCalls({
       setChatTab('groups');
       setActiveGroupId(res.id);
       setMobileThreadOpen(true);
-      onNotify('Group chat created!');
+      if (res.inviteCode) {
+        setCreatedShareGroup({ name: createdName, inviteCode: res.inviteCode });
+      }
+      onNotify('Group created! Share the invite link on WhatsApp or Instagram.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to create group');
     } finally {
@@ -1753,14 +1881,22 @@ export function ChatAndCalls({
   async function handleSendGroupText(outgoing: string) {
     if (!currentUser || !activeGroupId || !outgoing.trim()) return;
     const replyToId = replyingTo?.scope === 'group' ? replyingTo.id : undefined;
+    const cleanOut = outgoing.trim();
     try {
+      const enc = await encryptGroupText(
+        currentUser.id,
+        activeGroupId,
+        groupMembers.map((m) => m.userId),
+        cleanOut
+      );
       const res = await apiFetch<{ message: GroupMessage }>(`/api/groups/${activeGroupId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ text: outgoing.trim(), replyToId }),
+        body: JSON.stringify({ text: enc.text, replyToId }),
       });
       lastMsgSentByMeRef.current = true;
+      const localMsg = { ...res.message, text: cleanOut };
       setGroupMessages((prev) =>
-        prev.some((x) => x.id === res.message.id) ? prev : [...prev, res.message]
+        prev.some((x) => x.id === localMsg.id) ? prev : [...prev, localMsg]
       );
       setGroupText('');
       if (replyingTo?.scope === 'group') setReplyingTo(null);
@@ -1852,6 +1988,124 @@ export function ChatAndCalls({
       onNotify('Member added to group!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to add member');
+    }
+  }
+
+  async function handleRemoveGroupMember(targetUserId: string, displayName: string) {
+    if (!activeGroupId) return;
+    try {
+      await apiFetch(`/api/groups/${activeGroupId}/members/${targetUserId}`, { method: 'DELETE' });
+      await loadGroupDetail(activeGroupId);
+      await loadGroups();
+      onNotify(`Removed ${displayName} from the group.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to remove member');
+    }
+  }
+
+  async function handleChangeMemberRole(targetUserId: string, role: 'admin' | 'member') {
+    if (!activeGroupId) return;
+    try {
+      await apiFetch(`/api/groups/${activeGroupId}/members/${targetUserId}/role`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      });
+      await loadGroupDetail(activeGroupId);
+      await loadGroups();
+      onNotify(role === 'admin' ? 'Promoted to Group Admin!' : 'Admin demoted to Member.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update role');
+    }
+  }
+
+  async function handleUpdateGroupNotifications(next: Partial<GroupNotificationPrefs>) {
+    if (!activeGroupId) return;
+    try {
+      const res = await apiFetch<{ notifications: GroupNotificationPrefs }>(
+        `/api/groups/${activeGroupId}/notifications`,
+        { method: 'PATCH', body: JSON.stringify(next) }
+      );
+      setActiveGroup((prev) => (prev ? { ...prev, notifications: res.notifications } : prev));
+      setGroups((prev) =>
+        prev.map((g) => (g.id === activeGroupId ? { ...g, notifications: res.notifications } : g))
+      );
+      onNotify('Group notification preferences updated.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to update notification settings');
+    }
+  }
+
+  async function handleResetInviteLink() {
+    if (!activeGroupId) return;
+    try {
+      const res = await apiFetch<{ inviteCode: string }>(`/api/groups/${activeGroupId}/invite/reset`, {
+        method: 'POST',
+      });
+      setActiveGroup((prev) => (prev ? { ...prev, inviteCode: res.inviteCode } : prev));
+      setGroups((prev) =>
+        prev.map((g) => (g.id === activeGroupId ? { ...g, inviteCode: res.inviteCode } : g))
+      );
+      onNotify('Invite link reset! Old links no longer work.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to reset invite link');
+    }
+  }
+
+  async function handleLeaveGroup() {
+    if (!activeGroupId || !currentUser) return;
+    try {
+      await apiFetch(`/api/groups/${activeGroupId}/members/${currentUser.id}`, { method: 'DELETE' });
+      setGroupSettingsOpen(false);
+      setActiveGroup(null);
+      setActiveGroupId(null);
+      setMobileThreadOpen(false);
+      await loadGroups();
+      onNotify('You left the group.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to leave group');
+    }
+  }
+
+  async function handleDeleteGroup() {
+    if (!activeGroupId) return;
+    try {
+      await apiFetch(`/api/groups/${activeGroupId}`, { method: 'DELETE' });
+      setGroupSettingsOpen(false);
+      setActiveGroup(null);
+      setActiveGroupId(null);
+      setMobileThreadOpen(false);
+      await loadGroups();
+      onNotify('Group deleted permanently.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to delete group');
+    }
+  }
+
+  async function handleJoinGroupByCode() {
+    if (!invitePreview) return;
+    if (invitePreview.alreadyMember) {
+      setActiveGroupId(invitePreview.id);
+      setChatTab('groups');
+      setMobileThreadOpen(true);
+      setInvitePreview(null);
+      return;
+    }
+    setJoiningByCode(true);
+    try {
+      const res = await apiFetch<{ groupId: string }>('/api/groups/join-by-code', {
+        method: 'POST',
+        body: JSON.stringify({ code: invitePreview.inviteCode }),
+      });
+      await loadGroups();
+      setChatTab('groups');
+      setActiveGroupId(res.groupId);
+      setMobileThreadOpen(true);
+      setInvitePreview(null);
+      onNotify('Joined group via invite link!');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to join group');
+    } finally {
+      setJoiningByCode(false);
     }
   }
 
@@ -2029,6 +2283,25 @@ export function ChatAndCalls({
             </div>
           )}
 
+          {/* Instagram-style 24h Notes Floating Bubble Bar */}
+          {!showCallHistory && chatTab === 'direct' && !inboxQuery.trim() && (
+            <InstagramNotesBar
+              currentUser={currentUser}
+              onNotify={onNotify}
+              onReplyToUser={(userId, initialText) => {
+                const match = conversations.find((c) => c.peer.id === userId)?.peer;
+                if (match) {
+                  selectPeer(match);
+                  setText(initialText);
+                } else {
+                  setActivePeerId(userId);
+                  setText(initialText);
+                  setMobileThreadOpen(true);
+                }
+              }}
+            />
+          )}
+
           {/* Instagram-style Active Friends Quick Strip */}
           {!showCallHistory && chatTab === 'direct' && !inboxQuery.trim() && conversations.length > 0 && (
             <div className="px-4 py-3 border-b border-white/5 flex items-center gap-3 overflow-x-auto shrink-0">
@@ -2133,10 +2406,18 @@ export function ChatAndCalls({
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
                             <span className="truncate">{g.name}</span>
+                            {g.myRole === 'owner' && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-200 inline-flex items-center gap-0.5 shrink-0">
+                                <Crown className="w-2.5 h-2.5" /> Owner
+                              </span>
+                            )}
                             {g.myRole === 'admin' && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200">
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-400/25 text-violet-200 shrink-0">
                                 Admin
                               </span>
+                            )}
+                            {(g.notifications?.dndEnabled || g.notifications?.muteMessages) && (
+                              <BellOff className="w-3 h-3 text-slate-400 shrink-0" />
                             )}
                           </p>
                           <p className="text-xs text-slate-400 truncate mt-0.5">
@@ -2340,8 +2621,15 @@ export function ChatAndCalls({
                     </span>
                   )}
                   <div className="min-w-0">
-                    <p className="text-sm sm:text-base font-semibold text-white truncate">
-                      {activeGroup.name}
+                    <p className="text-sm sm:text-base font-semibold text-white truncate flex items-center gap-1.5">
+                      <span className="truncate">{activeGroup.name}</span>
+                      <span
+                        title="End-to-End Encrypted Group Chat (AES-256-GCM)"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[9px] font-semibold text-emerald-300 shrink-0"
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                        E2EE
+                      </span>
                     </p>
                     <p className="text-[11px] text-slate-300 truncate">
                       {activeGroup.membersCount} members · {activeGroup.description || `${activeGroupTheme.name} Theme`}
@@ -2349,7 +2637,22 @@ export function ChatAndCalls({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeGroup.inviteCode && (
+                    <button
+                      type="button"
+                      aria-label="Share group invite link"
+                      onClick={() =>
+                        setCreatedShareGroup({
+                          name: activeGroup.name,
+                          inviteCode: activeGroup.inviteCode || '',
+                        })
+                      }
+                      className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center justify-center"
+                    >
+                      <Link2 className="w-4 h-4" />
+                    </button>
+                  )}
                   {!activeGroup.myRole ? (
                     <button
                       type="button"
@@ -2366,7 +2669,7 @@ export function ChatAndCalls({
                       className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5"
                     >
                       <Palette className="w-4 h-4" />
-                      <span className="hidden sm:inline">Customize</span>
+                      <span className="hidden sm:inline">Manage</span>
                     </button>
                   )}
                 </div>
@@ -2401,47 +2704,24 @@ export function ChatAndCalls({
                     </button>
                   </div>
 
-                  {/* Group Members with Blue Badge & Custom Nickname */}
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold text-slate-300">
-                      Members ({groupMembers.length})
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {groupMembers.map((gm) => (
-                        <div
-                          key={gm.userId}
-                          className="px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 flex items-center gap-2 text-xs"
-                        >
-                          <Avatar src={gm.avatarUrl} name={gm.displayName} size="xs" />
-                          <span className="font-medium text-white">
-                            {gm.customNickname || gm.displayName}
-                          </span>
-                          {gm.isPremium && <VerifiedBlueBadge size="xs" />}
-                          {gm.role === 'admin' && (
-                            <Shield className="w-3 h-3 text-amber-300" />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <GroupManagementSections
+                    group={activeGroup}
+                    members={groupMembers}
+                    currentUserId={currentUser.id}
+                    addMemberHandle={addMemberHandle}
+                    onChangeAddMemberHandle={setAddMemberHandle}
+                    onAddMember={handleAddMemberByHandle}
+                    onRemoveMember={handleRemoveGroupMember}
+                    onChangeMemberRole={handleChangeMemberRole}
+                    onUpdateNotifications={handleUpdateGroupNotifications}
+                    onResetInviteLink={handleResetInviteLink}
+                    onLeaveGroup={handleLeaveGroup}
+                    onDeleteGroup={handleDeleteGroup}
+                    onNotify={onNotify}
+                  />
 
                   {canEditGroupSettings(activeGroup.myRole) && (
                     <>
-                      <form onSubmit={handleAddMemberByHandle} className="flex gap-2">
-                        <input
-                          type="text"
-                          value={addMemberHandle}
-                          onChange={(e) => setAddMemberHandle(e.target.value)}
-                          placeholder="Add member by @username..."
-                          className="flex-1 h-9 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-xs text-white"
-                        />
-                        <button
-                          type="submit"
-                          className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1"
-                        >
-                          <UserPlus className="w-3.5 h-3.5" /> Add
-                        </button>
-                      </form>
 
                       <form onSubmit={handleSaveGroupSettings} className="space-y-3">
                         {/* Group DP Upload from Phone/Gallery */}
@@ -3101,7 +3381,7 @@ export function ChatAndCalls({
                         <span className="truncate">{activePeer.displayName}</span>
                         {activePeer.isPremium && <VerifiedBlueBadge size="xs" />}
                       </p>
-                      <p className="text-xs text-slate-400 truncate">
+                      <p className="text-xs text-slate-400 truncate flex items-center gap-1.5">
                         {peerTyping ? (
                           <span className="text-pink-400 font-medium">Typing...</span>
                         ) : activePeer.online ? (
@@ -3111,6 +3391,24 @@ export function ChatAndCalls({
                         )}
                       </p>
                     </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Verify End-to-End Encryption Safety Number"
+                    title="End-to-End Encrypted (ECDH P-256 + AES-256-GCM) — click to verify fingerprint"
+                    onClick={async () => {
+                      if (!currentUser || !activePeerId) return;
+                      const fp = await getDmSafetyFingerprint(currentUser.id, activePeerId);
+                      onNotify(
+                        fp
+                          ? `E2EE Safety Number: ${fp}`
+                          : 'Storage Encrypted (peer key activates automatically when they open chat).'
+                      );
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-[10px] font-semibold text-emerald-300 shrink-0"
+                  >
+                    <Lock className="w-3 h-3" />
+                    E2EE
                   </button>
                 </div>
 
@@ -3966,6 +4264,21 @@ export function ChatAndCalls({
         media={lightboxMedia}
         onClose={() => setLightboxMedia(null)}
         onNotify={onNotify}
+      />
+
+      <GroupShareLinkModal
+        open={Boolean(createdShareGroup)}
+        groupName={createdShareGroup?.name || ''}
+        inviteCode={createdShareGroup?.inviteCode || ''}
+        onClose={() => setCreatedShareGroup(null)}
+        onNotify={onNotify}
+      />
+
+      <GroupInviteJoinModal
+        group={invitePreview}
+        joining={joiningByCode}
+        onJoin={handleJoinGroupByCode}
+        onClose={() => setInvitePreview(null)}
       />
     </div>
   );

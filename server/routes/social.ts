@@ -7,6 +7,7 @@ import {
   requireAuth,
   sanitizeUserPublic,
   syncExpiredSubscriptions,
+  encryptSocialBindingsForStorage,
   type AuthedRequest,
   type AuthUser,
 } from '../authUtils.ts';
@@ -18,6 +19,7 @@ import {
   validateUsernameFormat,
 } from '../../src/lib/username.ts';
 import { sanitizeBioLinks } from '../../src/lib/bioLinks.ts';
+import { sanitizeSocialBindings } from '../../src/lib/socialBindings.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
 import { parseStoredUserTags } from '../../src/lib/mentions.ts';
 import { validateCustomNickname } from '../../src/lib/nicknames.ts';
@@ -76,7 +78,7 @@ socialRouter.get('/feed', optionalAuth, (req: AuthedRequest, res) => {
       `SELECT p.*, u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.name_font, u.is_premium, u.premium_expires_at
        FROM posts p
        JOIN users u ON u.id = p.user_id
-       WHERE u.status = 'active'
+       WHERE u.status = 'active' AND COALESCE(p.is_archived, 0) = 0
        ORDER BY p.is_trending DESC, p.created_at DESC
        LIMIT 30`
     )
@@ -770,11 +772,17 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
     return;
   }
 
-  const post = db.prepare('SELECT id, user_id, is_reel, media_type FROM posts WHERE id = ?').get(postId) as
-    | { id: string; user_id: string; is_reel: number; media_type: string }
+  const post = db
+    .prepare('SELECT id, user_id, is_reel, media_type, COALESCE(comments_disabled, 0) AS comments_disabled FROM posts WHERE id = ?')
+    .get(postId) as
+    | { id: string; user_id: string; is_reel: number; media_type: string; comments_disabled: number }
     | undefined;
   if (!post) {
     res.status(404).json({ error: 'Post or reel not found.' });
+    return;
+  }
+  if (post.comments_disabled) {
+    res.status(403).json({ error: 'Comments are turned off for this post.' });
     return;
   }
 
@@ -1446,6 +1454,7 @@ socialRouter.patch('/profile', requireAuth, (req: AuthedRequest, res) => {
     displayName,
     bio,
     bioLinks,
+    socialBindings,
     interests,
     avatarUrl,
     coverUrl,
@@ -1506,11 +1515,36 @@ socialRouter.patch('/profile', requireAuth, (req: AuthedRequest, res) => {
     safeBioLinksJson = JSON.stringify(parsedLinks.links);
   }
 
+  let safeSocialBindingsJson = u.social_bindings_json || '{}';
+  if (socialBindings !== undefined) {
+    const rawBindings = socialBindings as { instagram?: string; whatsapp?: string; facebook?: string; removeWhatsapp?: boolean };
+    const parsedBindings = sanitizeSocialBindings({
+      instagram: rawBindings?.instagram,
+      whatsapp: rawBindings?.whatsapp,
+      facebook: rawBindings?.facebook,
+    });
+    if (!parsedBindings.valid) {
+      res.status(400).json({ error: parsedBindings.error || 'Invalid social account binding.' });
+      return;
+    }
+    const nextJsonObj = JSON.parse(encryptSocialBindingsForStorage(parsedBindings.bindings)) as Record<string, string>;
+    if (!nextJsonObj.whatsapp_enc && !rawBindings?.removeWhatsapp) {
+      try {
+        const existing = JSON.parse(u.social_bindings_json || '{}') as Record<string, string>;
+        if (existing.whatsapp_enc) nextJsonObj.whatsapp_enc = existing.whatsapp_enc;
+      } catch {
+        // Ignore malformed existing JSON
+      }
+    }
+    safeSocialBindingsJson = JSON.stringify(nextJsonObj);
+  }
+
   db.prepare(
     `UPDATE users SET
       display_name = ?,
       bio = ?,
       bio_links_json = ?,
+      social_bindings_json = ?,
       interests_json = ?,
       avatar_url = ?,
       cover_url = ?,
@@ -1529,6 +1563,7 @@ socialRouter.patch('/profile', requireAuth, (req: AuthedRequest, res) => {
     typeof displayName === 'string' && displayName.trim().length >= 2 ? displayName.trim().slice(0, 50) : u.display_name,
     typeof bio === 'string' ? bio.trim().slice(0, 240) : u.bio,
     safeBioLinksJson,
+    safeSocialBindingsJson,
     Array.isArray(interests) ? JSON.stringify(interests.slice(0, 12)) : u.interests_json,
     typeof avatarUrl === 'string' ? avatarUrl : u.avatar_url,
     typeof coverUrl === 'string' ? coverUrl : u.cover_url,

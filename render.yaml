@@ -1,0 +1,59 @@
+# Render Free Plan 24x7 Notes:
+# - Free workspace includes 750 instance hours/month (31 days x 24h = 744h).
+# - Keep ONLY ONE free web service in the workspace so it never hits the monthly cap.
+# - Set up a free external monitor (cron-job.org every 10 min or UptimeRobot every 5 min)
+#   pointing to https://<your-domain-or-onrender-url>/api/ping so Render never sleeps.
+# - Connect free Neon/Supabase PostgreSQL DATABASE_URL so data persists across deploys/restarts.
+services:
+  - type: web
+    name: vibe-tribe
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/ping
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "3000"
+      - key: DATA_DIR
+        value: /app/data
+      - key: ENABLE_KEEP_ALIVE
+        value: "true"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
+      - key: APP_URL
+        value: https://vibetribeofficial.in
+      - key: PUBLIC_URL
+        value: https://vibetribeofficial.in
+      - key: CUSTOM_DOMAIN
+        value: vibetribeofficial.in
+      - key: ALLOWED_ORIGINS
+        value: https://vibetribeofficial.in,https://www.vibetribeofficial.in
+      - key: OWNER_EMAIL
+        value: gtsudip937@gmail.com
+      - key: ANDROID_PACKAGE_NAME
+        value: com.VibeTribeOfficial.app
+      - key: MANUAL_UPI_ID
+        value: sudip0007@ptyes
+      - key: MANUAL_PAYEE_NAME
+        value: Sudip Dutta
+      - key: DATABASE_URL
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: OWNER_ADMIN_PASSCODE
+        sync: false
