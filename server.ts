@@ -688,14 +688,14 @@ async function startServer() {
   httpServer.listen(port, host, () => {
     console.log(`VIBE TRIBE standalone server [${isProd ? 'production' : 'development'}] listening on http://${host}:${port}`);
 
-    // Keep SQLite WAL file compact so 256 MB containers never bloat memory/disk
+    // Keep SQLite WAL file compact so low-RAM containers never bloat memory/disk
     walCheckpointTimer = setInterval(() => {
       try {
         db.exec('PRAGMA wal_checkpoint(PASSIVE);');
       } catch {
         // Ignore transient busy WAL checkpoint
       }
-    }, 5 * 60 * 1000);
+    }, 10 * 60 * 1000);
     walCheckpointTimer.unref();
 
     paymentEmailPollTimer = setInterval(() => {
@@ -709,7 +709,7 @@ async function startServer() {
       } catch {
         // Ignore transient poll error
       }
-    }, 25_000);
+    }, 60_000);
     paymentEmailPollTimer.unref();
 
     if (isProd && process.env.ENABLE_KEEP_ALIVE === 'true') {

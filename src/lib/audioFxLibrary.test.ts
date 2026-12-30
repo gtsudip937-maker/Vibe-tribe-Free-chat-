@@ -17,6 +17,8 @@ test('audioFxLibrary ships unique SFX and Reels dialogues with working search/fi
   assert.ok(filterSoundEffects('boom', 'All').some((s) => s.id === 'vine_boom'));
   assert.ok(filterSoundEffects('', 'Transitions').length >= 5);
   assert.ok(filterDialogues('sukoon', 'Love').some((d) => d.id === 'love_sukoon'));
+  assert.ok(filterDialogues('jaani', 'Classic Cinema').length >= 5);
+  assert.ok(filterDialogues('', 'Villain & Boss').length >= 5);
 });
 
 test('sanitizeSongMetadata preserves vibetribe-sfx and vibetribe-dialogue URLs safely', () => {

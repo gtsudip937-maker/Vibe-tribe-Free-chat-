@@ -72,6 +72,32 @@ export function buildUpiDeepLink(input: {
   return `upi://pay?${params.toString()}`;
 }
 
+export interface UpiAppDeepLinks {
+  any: string;
+  gpay: string;
+  phonepe: string;
+  paytm: string;
+  bhim: string;
+}
+
+export function buildUpiAppDeepLinks(input: {
+  upiId: string;
+  payeeName?: string;
+  amountInr?: number;
+  note?: string;
+}): UpiAppDeepLinks | null {
+  const generic = buildUpiDeepLink(input);
+  if (!generic) return null;
+  const query = generic.slice('upi://pay?'.length);
+  return {
+    any: `upi://pay?${query}`,
+    gpay: `tez://upi/pay?${query}`,
+    phonepe: `phonepe://pay?${query}`,
+    paytm: `paytmmp://pay?${query}`,
+    bhim: `bhim://upi/pay?${query}`,
+  };
+}
+
 export function stripHtmlToText(html: string): string {
   if (!html) return '';
   return html

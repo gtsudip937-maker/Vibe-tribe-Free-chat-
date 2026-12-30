@@ -917,7 +917,7 @@ test('android APK version detection and update suppression prevent repeat post-u
     shouldPromptAppUpdate,
   } = await import('./appVersion');
 
-  assert.equal(LATEST_ANDROID_APK_VERSION_CODE, 6);
+  assert.equal(LATEST_ANDROID_APK_VERSION_CODE, 7);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 Chrome/130.0'), null);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.0'), 1);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.1.0 VibeTribeCode/2'), 2);
@@ -925,7 +925,8 @@ test('android APK version detection and update suppression prevent repeat post-u
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.3.0 VibeTribeCode/4'), 4);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.4.0 VibeTribeCode/5'), 5);
   assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.5.0 VibeTribeCode/6'), 6);
-  assert.equal(resolveClientApkVersionCode('Mozilla/5.0', 6), 6);
+  assert.equal(parseClientApkVersionCode('Mozilla/5.0 VibeTribeAPK/1.6.0 VibeTribeCode/7'), 7);
+  assert.equal(resolveClientApkVersionCode('Mozilla/5.0', 7), 7);
 
   assert.equal(
     shouldPromptApkUpdate({

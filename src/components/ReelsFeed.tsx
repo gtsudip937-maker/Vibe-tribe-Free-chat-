@@ -1328,7 +1328,7 @@ export function ReelsFeed({
                     <span className="text-xs font-semibold text-white">
                       Choose Reel Video or Photo
                     </span>
-                    <span className="text-[11px] text-slate-400">Open Pro Gallery or pick directly from Phone Videos / Photos</span>
+                    <span className="text-[11px] text-slate-400">Open Creator Gallery or pick from your Gallery</span>
                   </>
                 )}
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1346,14 +1346,14 @@ export function ReelsFeed({
                     onClick={() => directReelVideoInputRef.current?.click()}
                     className="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-pink-200"
                   >
-                    Phone Videos
+                    Gallery Videos
                   </button>
                   <button
                     type="button"
                     onClick={() => directReelPhotoInputRef.current?.click()}
                     className="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-violet-200"
                   >
-                    Phone Photos
+                    Gallery Photos
                   </button>
                 </div>
               </div>

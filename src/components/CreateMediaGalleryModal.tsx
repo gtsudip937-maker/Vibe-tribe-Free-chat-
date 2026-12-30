@@ -142,7 +142,7 @@ export function CreateMediaGalleryModal({
         url: URL.createObjectURL(file),
         mediaType: isVid ? 'video' : 'image',
         source: 'device',
-        title: file.name || (isVid ? 'Phone Video' : 'Phone Photo'),
+        title: file.name || (isVid ? 'Gallery Video' : 'Gallery Photo'),
         createdAt: now + (picked.length - idx),
         file,
       };
@@ -305,7 +305,7 @@ export function CreateMediaGalleryModal({
           )}
         </div>
 
-        {/* Album / Media Filter Strip + Phone Gallery Actions + 3-Col Grid */}
+        {/* Album / Media Filter Strip + Gallery Actions + 3-Col Grid */}
         <div className="flex-1 min-h-0 lg:col-span-7 flex flex-col bg-[#0B0918]">
           {/* Source & Album Toolbar */}
           <div className="px-3 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 bg-[#110E22] shrink-0">
@@ -341,7 +341,7 @@ export function CreateMediaGalleryModal({
                 className="h-8 px-2.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/35 text-[11px] font-semibold text-violet-100 flex items-center gap-1 whitespace-nowrap"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-violet-300" />
-                Phone Photos
+                Gallery Photos
               </button>
               <button
                 type="button"
@@ -350,7 +350,7 @@ export function CreateMediaGalleryModal({
                 className="h-8 px-2.5 rounded-xl bg-pink-500/20 hover:bg-pink-500/35 border border-pink-400/35 text-[11px] font-semibold text-pink-100 flex items-center gap-1 whitespace-nowrap"
               >
                 <Video className="w-3.5 h-3.5 text-pink-300" />
-                Phone Videos
+                Gallery Videos
               </button>
               <button
                 type="button"
@@ -379,7 +379,7 @@ export function CreateMediaGalleryModal({
                   <span className="text-[11px] font-semibold">Camera</span>
                 </button>
 
-                {/* Second Quick Tile: Pick Photo or Video directly from Phone Gallery */}
+                {/* Second Quick Tile: Pick Photo or Video directly from Gallery */}
                 {filterTab === 'photos' && (
                   <button
                     type="button"
@@ -465,7 +465,7 @@ export function CreateMediaGalleryModal({
               <div className="py-10 px-6 text-center space-y-3">
                 <p className="text-xs text-slate-300">
                   {filterTab === 'videos'
-                    ? 'No videos selected yet. Tap Phone Videos above to pick videos from your gallery.'
+                    ? 'No videos selected yet. Tap Gallery Videos above to pick videos from your gallery.'
                     : 'No items in this category yet.'}
                 </p>
                 <div className="flex items-center justify-center gap-2">

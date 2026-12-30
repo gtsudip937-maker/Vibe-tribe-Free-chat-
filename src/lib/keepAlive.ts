@@ -1,5 +1,5 @@
-export const KEEP_ALIVE_INTERVAL_MS = 8 * 60 * 1000;
-export const KEEP_ALIVE_WARMUP_MS = 60 * 1000;
+export const KEEP_ALIVE_INTERVAL_MS = 12 * 60 * 1000;
+export const KEEP_ALIVE_WARMUP_MS = 90 * 1000;
 
 export function isSafePublicHttpsOrigin(raw: string): string | null {
   const trimmed = (raw || '').trim();
@@ -32,13 +32,14 @@ export function buildKeepAlivePingTargets(input: {
   publicUrl?: string | null;
   customDomain?: string | null;
 }): string[] {
-  const seen = new Set<string>();
+  // Send only ONE gentle HEAD ping per cycle to avoid putting unnecessary load on Render
+  // or pinging a disconnected/old domain alongside the active Render service URL.
   const rawList = [input.renderExternalUrl || '', input.publicUrl || '', input.customDomain || ''];
   for (const raw of rawList) {
     const origin = isSafePublicHttpsOrigin(raw);
     if (origin) {
-      seen.add(`${origin}/api/ping`);
+      return [`${origin}/api/ping`];
     }
   }
-  return Array.from(seen);
+  return [];
 }

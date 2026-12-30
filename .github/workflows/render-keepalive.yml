@@ -4,7 +4,7 @@
 # pointing at https://vibetribeofficial.in/api/ping (0 GitHub minutes used!).
 # To enable this workflow on a PUBLIC repo, add repo variable:
 #   ENABLE_GH_KEEPALIVE = true
-#   RENDER_KEEPALIVE_URL = https://<your-service>.onrender.com/api/ping (optional)
+#   RENDER_KEEPALIVE_URL = https://vibe-tribe-r8sa.onrender.com/api/ping (optional)
 name: Render Keep-Alive Ping
 
 on:
@@ -18,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Ping /api/ping
+      - name: Gentle HEAD Ping /api/ping
         env:
-          TARGET_URL: ${{ vars.RENDER_KEEPALIVE_URL || 'https://vibetribeofficial.in/api/ping' }}
+          TARGET_URL: ${{ vars.RENDER_KEEPALIVE_URL || 'https://vibe-tribe-r8sa.onrender.com/api/ping' }}
         run: |
           echo "Pinging $TARGET_URL"
-          curl -fsS --retry 2 --retry-delay 5 --max-time 25 "$TARGET_URL" >/dev/null
+          curl -fsSI --retry 1 --retry-delay 5 --max-time 20 "$TARGET_URL" >/dev/null
           echo "OK"

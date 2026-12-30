@@ -548,47 +548,77 @@ export function AuthModal({
     }
   }
 
+  const heroTitle =
+    tab === 'otp'
+      ? 'Sign in with OTP'
+      : authMode === 'forgot'
+        ? 'Reset password'
+        : authMode === 'login'
+          ? 'Welcome back'
+          : 'Create your account';
+
+  const heroSubtitle =
+    tab === 'otp'
+      ? 'Instant 6-digit verification via email or mobile.'
+      : authMode === 'forgot'
+        ? 'Recover access securely in seconds.'
+        : authMode === 'login'
+          ? 'Sign in to continue to VIBE TRIBE.'
+          : 'Join VIBE TRIBE — your world, your people.';
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
       style={{ paddingTop: 'calc(0.75rem + var(--vt-safe-top))', paddingBottom: 'calc(0.75rem + var(--vt-safe-bottom))' }}
-      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-md p-0 sm:p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-md max-h-full overflow-y-auto rounded-3xl bg-[#141028] border border-white/10 shadow-2xl text-white sm:my-auto">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
-          <div className="flex items-center gap-3">
-            <img
-              src="/app-icon.png"
-              alt="VIBE TRIBE Logo"
-              className="w-10 h-10 rounded-xl object-cover shadow ring-1 ring-white/15 shrink-0"
-            />
-            <div>
-              <h2 id="auth-modal-title" className="font-display text-lg font-semibold">
-                VIBE TRIBE Access
-              </h2>
-              <p className="text-xs text-violet-200/70">Your World, Your People.</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close sign in dialog"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-white/5"
-          >
-            <X className="w-5 h-5" />
-          </button>
+      <div className="relative w-full max-w-[420px] max-h-[96vh] overflow-y-auto rounded-t-[28px] sm:rounded-[28px] bg-[#0E0B1A] border border-white/[0.1] shadow-2xl text-white sm:my-auto">
+        {/* Subtle ambient top brand wash */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-36 rounded-t-[28px] bg-gradient-to-b from-violet-500/15 via-fuchsia-500/5 to-transparent"
+        />
+
+        {/* Mobile drag handle */}
+        <div className="sm:hidden relative flex justify-center pt-2.5">
+          <div className="w-10 h-1 rounded-full bg-white/20" />
         </div>
 
-        {/* Method Tabs */}
-        <div className="grid grid-cols-2 gap-1 p-2 mx-6 mt-4 rounded-2xl bg-[#0D0A1B] border border-white/5">
+        {/* Close trigger pinned cleanly top-right */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close sign in dialog"
+          className="absolute right-3 top-3 z-10 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-white/[0.06] text-slate-300 hover:text-white hover:bg-white/[0.12] transition-colors"
+        >
+          <X className="w-4 h-4" />
+        </button>
+
+        {/* Centered Native App Brand Hero */}
+        <div className="relative px-6 pt-7 pb-5 text-center flex flex-col items-center">
+          <img
+            src="/app-icon.png"
+            alt="VIBE TRIBE Logo"
+            className="w-14 h-14 rounded-2xl object-cover shadow-xl shadow-violet-950/60 ring-1 ring-white/20"
+          />
+          <h2 id="auth-modal-title" className="font-display text-2xl font-bold tracking-tight text-white mt-3.5">
+            {heroTitle}
+          </h2>
+          <p className="text-xs text-slate-400 mt-1 max-w-[260px]">
+            {heroSubtitle}
+          </p>
+        </div>
+
+        {/* Clean 60-30-10 Segmented Switcher */}
+        <div className="relative grid grid-cols-2 gap-1 p-1 mx-6 rounded-2xl bg-white/[0.05] border border-white/[0.06]">
           <button
             type="button"
             onClick={() => { setTab('password'); setError(null); setNotice(null); }}
-            className={`min-h-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+            className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-all ${
               tab === 'password'
-                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                ? 'bg-white text-[#0E0B1A] shadow-sm'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
@@ -598,9 +628,9 @@ export function AuthModal({
           <button
             type="button"
             onClick={() => { setTab('otp'); setError(null); setNotice(null); }}
-            className={`min-h-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+            className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-all ${
               tab === 'otp'
-                ? 'bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white'
+                ? 'bg-white text-[#0E0B1A] shadow-sm'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
@@ -609,7 +639,7 @@ export function AuthModal({
           </button>
         </div>
 
-        <div className="p-6">
+        <div className="relative px-6 pt-5 pb-6">
           {error && (
             <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 text-rose-200 text-xs space-y-2">
               <div className="flex items-start gap-2">
@@ -1192,7 +1222,7 @@ export function AuthModal({
 
           {tab === 'password' && authMode !== 'forgot' && (
             <form onSubmit={handlePasswordAuth} autoComplete="off" className="space-y-3">
-              <div className="flex gap-2 mb-1">
+              <div className="grid grid-cols-2 border-b border-white/[0.08] mb-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1201,10 +1231,10 @@ export function AuthModal({
                     setError(null);
                     setNotice(null);
                   }}
-                  className={`flex-1 h-9 rounded-xl text-xs font-medium ${
+                  className={`h-10 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                     authMode === 'register'
-                      ? 'bg-white/15 text-white'
-                      : 'bg-[#0D0A1B] text-slate-400 hover:text-white'
+                      ? 'border-pink-400 text-white'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   Create Account
@@ -1217,10 +1247,10 @@ export function AuthModal({
                     setError(null);
                     setNotice(null);
                   }}
-                  className={`flex-1 h-9 rounded-xl text-xs font-medium ${
+                  className={`h-10 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                     authMode === 'login'
-                      ? 'bg-white/15 text-white'
-                      : 'bg-[#0D0A1B] text-slate-400 hover:text-white'
+                      ? 'border-pink-400 text-white'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   Sign In
@@ -1474,7 +1504,7 @@ export function AuthModal({
               <button
                 type="submit"
                 disabled={loading || (authMode === 'register' && regOtpSent && expiryTimer === 0)}
-                className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
+                className="w-full h-12 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white shadow-lg shadow-violet-950/50 hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-50"
               >
                 {loading
                   ? 'Please wait...'
@@ -1549,20 +1579,20 @@ export function AuthModal({
           )}
 
           {!hideApkPrompt && (
-            <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+            <div className="mt-5 pt-4 border-t border-white/[0.08] flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white truncate">
-                  Android App (v{LATEST_ANDROID_APK_VERSION_NAME})
+                  Android App · v{LATEST_ANDROID_APK_VERSION_NAME}
                 </p>
                 <p className="text-[11px] text-slate-400 truncate">
                   {apkDownloadReady
-                    ? 'Direct .APK installer for fast full-screen access.'
-                    : 'Install directly on your phone from front screen.'}
+                    ? 'Direct APK installer for full-screen access.'
+                    : 'Install directly on your phone.'}
                 </p>
               </div>
               <a
                 href="/download-apk"
-                className="h-9 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-pink-400/30 text-xs font-semibold text-pink-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 {apkDownloadReady ? 'Download APK' : 'Get App'}

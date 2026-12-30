@@ -18,15 +18,28 @@ test('keepAlive validates public HTTPS origins and rejects localhost, private IP
   assert.equal(isSafePublicHttpsOrigin(''), null);
 });
 
-test('keepAlive builds deduplicated /api/ping targets under Render 15-minute sleep threshold', () => {
+test('keepAlive selects a single gentle /api/ping target under Render 15-minute sleep threshold', () => {
+  assert.ok(KEEP_ALIVE_INTERVAL_MS >= 10 * 60 * 1000, 'Interval should be gentle (>= 10 min) on Render');
   assert.ok(KEEP_ALIVE_INTERVAL_MS < 15 * 60 * 1000, 'Interval must stay under Render 15-min idle timeout');
-  const targets = buildKeepAlivePingTargets({
-    renderExternalUrl: 'https://vibe-tribe.onrender.com',
-    publicUrl: 'https://vibetribeofficial.in/',
-    customDomain: 'vibetribeofficial.in',
-  });
-  assert.deepEqual(targets, [
-    'https://vibe-tribe.onrender.com/api/ping',
-    'https://vibetribeofficial.in/api/ping',
-  ]);
+  assert.deepEqual(
+    buildKeepAlivePingTargets({
+      renderExternalUrl: 'https://vibe-tribe-r8sa.onrender.com',
+      publicUrl: 'https://vibetribeofficial.in/',
+      customDomain: 'vibetribeofficial.in',
+    }),
+    ['https://vibe-tribe-r8sa.onrender.com/api/ping']
+  );
+  assert.deepEqual(
+    buildKeepAlivePingTargets({
+      publicUrl: 'https://vibetribeofficial.in/',
+      customDomain: 'other.example.com',
+    }),
+    ['https://vibetribeofficial.in/api/ping']
+  );
+  assert.deepEqual(
+    buildKeepAlivePingTargets({
+      customDomain: 'vibetribeofficial.in',
+    }),
+    ['https://vibetribeofficial.in/api/ping']
+  );
 });

@@ -182,7 +182,7 @@ class VibeSongPlayer {
       return;
     }
 
-    // Instant spoken Reels Dialogue playback (Web Speech API + subtle atmospheric chord)
+    // Dramatic spoken Reels Dialogue playback (Web Speech API + cinematic intro SFX)
     if (url.startsWith('vibetribe-dialogue:')) {
       const dlgId = url.slice('vibetribe-dialogue:'.length);
       const item = REEL_DIALOGUES.find((d) => d.id === dlgId);
@@ -193,13 +193,26 @@ class VibeSongPlayer {
       }
       try {
         if (this.audioCtx) {
-          triggerWebAudioSfx(this.audioCtx, 'vinyl_pop');
+          triggerWebAudioSfx(this.audioCtx, item.bgmSfx || 'cinematic_hit');
         }
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          const utter = new SpeechSynthesisUtterance(item.line);
-          utter.lang = item.language === 'Hindi' ? 'hi-IN' : 'en-US';
-          utter.rate = 0.96;
-          utter.pitch = 1.0;
+          const utter = new SpeechSynthesisUtterance(item.speakText || item.line);
+          const targetLang = item.language === 'Hindi' ? 'hi-IN' : 'en-US';
+          utter.lang = targetLang;
+          utter.rate = item.voiceRate ?? 0.88;
+          utter.pitch = item.voicePitch ?? 0.86;
+          utter.volume = 1.0;
+
+          const voices = window.speechSynthesis.getVoices?.() || [];
+          const preferredVoice =
+            item.language === 'Hindi'
+              ? voices.find((v) => /hi[-_]?IN/i.test(v.lang) && /male|madhur|rishi|hemant|prabhat|google हिन्दी/i.test(v.name)) ||
+                voices.find((v) => /hi[-_]?IN/i.test(v.lang))
+              : voices.find((v) => /en[-_]?IN/i.test(v.lang));
+          if (preferredVoice) {
+            utter.voice = preferredVoice;
+          }
+
           utter.onend = () => {
             if (this.playbackSessionId === sessionId) {
               this.currentKey = null;
@@ -212,14 +225,24 @@ class VibeSongPlayer {
               this.emit();
             }
           };
-          window.speechSynthesis.speak(utter);
+          // Give the dramatic bass/thunder hit a short lead before speaking
+          const leadDelayMs = item.bgmSfx ? 280 : 0;
+          if (leadDelayMs > 0) {
+            this.synthTimer = window.setTimeout(() => {
+              if (this.playbackSessionId === sessionId) {
+                window.speechSynthesis.speak(utter);
+              }
+            }, leadDelayMs);
+          } else {
+            window.speechSynthesis.speak(utter);
+          }
         } else {
           this.synthTimer = globalThis.setTimeout(() => {
             if (this.playbackSessionId === sessionId) {
               this.currentKey = null;
               this.emit();
             }
-          }, 2000) as unknown as number;
+          }, 2200) as unknown as number;
         }
       } catch {
         this.currentKey = null;

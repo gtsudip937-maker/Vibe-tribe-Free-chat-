@@ -59,7 +59,7 @@ export function AudioFxTabs({ mode, selectedUrl, playingKey, onSelect }: AudioFx
           placeholder={
             mode === 'sfx'
               ? 'Search sound effect (Vine Boom, Whoosh, Shutter, Horn...)'
-              : 'Search dialogue (Attitude, Love, Comedy, Yaari...)'
+              : 'Search dialogue (Classic, Villain, Jaani, Attitude, Love...)'
           }
           className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#0B0918] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-pink-400"
         />
@@ -170,12 +170,15 @@ export function AudioFxTabs({ mode, selectedUrl, playingKey, onSelect }: AudioFx
                     onClick={() =>
                       vibeSongPlayer.toggle(pKey, {
                         songTitle: item.title,
-                        songArtist: `Dialogue · ${item.category}`,
+                        songArtist: item.styleLabel || `Dialogue · ${item.category}`,
                         songUrl: `vibetribe-dialogue:${item.id}`,
                       })
                     }
                     aria-label={isPlaying ? `Stop ${item.title}` : `Play ${item.title}`}
-                    className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-white bg-gradient-to-br from-[#6366F1] to-[#EC4899]"
+                    style={{
+                      backgroundImage: `linear-gradient(135deg, ${item.moodGradient[0]}, ${item.moodGradient[1]})`,
+                    }}
+                    className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-white shadow-md"
                   >
                     {isPlaying ? <Square className="w-3.5 h-3.5" /> : <Play className="w-4 h-4 ml-0.5" />}
                   </button>
@@ -183,7 +186,7 @@ export function AudioFxTabs({ mode, selectedUrl, playingKey, onSelect }: AudioFx
                     <p className="text-xs font-semibold text-white truncate">
                       {item.emoji} {item.title}{' '}
                       <span className="text-[10px] font-normal text-violet-300">
-                        · {item.category} · {item.language}
+                        · {item.styleLabel || item.category} · {item.language}
                       </span>
                     </p>
                     <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">“{item.line}”</p>

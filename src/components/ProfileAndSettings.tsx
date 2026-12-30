@@ -1789,7 +1789,7 @@ export function ProfileAndSettings({
                 className="sr-only"
               />
               <span className="text-xs font-medium text-violet-200">
-                Choose Photo from Phone Gallery or Files
+                Choose Photo from Gallery
               </span>
             </label>
 

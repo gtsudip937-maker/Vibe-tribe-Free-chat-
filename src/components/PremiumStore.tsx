@@ -42,7 +42,7 @@ import {
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { Avatar } from './Avatar';
 import { NicknameCreatorModal } from './NicknameCreatorModal';
-import { buildUpiDeepLink, detectUpiProviderBrand } from '../lib/paymentVerification';
+import { buildUpiAppDeepLinks, detectUpiProviderBrand } from '../lib/paymentVerification';
 
 interface PremiumStoreProps {
   t: TranslationKeys;
@@ -138,6 +138,8 @@ export function PremiumStore({
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [qrViewMode, setQrViewMode] = useState<'primary' | 'alternate'>('primary');
   const [zoomedQrOpen, setZoomedQrOpen] = useState(false);
+  const [launchedUpiApp, setLaunchedUpiApp] = useState<string | null>(null);
+  const [showQrPanel, setShowQrPanel] = useState(true);
 
   const [processingCheckout, setProcessingCheckout] = useState(false);
   const [verifyingNow, setVerifyingNow] = useState(false);
@@ -1263,216 +1265,287 @@ export function PremiumStore({
         </section>
       )}
 
-      {/* Manual Paytm QR Checkout Dialog (Strict Credit Verification) */}
+      {/* Direct UPI App & Verified Checkout Dialog */}
       {selectedPlan && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="VIBE TRIBE Paytm QR Payment Checkout"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+          aria-label="VIBE TRIBE Payment Checkout"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto"
         >
           <form
             onSubmit={handleSubmitManualPaytm}
-            className="w-full max-w-lg rounded-3xl bg-[#141028] border border-violet-400/25 p-5 sm:p-6 text-white space-y-4 my-auto shadow-2xl max-h-[92vh] overflow-y-auto"
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-[#100D1E] border border-white/10 text-white my-auto shadow-2xl max-h-[94vh] overflow-y-auto"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  Verified Payment Checkout · Auto-Activation
+            {/* Mobile Drag Handle */}
+            <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+              <div className="w-10 h-1 rounded-full bg-white/20" />
+            </div>
+
+            {/* Clean Order Summary Header */}
+            <div className="px-5 pt-4 pb-4 border-b border-white/[0.08] flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-emerald-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  Secure UPI Checkout · Instant Activation
                 </p>
-                <h3 className="font-display text-xl font-bold mt-1">
-                  {selectedPlan.name} · ₹{selectedPlan.priceInr} ({selectedPlan.durationDays} Days)
-                </h3>
+                <div className="flex items-baseline gap-2.5 mt-1.5">
+                  <h3 className="font-display text-2xl font-bold text-white tabular-nums tracking-tight">
+                    ₹{selectedPlan.priceInr}
+                  </h3>
+                  <span className="text-xs text-slate-400 truncate">
+                    {selectedPlan.name} · {selectedPlan.durationDays} days
+                  </span>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedPlan(null)}
+                onClick={() => {
+                  setSelectedPlan(null);
+                  setLaunchedUpiApp(null);
+                }}
                 aria-label="Close checkout dialog"
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 hover:text-white"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/[0.06] hover:bg-white/10 flex items-center justify-center text-slate-300 hover:text-white shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {gatewayConfigured && (
-              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-sky-500/10 to-violet-500/15 border border-emerald-400/35 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-bold text-emerald-200">
-                      Instant Auto-Verify Payment (Recommended)
-                    </p>
-                    <p className="text-[11px] text-slate-300">
-                      Pay via GPay, PhonePe, Paytm, UPI or Card — verified live &amp; unlocked in seconds.
-                    </p>
-                  </div>
+            <div className="p-5 space-y-5">
+              {gatewayConfigured && (
+                <div className="space-y-2.5 pb-4 border-b border-white/[0.08]">
+                  <p className="text-xs font-semibold text-white">Instant Auto-Verify (Recommended)</p>
+                  <p className="text-[11px] text-slate-400">
+                    Pay with GPay, PhonePe, Paytm, UPI, or Card — unlocks automatically in seconds.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={processingCheckout}
+                    onClick={handleProceedCheckout}
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-sm font-bold flex items-center justify-center gap-2 transition-colors active:scale-[0.98] disabled:opacity-60"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    Pay ₹{selectedPlan.priceInr} Now
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={processingCheckout}
-                  onClick={handleProceedCheckout}
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-emerald-400 to-sky-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  Pay ₹{selectedPlan.priceInr} &amp; Auto-Activate Instantly
-                </button>
-              </div>
-            )}
-
-            {/* Step 1: Enter Amount */}
-            <div className="p-3.5 rounded-2xl bg-[#0B0918] border border-white/10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="paytm-amount-inr" className="text-xs font-semibold text-slate-200">
-                  1. Enter Payment Amount (₹)
-                </label>
-                <span className="text-[11px] text-violet-300">
-                  Plan Price: ₹{selectedPlan.priceInr}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="h-11 px-3.5 rounded-xl bg-white/5 border border-white/10 flex items-center text-sm font-bold text-slate-200">
-                  ₹
-                </span>
-                <input
-                  id="paytm-amount-inr"
-                  type="number"
-                  min={1}
-                  required
-                  value={enteredAmountInr}
-                  onChange={(e) => setEnteredAmountInr(e.target.value)}
-                  placeholder={String(selectedPlan.priceInr)}
-                  className="flex-1 h-11 px-3.5 rounded-xl bg-[#141028] border border-white/15 text-sm font-bold text-white tabular-nums"
-                />
-              </div>
-              {Number(enteredAmountInr) !== selectedPlan.priceInr && enteredAmountInr !== '' && (
-                <p className="text-[11px] text-amber-300">
-                  Amount must match the selected {selectedPlan.name} plan price (₹{selectedPlan.priceInr}).
-                </p>
               )}
-            </div>
 
-            {/* Step 2: Exact Provided Paytm QR Code Image (No Dynamic Generation) */}
-            <div className="p-4 rounded-2xl bg-[#0B0918] border border-sky-400/25 space-y-3">
+              {/* Direct UPI App Launcher Section */}
               {(() => {
                 const upiId = manualConfig.upiId || 'sudip0007@ptyes';
                 const providerBrand = detectUpiProviderBrand(upiId);
+                const payableAmount =
+                  Number(enteredAmountInr) > 0 ? Number(enteredAmountInr) : selectedPlan.priceInr;
                 const isDefaultPaytmQr =
                   !manualConfig.qrImageUrl ||
                   manualConfig.qrImageUrl === OFFICIAL_PAYTM_QR_SQUARE ||
                   manualConfig.qrImageUrl === OFFICIAL_PAYTM_QR_SLIP;
-                const upiDeepLink = buildUpiDeepLink({
+                const upiLinks = buildUpiAppDeepLinks({
                   upiId,
                   payeeName: manualConfig.payeeName || 'Sudip Dutta',
-                  amountInr: selectedPlan.priceInr,
+                  amountInr: payableAmount,
                   note: `VIBE TRIBE ${selectedPlan.name}`,
                 });
 
+                const appButtons = upiLinks
+                  ? [
+                      {
+                        id: 'gpay',
+                        label: 'GPay',
+                        href: upiLinks.gpay,
+                        monogram: 'G',
+                        accent: 'bg-sky-500/15 text-sky-200 border-sky-400/25',
+                      },
+                      {
+                        id: 'phonepe',
+                        label: 'PhonePe',
+                        href: upiLinks.phonepe,
+                        monogram: 'Pe',
+                        accent: 'bg-violet-500/15 text-violet-200 border-violet-400/25',
+                      },
+                      {
+                        id: 'paytm',
+                        label: 'Paytm',
+                        href: upiLinks.paytm,
+                        monogram: 'Py',
+                        accent: 'bg-cyan-500/15 text-cyan-200 border-cyan-400/25',
+                      },
+                      {
+                        id: 'bhim',
+                        label: 'BHIM',
+                        href: upiLinks.bhim,
+                        monogram: 'B',
+                        accent: 'bg-amber-500/15 text-amber-200 border-amber-400/25',
+                      },
+                    ]
+                  : [];
+
                 return (
-                  <>
+                  <div className="space-y-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <p className="text-xs font-semibold text-white">
-                          2. Pay Directly via {providerBrand} / UPI App or Scan QR
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          Payee: <strong className="text-slate-200">{manualConfig.payeeName}</strong> · UPI:{' '}
-                          <span className="font-mono text-sky-300">{upiId}</span>
+                        <p className="text-sm font-semibold text-white">1. Pay directly in your UPI app</p>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          To <span className="text-slate-200 font-medium">{manualConfig.payeeName}</span> · Amount pre-filled
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setZoomedQrOpen(true)}
-                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-sky-200 flex items-center gap-1 shrink-0"
+                        onClick={() => setShowQrPanel((s) => !s)}
+                        className="text-xs font-medium text-violet-300 hover:text-white whitespace-nowrap shrink-0"
                       >
-                        <Maximize2 className="w-3 h-3" /> Full QR
+                        {showQrPanel ? 'Hide QR' : 'Show QR'}
                       </button>
                     </div>
 
-                    {upiDeepLink && (
-                      <a
-                        href={upiDeepLink}
-                        data-testid="direct-upi-intent-btn"
-                        className="w-full min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-amber-400 via-orange-400 to-pink-500 text-slate-950 text-xs font-bold flex items-center justify-center gap-2 hover:opacity-95 shadow-md"
-                      >
-                        <ArrowUpRight className="w-4 h-4" />
-                        Pay ₹{selectedPlan.priceInr} Directly in {providerBrand} / UPI App
-                      </a>
+                    {upiLinks && (
+                      <>
+                        <a
+                          href={upiLinks.any}
+                          data-testid="direct-upi-intent-btn"
+                          onClick={() => setLaunchedUpiApp('your UPI app')}
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.98] transition-all shadow-lg shadow-violet-950/50"
+                        >
+                          Open UPI App &amp; Pay ₹{payableAmount}
+                          <ArrowUpRight className="w-4 h-4" />
+                        </a>
+
+                        <div className="grid grid-cols-4 gap-2">
+                          {appButtons.map((app) => (
+                            <a
+                              key={app.id}
+                              href={app.href}
+                              data-testid={`direct-upi-${app.id}-btn`}
+                              onClick={() => setLaunchedUpiApp(app.label)}
+                              className="min-h-[60px] px-1.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] flex flex-col items-center justify-center gap-1 transition-colors active:scale-[0.97]"
+                            >
+                              <span
+                                className={`w-7 h-7 rounded-lg border text-[11px] font-bold flex items-center justify-center ${app.accent}`}
+                              >
+                                {app.monogram}
+                              </span>
+                              <span className="text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                {app.label}
+                              </span>
+                            </a>
+                          ))}
+                        </div>
+                      </>
                     )}
 
-                    {isDefaultPaytmQr && (manualConfig.qrAlternateUrl || OFFICIAL_PAYTM_QR_SLIP) && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setQrViewMode('primary')}
-                          className={`flex-1 h-8 rounded-xl text-[11px] font-semibold border transition-colors ${
-                            qrViewMode === 'primary'
-                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
-                              : 'bg-[#141028] border-white/10 text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          Square Paytm QR
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setQrViewMode('alternate')}
-                          className={`flex-1 h-8 rounded-xl text-[11px] font-semibold border transition-colors ${
-                            qrViewMode === 'alternate'
-                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
-                              : 'bg-[#141028] border-white/10 text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          Full Paytm Card
-                        </button>
+                    {launchedUpiApp && (
+                      <div
+                        role="status"
+                        className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-xs text-emerald-100 leading-relaxed"
+                      >
+                        Opening <strong>{launchedUpiApp}</strong> for <strong>₹{payableAmount}</strong>. Complete the payment, then come back and paste your <strong>12-digit UTR number</strong> below to activate {selectedPlan.name}.
                       </div>
                     )}
 
-                    <div className="mx-auto w-full max-w-[260px] rounded-2xl overflow-hidden bg-white p-2 border-2 border-sky-400/40 shadow-lg">
-                      <img
-                        src={
-                          isDefaultPaytmQr && qrViewMode === 'alternate'
-                            ? manualConfig.qrAlternateUrl || OFFICIAL_PAYTM_QR_SLIP
-                            : manualConfig.qrImageUrl || OFFICIAL_PAYTM_QR_SQUARE
-                        }
-                        alt={`Official VIBE TRIBE ${providerBrand} QR Code - ${manualConfig.payeeName}`}
-                        className="w-full max-h-72 object-contain mx-auto rounded-xl"
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#141028] border border-white/10 text-xs">
+                    {/* Compact Copy UPI ID row */}
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
                       <div className="min-w-0">
-                        <p className="text-[10px] text-slate-400">Official {providerBrand} UPI ID</p>
-                        <p className="font-mono font-semibold text-sky-300 truncate">{upiId}</p>
+                        <p className="text-[10px] text-slate-400">{providerBrand} UPI ID</p>
+                        <p className="font-mono text-xs font-semibold text-white truncate">{upiId}</p>
                       </div>
                       <button
                         type="button"
                         onClick={handleCopyUpiId}
-                        className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-[11px] font-semibold text-sky-200 flex items-center gap-1 shrink-0"
+                        className="min-h-[36px] px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-semibold text-white flex items-center gap-1.5 shrink-0 whitespace-nowrap"
                       >
-                        {copiedUpi ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copiedUpi ? 'Copied' : 'Copy UPI'}
+                        {copiedUpi ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedUpi ? 'Copied' : 'Copy ID'}
                       </button>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {supportedMethods.map((m) => (
-                        <span
-                          key={m}
-                          className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] text-slate-300"
-                        >
-                          {m}
-                        </span>
-                      ))}
-                    </div>
-                  </>
+                    {showQrPanel && (
+                      <div className="pt-1 space-y-2.5">
+                        {isDefaultPaytmQr && (manualConfig.qrAlternateUrl || OFFICIAL_PAYTM_QR_SLIP) && (
+                          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.04]">
+                            <button
+                              type="button"
+                              onClick={() => setQrViewMode('primary')}
+                              className={`h-8 rounded-lg text-[11px] font-semibold transition-colors ${
+                                qrViewMode === 'primary'
+                                  ? 'bg-white text-slate-950'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              Square QR
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQrViewMode('alternate')}
+                              className={`h-8 rounded-lg text-[11px] font-semibold transition-colors ${
+                                qrViewMode === 'alternate'
+                                  ? 'bg-white text-slate-950'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              Full Paytm Card
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="relative mx-auto w-full max-w-[220px] rounded-2xl overflow-hidden bg-white p-2 shadow-lg">
+                          <img
+                            src={
+                              isDefaultPaytmQr && qrViewMode === 'alternate'
+                                ? manualConfig.qrAlternateUrl || OFFICIAL_PAYTM_QR_SLIP
+                                : manualConfig.qrImageUrl || OFFICIAL_PAYTM_QR_SQUARE
+                            }
+                            alt={`Official VIBE TRIBE ${providerBrand} QR Code - ${manualConfig.payeeName}`}
+                            className="w-full max-h-56 object-contain mx-auto rounded-lg"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setZoomedQrOpen(true)}
+                            className="text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1"
+                          >
+                            <Maximize2 className="w-3 h-3" /> Enlarge QR to scan
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Supported methods as quiet text metadata */}
+                    <p className="text-[11px] text-slate-500 text-center">
+                      {supportedMethods.join(' · ')}
+                    </p>
+                  </div>
                 );
               })()}
-            </div>
 
-            {/* Step 3: Submit UTR & Optional Screenshot */}
-            <div className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 space-y-3">
-              <p className="text-xs font-semibold text-white">
-                3. Enter UTR Number &amp; Optional Screenshot After Payment
-              </p>
+              {/* Hidden/Editable Exact Amount confirmation */}
+              <div className="pt-4 border-t border-white/[0.08] space-y-3">
+                <p className="text-sm font-semibold text-white">2. Confirm your payment details</p>
+
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <label htmlFor="paytm-amount-inr" className="text-slate-300">
+                    Paid Amount (₹)
+                  </label>
+                  <div className="flex items-center gap-1.5 w-32">
+                    <span className="text-slate-400 font-semibold">₹</span>
+                    <input
+                      id="paytm-amount-inr"
+                      type="number"
+                      min={1}
+                      required
+                      value={enteredAmountInr}
+                      onChange={(e) => setEnteredAmountInr(e.target.value)}
+                      placeholder={String(selectedPlan.priceInr)}
+                      className="w-full h-10 px-3 rounded-xl bg-white/[0.04] border border-white/10 text-sm font-bold text-white tabular-nums text-right focus:outline-none focus:border-violet-400/60"
+                    />
+                  </div>
+                </div>
+                {Number(enteredAmountInr) !== selectedPlan.priceInr && enteredAmountInr !== '' && (
+                  <p className="text-[11px] text-amber-300">
+                    Amount must match the selected {selectedPlan.name} plan price (₹{selectedPlan.priceInr}).
+                  </p>
+                )}
 
               <div>
                 <label htmlFor="paytm-utr-input" className="block text-[11px] text-slate-300 mb-1">
@@ -1559,11 +1632,14 @@ export function PremiumStore({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2.5">
+            <div className="flex gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => setSelectedPlan(null)}
-                className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-slate-200"
+                onClick={() => {
+                  setSelectedPlan(null);
+                  setLaunchedUpiApp(null);
+                }}
+                className="min-h-[48px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-slate-200 transition-colors"
               >
                 Cancel
               </button>
@@ -1571,11 +1647,11 @@ export function PremiumStore({
                 type="submit"
                 data-testid="submit-payment-proof-btn"
                 disabled={processingCheckout || uploadingScreenshot}
-                className="flex-1 min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-60"
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white flex items-center justify-center gap-2 shadow-lg shadow-violet-950/50 hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-60"
               >
                 {processingCheckout ? (
                   <>
-                    <Clock className="w-4 h-4 animate-spin" /> Detecting &amp; Verifying...
+                    <Clock className="w-4 h-4 animate-spin" /> Verifying...
                   </>
                 ) : (
                   <>
@@ -1583,6 +1659,7 @@ export function PremiumStore({
                   </>
                 )}
               </button>
+            </div>
             </div>
           </form>
         </div>

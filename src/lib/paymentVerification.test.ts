@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildUpiAppDeepLinks,
   buildUpiDeepLink,
   detectUpiProviderBrand,
   doesGatewayPaymentMatchOrder,
@@ -127,6 +128,21 @@ test('buildUpiDeepLink and detectUpiProviderBrand support FamPay and standard UP
   assert.ok(link.includes('pa=sudip%40fam'));
   assert.ok(link.includes('am=49.00'));
   assert.equal(buildUpiDeepLink({ upiId: 'javascript:alert(1)', amountInr: 49 }), '');
+
+  const appLinks = buildUpiAppDeepLinks({
+    upiId: 'sudip0007@ptyes',
+    payeeName: 'Sudip Dutta',
+    amountInr: 49,
+    note: 'VIBE TRIBE Pro',
+  });
+  assert.ok(appLinks);
+  assert.ok(appLinks.any.startsWith('upi://pay?'));
+  assert.ok(appLinks.gpay.startsWith('tez://upi/pay?'));
+  assert.ok(appLinks.phonepe.startsWith('phonepe://pay?'));
+  assert.ok(appLinks.paytm.startsWith('paytmmp://pay?'));
+  assert.ok(appLinks.bhim.startsWith('bhim://upi/pay?'));
+  assert.ok(appLinks.phonepe.includes('am=49.00'));
+  assert.equal(buildUpiAppDeepLinks({ upiId: 'not-a-upi', amountInr: 49 }), null);
 });
 
 test('doesVerifiedBankCreditMatchTransaction approves only exact UTR and exact plan amount', () => {

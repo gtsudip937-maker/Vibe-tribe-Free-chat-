@@ -801,14 +801,14 @@ export function CreateStoryModal({
               onClick={() => photoInputRef.current?.click()}
               className="h-9 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-violet-200 flex items-center justify-center gap-1.5"
             >
-              <ImagePlus className="w-3.5 h-3.5" /> Phone Photos
+              <ImagePlus className="w-3.5 h-3.5" /> Gallery Photos
             </button>
             <button
               type="button"
               onClick={() => videoInputRef.current?.click()}
               className="h-9 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-pink-200 flex items-center justify-center gap-1.5"
             >
-              <Film className="w-3.5 h-3.5" /> Phone Videos
+              <Film className="w-3.5 h-3.5" /> Gallery Videos
             </button>
           </div>
         </div>

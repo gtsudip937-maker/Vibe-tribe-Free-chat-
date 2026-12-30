@@ -6,7 +6,7 @@ on:
       app_url:
         description: 'VIBE TRIBE Website URL'
         required: true
-        default: 'https://vibetribeofficial.in/?autostart=1'
+        default: 'https://vibe-tribe-r8sa.onrender.com/?autostart=1'
       package_id:
         description: 'Android Package ID (VibeTribeOfficial)'
         required: true
@@ -48,13 +48,14 @@ jobs:
         run: |
           APP_URL="${{ inputs.app_url }}"
           if [ -z "$APP_URL" ]; then
-            APP_URL="https://vibetribeofficial.in/?autostart=1"
+            APP_URL="https://vibe-tribe-r8sa.onrender.com/?autostart=1"
           fi
           PKG_ID="${{ inputs.package_id }}"
           if [ -z "$PKG_ID" ]; then
             PKG_ID="com.VibeTribeOfficial.app"
           fi
-          gradle assembleDebug \
+          echo "Building VIBE TRIBE APK for URL: $APP_URL (Package: $PKG_ID)"
+          gradle assembleDebug --no-daemon --stacktrace \
             -PVIBE_TRIBE_URL="$APP_URL" \
             -PVIBE_TRIBE_APP_ID="$PKG_ID"
 
@@ -62,7 +63,9 @@ jobs:
         run: |
           mkdir -p apk-release
           APK_PATH=$(find android-apk/app/build/outputs/apk/debug -name '*.apk' | head -n 1)
+          test -n "$APK_PATH"
           cp "$APK_PATH" apk-release/VIBE-TRIBE.apk
+          ls -lh apk-release/VIBE-TRIBE.apk
 
       - name: Upload VIBE TRIBE APK Artifact
         uses: actions/upload-artifact@v4
@@ -75,10 +78,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          APP_URL="${{ inputs.app_url }}"
+          if [ -z "$APP_URL" ]; then
+            APP_URL="https://vibe-tribe-r8sa.onrender.com/?autostart=1"
+          fi
           if gh release view latest-apk >/dev/null 2>&1; then
             gh release upload latest-apk apk-release/VIBE-TRIBE.apk --clobber
           else
             gh release create latest-apk apk-release/VIBE-TRIBE.apk \
               --title "VIBE TRIBE Android APK (Latest)" \
-              --notes "Public direct download APK for VIBE TRIBE (https://vibetribeofficial.in)."
+              --notes "Direct download APK for VIBE TRIBE ($APP_URL)."
           fi
