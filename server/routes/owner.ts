@@ -34,6 +34,18 @@ import {
 import { parseBankCreditAlert } from '../../src/lib/paymentVerification.ts';
 import { getSupportSettings } from './social.ts';
 import {
+  SmsDeliveryError,
+  getSmsDeliveryStatus,
+  sendRealSmsOtp,
+} from '../smsOtpService.ts';
+import {
+  maskPhoneNumber,
+  normalizeFast2SmsRoute,
+  normalizePhoneE164,
+  validateSmsWebhookUrl,
+} from '../../src/lib/smsOtp.ts';
+import { generateNumericOtp } from '../../src/lib/otpPolicy.ts';
+import {
   getEmailDeliveryStatus,
   resetEmailTransportCache,
   sendRealEmailOtp,
@@ -130,12 +142,16 @@ ownerRouter.get('/overview', (_req, res) => {
     reports: db
       .prepare(
         `SELECT r.*,
-           ru.username AS reporter_username, ru.display_name AS reporter_name,
-           tu.username AS target_username, tu.display_name AS target_name
+           ru.username AS reporter_username, ru.display_name AS reporter_name, ru.avatar_url AS reporter_avatar_url,
+           tu.username AS target_username, tu.display_name AS target_name, tu.avatar_url AS target_avatar_url,
+           tu.status AS target_status, tu.suspended_until AS target_suspended_until, tu.role AS target_role,
+           (SELECT COUNT(*) FROM reports r2 WHERE r2.target_user_id = r.target_user_id) AS target_total_reports,
+           (SELECT COUNT(*) FROM reports r3 WHERE r3.target_user_id = r.target_user_id AND r3.status = 'open') AS target_open_reports
          FROM reports r
          JOIN users ru ON ru.id = r.reporter_id
          JOIN users tu ON tu.id = r.target_user_id
-         ORDER BY r.created_at DESC LIMIT 100`
+         ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END, r.created_at DESC
+         LIMIT 200`
       )
       .all(),
     transactions: db
@@ -152,6 +168,7 @@ ownerRouter.get('/overview', (_req, res) => {
     autoVerifyStatus: getPaymentAutoVerifyStatus(),
     supportSettings: getSupportSettings(),
     emailSettings: getEmailDeliveryStatus(),
+    smsSettings: getSmsDeliveryStatus(),
     serverConfig: {
       ...getServerDeploymentConfig(),
       nodeEnv: process.env.NODE_ENV || 'development',
@@ -665,6 +682,185 @@ ownerRouter.get('/email-settings', (_req: AuthedRequest, res) => {
   res.json({ emailSettings: getEmailDeliveryStatus() });
 });
 
+ownerRouter.get('/sms-settings', (_req: AuthedRequest, res) => {
+  res.json({ smsSettings: getSmsDeliveryStatus() });
+});
+
+ownerRouter.put('/sms-settings', (req: AuthedRequest, res) => {
+  const {
+    fast2smsApiKey,
+    fast2smsRoute,
+    fast2smsSenderId,
+    fast2smsDltMessageId,
+    twilioAccountSid,
+    twilioAuthToken,
+    twilioFromNumber,
+    msg91AuthKey,
+    msg91TemplateId,
+    twofactorApiKey,
+    webhookUrl,
+    webhookSecret,
+    clearCredentials,
+  } = (req.body || {}) as {
+    fast2smsApiKey?: string;
+    fast2smsRoute?: string;
+    fast2smsSenderId?: string;
+    fast2smsDltMessageId?: string;
+    twilioAccountSid?: string;
+    twilioAuthToken?: string;
+    twilioFromNumber?: string;
+    msg91AuthKey?: string;
+    msg91TemplateId?: string;
+    twofactorApiKey?: string;
+    webhookUrl?: string;
+    webhookSecret?: string;
+    clearCredentials?: boolean;
+  };
+
+  if (clearCredentials) {
+    db.prepare("DELETE FROM sms_settings WHERE id = 'default'").run();
+    logAdminAction(req.user!.id, 'clear_sms_settings', 'sms_settings', 'default', 'Cleared Owner SMS OTP settings');
+    res.json({ smsSettings: getSmsDeliveryStatus() });
+    return;
+  }
+
+  const webhookCheck = validateSmsWebhookUrl(webhookUrl);
+  if (!webhookCheck.ok) {
+    res.status(400).json({ error: webhookCheck.error });
+    return;
+  }
+
+  const existing = db
+    .prepare(
+      `SELECT twilio_account_sid, twilio_auth_token_enc, twilio_from_number,
+              fast2sms_api_key_enc, fast2sms_route, fast2sms_sender_id, fast2sms_dlt_message_id,
+              msg91_auth_key_enc, msg91_template_id,
+              twofactor_api_key_enc, webhook_url, webhook_secret_enc
+       FROM sms_settings WHERE id = 'default'`
+    )
+    .get() as
+    | {
+        twilio_account_sid: string;
+        twilio_auth_token_enc: string;
+        twilio_from_number: string;
+        fast2sms_api_key_enc: string;
+        fast2sms_route?: string;
+        fast2sms_sender_id?: string;
+        fast2sms_dlt_message_id?: string;
+        msg91_auth_key_enc: string;
+        msg91_template_id: string;
+        twofactor_api_key_enc: string;
+        webhook_url: string;
+        webhook_secret_enc: string;
+      }
+    | undefined;
+
+  const nextFast2SmsEnc = fast2smsApiKey?.trim()
+    ? encryptSecret(fast2smsApiKey.trim())
+    : existing?.fast2sms_api_key_enc || '';
+  const nextFast2SmsRoute =
+    fast2smsRoute !== undefined
+      ? normalizeFast2SmsRoute(fast2smsRoute)
+      : normalizeFast2SmsRoute(existing?.fast2sms_route);
+  const nextFast2SmsSenderId =
+    fast2smsSenderId !== undefined
+      ? fast2smsSenderId.trim().slice(0, 11)
+      : existing?.fast2sms_sender_id || '';
+  const nextFast2SmsDltMessageId =
+    fast2smsDltMessageId !== undefined
+      ? fast2smsDltMessageId.trim().slice(0, 64)
+      : existing?.fast2sms_dlt_message_id || '';
+  const nextTwilioSid =
+    twilioAccountSid !== undefined ? twilioAccountSid.trim() : existing?.twilio_account_sid || '';
+  const nextTwilioTokenEnc = twilioAuthToken?.trim()
+    ? encryptSecret(twilioAuthToken.trim())
+    : existing?.twilio_auth_token_enc || '';
+  const nextTwilioFrom =
+    twilioFromNumber !== undefined ? twilioFromNumber.trim() : existing?.twilio_from_number || '';
+  const nextMsg91KeyEnc = msg91AuthKey?.trim()
+    ? encryptSecret(msg91AuthKey.trim())
+    : existing?.msg91_auth_key_enc || '';
+  const nextMsg91Tpl =
+    msg91TemplateId !== undefined ? msg91TemplateId.trim() : existing?.msg91_template_id || '';
+  const nextTwoFactorEnc = twofactorApiKey?.trim()
+    ? encryptSecret(twofactorApiKey.trim())
+    : existing?.twofactor_api_key_enc || '';
+  const nextWebhookUrl = webhookUrl !== undefined ? webhookCheck.url : existing?.webhook_url || '';
+  const nextWebhookSecretEnc = webhookSecret?.trim()
+    ? encryptSecret(webhookSecret.trim())
+    : existing?.webhook_secret_enc || '';
+
+  db.prepare(
+    `INSERT INTO sms_settings (
+       id, twilio_account_sid, twilio_auth_token_enc, twilio_from_number,
+       fast2sms_api_key_enc, fast2sms_route, fast2sms_sender_id, fast2sms_dlt_message_id,
+       msg91_auth_key_enc, msg91_template_id,
+       twofactor_api_key_enc, webhook_url, webhook_secret_enc, updated_at
+     ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       twilio_account_sid = excluded.twilio_account_sid,
+       twilio_auth_token_enc = excluded.twilio_auth_token_enc,
+       twilio_from_number = excluded.twilio_from_number,
+       fast2sms_api_key_enc = excluded.fast2sms_api_key_enc,
+       fast2sms_route = excluded.fast2sms_route,
+       fast2sms_sender_id = excluded.fast2sms_sender_id,
+       fast2sms_dlt_message_id = excluded.fast2sms_dlt_message_id,
+       msg91_auth_key_enc = excluded.msg91_auth_key_enc,
+       msg91_template_id = excluded.msg91_template_id,
+       twofactor_api_key_enc = excluded.twofactor_api_key_enc,
+       webhook_url = excluded.webhook_url,
+       webhook_secret_enc = excluded.webhook_secret_enc,
+       updated_at = excluded.updated_at`
+  ).run(
+    nextTwilioSid,
+    nextTwilioTokenEnc,
+    nextTwilioFrom,
+    nextFast2SmsEnc,
+    nextFast2SmsRoute,
+    nextFast2SmsSenderId,
+    nextFast2SmsDltMessageId,
+    nextMsg91KeyEnc,
+    nextMsg91Tpl,
+    nextTwoFactorEnc,
+    nextWebhookUrl,
+    nextWebhookSecretEnc,
+    Date.now()
+  );
+
+  logAdminAction(req.user!.id, 'update_sms_settings', 'sms_settings', 'default', 'Updated Phone SMS OTP provider settings');
+  res.json({ smsSettings: getSmsDeliveryStatus() });
+});
+
+ownerRouter.post('/sms-settings/test', async (req: AuthedRequest, res) => {
+  const { phoneNumber, countryCode } = (req.body || {}) as {
+    phoneNumber?: string;
+    countryCode?: string;
+  };
+  const phoneE164 = normalizePhoneE164(countryCode || '+91', phoneNumber || '');
+  if (!phoneE164) {
+    res.status(400).json({ error: 'Enter a valid mobile number to test SMS OTP delivery.' });
+    return;
+  }
+  try {
+    const code = generateNumericOtp();
+    const result = await sendRealSmsOtp(phoneE164, code, 'test');
+    logAdminAction(
+      req.user!.id,
+      'test_sms_otp',
+      'sms_settings',
+      'default',
+      `Sent test SMS OTP via ${result.provider} to ${maskPhoneNumber(phoneE164)}`
+    );
+    res.json({ ok: true, provider: result.provider, sentTo: maskPhoneNumber(phoneE164) });
+  } catch (err) {
+    if (err instanceof SmsDeliveryError) {
+      res.status(err.httpStatus).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: err instanceof Error ? err.message : 'SMS test failed.' });
+  }
+});
+
 ownerRouter.put('/email-settings', async (req: AuthedRequest, res) => {
   const {
     brevoApiKey,
@@ -1112,6 +1308,7 @@ ownerRouter.post('/users/:id/action', (req: AuthedRequest, res) => {
 
   if (action === 'suspend') {
     db.prepare("UPDATE users SET status = 'suspended', suspended_until = NULL WHERE id = ?").run(targetId);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
     createNotification(
       targetId,
       req.user!.id,
@@ -1121,25 +1318,48 @@ ownerRouter.post('/users/:id/action', (req: AuthedRequest, res) => {
     );
     logAdminAction(req.user!.id, 'suspend_user', 'user', targetId, `Suspended ${target.display_name}`);
   } else if (action === 'temp_block') {
-    const durationMs = Math.max(1, Number(hours || 24)) * 60 * 60 * 1000;
+    const safeHours = Math.max(1, Math.min(24 * 365, Number(hours || 24)));
+    const durationMs = safeHours * 60 * 60 * 1000;
     const until = Date.now() + durationMs;
     db.prepare("UPDATE users SET status = 'temp_blocked', suspended_until = ? WHERE id = ?").run(
       until,
       targetId
+    );
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+    createNotification(
+      targetId,
+      req.user!.id,
+      'suspension',
+      'Account Temporarily Suspended',
+      `Your account has been temporarily suspended for ${safeHours} hour(s) by moderation.`
     );
     logAdminAction(
       req.user!.id,
       'temp_block_user',
       'user',
       targetId,
-      `Temporarily blocked ${target.display_name} for ${hours || 24}h`
+      `Temporarily blocked ${target.display_name} for ${safeHours}h`
     );
   } else if (action === 'ban') {
     db.prepare("UPDATE users SET status = 'banned', suspended_until = NULL WHERE id = ?").run(targetId);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+    createNotification(
+      targetId,
+      req.user!.id,
+      'suspension',
+      'Account Banned',
+      'Your account has been permanently banned for violating community guidelines.'
+    );
     logAdminAction(req.user!.id, 'ban_user', 'user', targetId, `Permanently banned ${target.display_name}`);
   } else if (action === 'unblock') {
     db.prepare("UPDATE users SET status = 'active', suspended_until = NULL WHERE id = ?").run(targetId);
+    createNotification(
+      targetId,
+      req.user!.id,
+      'moderation_warning',
+      'Account Restored',
+      'Your account has been restored by platform moderation.'
+    );
     logAdminAction(req.user!.id, 'unblock_user', 'user', targetId, `Unblocked ${target.display_name}`);
   } else {
     res.status(400).json({ error: 'Invalid moderation action.' });
@@ -1150,12 +1370,168 @@ ownerRouter.post('/users/:id/action', (req: AuthedRequest, res) => {
 });
 
 ownerRouter.post('/reports/:id/resolve', (req: AuthedRequest, res) => {
-  const reportId = String(req.params.id);
-  const { status } = req.body as { status?: 'reviewed' | 'resolved' };
-  const safeStatus = status === 'reviewed' ? 'reviewed' : 'resolved';
-  db.prepare('UPDATE reports SET status = ? WHERE id = ?').run(safeStatus, reportId);
-  logAdminAction(req.user!.id, 'review_report', 'report', reportId, `Marked report ${safeStatus}`);
-  res.json({ ok: true });
+  const reportId = String(req.params.id || '').trim();
+  const { status, action, hours, adminNote } = (req.body || {}) as {
+    status?: 'reviewed' | 'resolved' | 'dismissed';
+    action?: 'none' | 'warn' | 'temp_block' | 'suspend' | 'ban' | 'unblock';
+    hours?: number;
+    adminNote?: string;
+  };
+
+  const report = db
+    .prepare(
+      `SELECT r.id, r.target_user_id, r.reporter_id, r.reason, tu.username AS target_username, tu.display_name AS target_name, tu.role AS target_role
+       FROM reports r
+       JOIN users tu ON tu.id = r.target_user_id
+       WHERE r.id = ?`
+    )
+    .get(reportId) as
+    | {
+        id: string;
+        target_user_id: string;
+        reporter_id: string;
+        reason: string;
+        target_username: string;
+        target_name: string;
+        target_role: string;
+      }
+    | undefined;
+
+  if (!report) {
+    res.status(404).json({ error: 'Report not found.' });
+    return;
+  }
+
+  const safeAction =
+    action && ['none', 'warn', 'temp_block', 'suspend', 'ban', 'unblock'].includes(action)
+      ? action
+      : 'none';
+
+  const safeStatus: 'reviewed' | 'resolved' | 'dismissed' =
+    status === 'reviewed' || status === 'dismissed' ? status : 'resolved';
+  const cleanNote = typeof adminNote === 'string' ? adminNote.trim().slice(0, 400) : '';
+
+  if (safeAction !== 'none') {
+    if (report.target_user_id === req.user!.id || report.target_role === 'owner') {
+      res.status(400).json({ error: 'Cannot run moderation action on the Owner account.' });
+      return;
+    }
+
+    if (safeAction === 'warn') {
+      createNotification(
+        report.target_user_id,
+        req.user!.id,
+        'moderation_warning',
+        'Moderation Warning',
+        cleanNote
+          ? `Admin warning: ${cleanNote}`
+          : 'You received an official warning from VIBE TRIBE moderation. Repeated reports can lead to suspension or ban.',
+        { reportId }
+      );
+      logAdminAction(
+        req.user!.id,
+        'warn_user',
+        'user',
+        report.target_user_id,
+        `Warned @${report.target_username} from report ${reportId}`
+      );
+    } else if (safeAction === 'temp_block') {
+      const safeHours = Math.max(1, Math.min(24 * 365, Number(hours || 24)));
+      const until = Date.now() + safeHours * 60 * 60 * 1000;
+      db.prepare("UPDATE users SET status = 'temp_blocked', suspended_until = ? WHERE id = ?").run(
+        until,
+        report.target_user_id
+      );
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(report.target_user_id);
+      createNotification(
+        report.target_user_id,
+        req.user!.id,
+        'suspension',
+        'Account Temporarily Suspended',
+        `Your account was suspended for ${safeHours} hour(s) after moderation review.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        { reportId }
+      );
+      logAdminAction(
+        req.user!.id,
+        'temp_block_user',
+        'user',
+        report.target_user_id,
+        `Suspended @${report.target_username} for ${safeHours}h from report ${reportId}`
+      );
+    } else if (safeAction === 'suspend') {
+      db.prepare("UPDATE users SET status = 'suspended', suspended_until = NULL WHERE id = ?").run(
+        report.target_user_id
+      );
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(report.target_user_id);
+      createNotification(
+        report.target_user_id,
+        req.user!.id,
+        'suspension',
+        'Account Suspended',
+        `Your account has been suspended by moderation.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        { reportId }
+      );
+      logAdminAction(
+        req.user!.id,
+        'suspend_user',
+        'user',
+        report.target_user_id,
+        `Suspended @${report.target_username} from report ${reportId}`
+      );
+    } else if (safeAction === 'ban') {
+      db.prepare("UPDATE users SET status = 'banned', suspended_until = NULL WHERE id = ?").run(
+        report.target_user_id
+      );
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(report.target_user_id);
+      createNotification(
+        report.target_user_id,
+        req.user!.id,
+        'suspension',
+        'Account Banned',
+        `Your account has been permanently banned for violating community guidelines.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+        { reportId }
+      );
+      logAdminAction(
+        req.user!.id,
+        'ban_user',
+        'user',
+        report.target_user_id,
+        `Permanently banned @${report.target_username} from report ${reportId}`
+      );
+    } else if (safeAction === 'unblock') {
+      db.prepare("UPDATE users SET status = 'active', suspended_until = NULL WHERE id = ?").run(
+        report.target_user_id
+      );
+      createNotification(
+        report.target_user_id,
+        req.user!.id,
+        'moderation_warning',
+        'Account Restored',
+        'Your account has been restored by platform moderation.',
+        { reportId }
+      );
+      logAdminAction(
+        req.user!.id,
+        'unblock_user',
+        'user',
+        report.target_user_id,
+        `Restored @${report.target_username} from report ${reportId}`
+      );
+    }
+  }
+
+  db.prepare(
+    'UPDATE reports SET status = ?, resolution_action = ?, admin_note = ?, reviewed_at = ? WHERE id = ?'
+  ).run(safeStatus, safeAction === 'none' ? '' : safeAction, cleanNote, Date.now(), reportId);
+
+  logAdminAction(
+    req.user!.id,
+    'review_report',
+    'report',
+    reportId,
+    `Marked report ${safeStatus}${safeAction !== 'none' ? ` (${safeAction})` : ''}`
+  );
+  res.json({ ok: true, status: safeStatus, action: safeAction });
 });
 
 ownerRouter.post('/communities', (req: AuthedRequest, res) => {

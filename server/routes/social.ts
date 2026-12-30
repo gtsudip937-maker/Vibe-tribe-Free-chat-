@@ -23,6 +23,7 @@ import { sanitizeSocialBindings } from '../../src/lib/socialBindings.ts';
 import { sanitizeSongMetadata } from '../../src/lib/music.ts';
 import { parseStoredUserTags } from '../../src/lib/mentions.ts';
 import { validateCustomNickname } from '../../src/lib/nicknames.ts';
+import { rankSuggestedFollowers } from '../../src/lib/suggestedFollowers.ts';
 import {
   PROMO_REEL_MIN_FOLLOWERS,
   canCreatePromotionReel,
@@ -30,6 +31,12 @@ import {
   validatePromotionLink,
 } from '../../src/lib/promoReels.ts';
 import { getUserActivityHistory, recordUserActivity } from '../activityUtils.ts';
+import {
+  buildAdminReportNotificationCopy,
+  buildReportedUserNotificationCopy,
+  sanitizeReportDetails,
+  validateReportSubmission,
+} from '../../src/lib/reporting.ts';
 
 export const socialRouter = Router();
 
@@ -713,7 +720,7 @@ socialRouter.get('/posts/:id/comments', optionalAuth, (req: AuthedRequest, res) 
 
   const rows = db
     .prepare(
-      `SELECT c.id, c.post_id, c.user_id, c.text, c.is_pinned, c.created_at,
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.is_pinned, COALESCE(c.parent_comment_id, '') AS parent_comment_id, c.created_at,
               u.username, u.display_name, u.custom_nickname, u.avatar_url, u.vip_badge, u.profile_frame, u.is_premium, u.premium_expires_at
        FROM post_comments c
        JOIN users u ON u.id = c.user_id
@@ -727,6 +734,7 @@ socialRouter.get('/posts/:id/comments', optionalAuth, (req: AuthedRequest, res) 
     user_id: string;
     text: string;
     is_pinned: number;
+    parent_comment_id: string;
     created_at: number;
     username: string;
     display_name: string;
@@ -746,6 +754,7 @@ socialRouter.get('/posts/:id/comments', optionalAuth, (req: AuthedRequest, res) 
       userId: r.user_id,
       text: r.text,
       isPinned: Boolean(r.is_pinned),
+      parentCommentId: r.parent_comment_id || '',
       createdAt: r.created_at,
       author: {
         id: r.user_id,
@@ -765,7 +774,7 @@ socialRouter.get('/posts/:id/comments', optionalAuth, (req: AuthedRequest, res) 
 socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
   const postId = String(req.params.id);
   const user = req.user!;
-  const { text } = req.body as { text?: string };
+  const { text, parentCommentId } = req.body as { text?: string; parentCommentId?: string };
   const cleanText = (text || '').trim().slice(0, 500);
   if (!cleanText) {
     res.status(400).json({ error: 'Write a comment before posting.' });
@@ -791,12 +800,18 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
     return;
   }
 
+  const cleanParentId = typeof parentCommentId === 'string' ? parentCommentId.trim() : '';
+  const validParentId =
+    cleanParentId && db.prepare('SELECT id FROM post_comments WHERE id = ? AND post_id = ?').get(cleanParentId, postId)
+      ? cleanParentId
+      : '';
+
   const isReel = Boolean(post.is_reel || post.media_type === 'video');
   const id = `cmt_${crypto.randomUUID()}`;
   const now = Date.now();
   db.prepare(
-    'INSERT INTO post_comments (id, post_id, user_id, text, is_pinned, created_at) VALUES (?, ?, ?, ?, 0, ?)'
-  ).run(id, postId, user.id, cleanText, now);
+    'INSERT INTO post_comments (id, post_id, user_id, text, is_pinned, parent_comment_id, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
+  ).run(id, postId, user.id, cleanText, validParentId, now);
   db.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').run(postId);
   recordUserActivity({
     userId: user.id,
@@ -845,6 +860,7 @@ socialRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) 
       userId: user.id,
       text: cleanText,
       isPinned: false,
+      parentCommentId: validParentId,
       createdAt: now,
       author: {
         id: user.id,
@@ -1768,18 +1784,120 @@ socialRouter.post('/users/:id/block', requireAuth, (req: AuthedRequest, res) => 
 
 socialRouter.post('/users/:id/report', requireAuth, (req: AuthedRequest, res) => {
   const reporterId = req.user!.id;
-  const targetId = String(req.params.id);
-  const { reason, details } = req.body as { reason?: string; details?: string };
-  if (!reason) {
-    res.status(400).json({ error: 'Report reason is required.' });
+  const targetId = String(req.params.id || '').trim();
+  const { reason, details } = (req.body || {}) as { reason?: unknown; details?: unknown };
+
+  const validation = validateReportSubmission({
+    reporterId,
+    targetUserId: targetId,
+    reason,
+  });
+  if (!validation.ok) {
+    res.status(validation.status).json({ error: validation.error });
     return;
   }
 
+  const targetUser = db
+    .prepare('SELECT id, username, display_name, role, status FROM users WHERE id = ?')
+    .get(targetId) as
+    | { id: string; username: string; display_name: string; role: string; status: string }
+    | undefined;
+  if (!targetUser) {
+    res.status(404).json({ error: 'Reported user account was not found.' });
+    return;
+  }
+
+  const now = Date.now();
+  const duplicateCutoff = now - 24 * 60 * 60 * 1000;
+  const existingOpen = db
+    .prepare(
+      "SELECT id FROM reports WHERE reporter_id = ? AND target_user_id = ? AND status = 'open' AND created_at >= ? LIMIT 1"
+    )
+    .get(reporterId, targetId, duplicateCutoff) as { id: string } | undefined;
+  if (existingOpen) {
+    res.status(409).json({
+      error: 'You already have an open report for this user. Our admin team is reviewing it.',
+    });
+    return;
+  }
+
+  const reporterRow = db
+    .prepare('SELECT id, username, display_name FROM users WHERE id = ?')
+    .get(reporterId) as { id: string; username: string; display_name: string } | undefined;
+  const reporterUsername = reporterRow?.username || req.user!.username || 'user';
+
+  const cleanDetails = sanitizeReportDetails(details);
+  const reportId = `rep_${crypto.randomUUID()}`;
+  const reasonLabel = validation.reasonOption.label;
+  const reasonKey = validation.reasonOption.key;
+
   db.prepare(
     "INSERT INTO reports (id, reporter_id, target_user_id, reason, details, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)"
-  ).run(`rep_${crypto.randomUUID()}`, reporterId, targetId, reason, details || '', Date.now());
+  ).run(reportId, reporterId, targetId, reasonKey, cleanDetails, now);
 
-  res.status(201).json({ ok: true });
+  const totalRow = db
+    .prepare('SELECT COUNT(*) as c FROM reports WHERE target_user_id = ?')
+    .get(targetId) as { c: number };
+  const totalReports = Math.max(1, Number(totalRow?.c || 1));
+
+  // Notify the reported user WITH the reporter's @username as explicitly requested
+  const reportedUserNotif = buildReportedUserNotificationCopy({
+    reporterUsername,
+    reasonLabel,
+  });
+  createNotification(
+    targetId,
+    reporterId,
+    'report_received',
+    reportedUserNotif.title,
+    reportedUserNotif.body,
+    {
+      userId: reporterId,
+      actorUsername: reporterUsername,
+      reportId,
+      reason: reasonKey,
+      reasonLabel,
+    }
+  );
+
+  // Notify all Owner / Admin accounts in real time so they can review, suspend, or ban
+  const adminNotif = buildAdminReportNotificationCopy({
+    reporterUsername,
+    targetUsername: targetUser.username,
+    reasonLabel,
+    totalReports,
+  });
+  const owners = db
+    .prepare("SELECT id FROM users WHERE role = 'owner'")
+    .all() as Array<{ id: string }>;
+  for (const owner of owners) {
+    if (owner.id === reporterId && owners.length > 1) continue;
+    createNotification(
+      owner.id,
+      reporterId,
+      'admin_report',
+      adminNotif.title,
+      adminNotif.body,
+      {
+        section: 'reports',
+        reportId,
+        targetUserId: targetId,
+        targetUsername: targetUser.username,
+        actorUsername: reporterUsername,
+        reason: reasonKey,
+        reasonLabel,
+        totalReports,
+      }
+    );
+  }
+
+  res.status(201).json({
+    ok: true,
+    reportId,
+    reason: reasonKey,
+    reasonLabel,
+    totalReportsForTarget: totalReports,
+  });
 });
 
 export function getSupportSettings() {
@@ -1822,4 +1940,100 @@ socialRouter.get('/activity-history', requireAuth, (req: AuthedRequest, res) => 
 
 socialRouter.get('/support', (_req, res) => {
   res.json({ support: getSupportSettings() });
+});
+
+// Smart Instagram-style Suggested Followers (zero phone/WhatsApp exposure)
+socialRouter.get('/suggested-followers', optionalAuth, (req: AuthedRequest, res) => {
+  const viewerId = req.user?.id || null;
+  const limit = Math.min(24, Math.max(4, Number(req.query.limit) || 12));
+
+  const parseInterests = (raw?: string | null) => {
+    try {
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed) ? parsed.map((x) => String(x).trim().toLowerCase()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const myInterests = new Set<string>(
+    viewerId
+      ? parseInterests(
+          (db.prepare('SELECT interests_json FROM users WHERE id = ?').get(viewerId) as { interests_json?: string } | undefined)
+            ?.interests_json
+        )
+      : []
+  );
+
+  const myFollowingIds = new Set<string>(
+    viewerId
+      ? (db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(viewerId) as Array<{ following_id: string }>).map(
+          (r) => r.following_id
+        )
+      : []
+  );
+
+  const rows = db
+    .prepare(
+      `SELECT u.*,
+              (SELECT COUNT(*) FROM follows f WHERE f.following_id = u.id) AS followers_count,
+              (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND COALESCE(p.is_archived, 0) = 0) AS posts_count
+       FROM users u
+       WHERE u.status = 'active'
+       ORDER BY u.created_at DESC
+       LIMIT 120`
+    )
+    .all() as unknown as Array<AuthUser & { followers_count: number; posts_count: number }>;
+
+  const followingArray = Array.from(myFollowingIds);
+  const candidates = rows
+    .filter((u) => {
+      if (viewerId && u.id === viewerId) return false;
+      if (viewerId && myFollowingIds.has(u.id)) return false;
+      if (viewerId && isBlockedBetween(viewerId, u.id)) return false;
+      return true;
+    })
+    .map((u) => {
+      let mutualCount = 0;
+      if (followingArray.length > 0) {
+        const placeholders = followingArray.map(() => '?').join(',');
+        const mRow = db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM follows WHERE following_id = ? AND follower_id IN (${placeholders})`
+          )
+          .get(u.id, ...followingArray) as { c: number };
+        mutualCount = Number(mRow?.c || 0);
+      }
+      const followsMe = Boolean(
+        viewerId && db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(u.id, viewerId)
+      );
+      const userInterests = parseInterests(u.interests_json);
+      const sharedInterests = userInterests.filter((tag) => myInterests.has(tag)).length;
+      const isPremium = Boolean(u.is_premium && (!u.premium_expires_at || Number(u.premium_expires_at) > Date.now()));
+      return {
+        user: u,
+        id: u.id,
+        mutualCount,
+        sharedInterests,
+        followersCount: Number(u.followers_count || 0),
+        postsCount: Number(u.posts_count || 0),
+        isPremium,
+        followsMe,
+        createdAt: Number(u.created_at || 0),
+      };
+    });
+
+  const ranked = rankSuggestedFollowers(candidates, limit);
+  res.json({
+    suggestions: ranked.map((r) => ({
+      ...sanitizeUserPublic(r.user, false, false),
+      online: isUserOnline(r.id),
+      isFollowing: false,
+      followsMe: r.followsMe,
+      mutualCount: r.mutualCount,
+      followersCount: r.followersCount,
+      postsCount: r.postsCount,
+      suggestionReason: r.suggestionReason,
+    })),
+  });
 });

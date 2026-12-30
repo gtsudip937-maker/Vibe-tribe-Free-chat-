@@ -194,6 +194,7 @@ export default function App() {
 
   // Notifications & Chat/Call Realtime state
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [ownerInitialSection, setOwnerInitialSection] = useState<'users' | 'reports' | undefined>(undefined);
   const [notifOpen, setNotifOpen] = useState(false);
   const [chatPeerId, setChatPeerId] = useState<string | null>(() => {
     try {
@@ -937,6 +938,15 @@ export default function App() {
     meta?: Record<string, string | number | boolean>;
   }) {
     const meta = n.meta || {};
+    if (meta.section === 'reports' || n.type === 'admin_report') {
+      if (currentUser?.role === 'owner') {
+        setOwnerInitialSection('reports');
+        setActiveView('owner');
+        setNotifOpen(false);
+        setAlertBanner(null);
+        return;
+      }
+    }
     if (meta.storyId) {
       setActiveStoryId(String(meta.storyId));
       setNotifOpen(false);
@@ -2252,7 +2262,11 @@ export default function App() {
         {activeView === 'owner' && (
           <OwnerDashboard
             currentUser={currentUser}
-            onBack={() => setActiveView('profile')}
+            initialSection={ownerInitialSection}
+            onBack={() => {
+              setOwnerInitialSection(undefined);
+              setActiveView('profile');
+            }}
             onNotify={notify}
             onEmailConfigChange={(configured) => setEmailOtpConfigured(configured)}
             onApkConfigChange={(ready) => setApkDownloadReady(ready)}
@@ -2512,6 +2526,9 @@ export default function App() {
         camOff={globalCall.camOff}
         speakerOn={globalCall.speakerOn}
         facingMode={globalCall.facingMode}
+        screenSharing={globalCall.screenSharing}
+        peerScreenSharing={globalCall.peerScreenSharing}
+        screenShareSupported={globalCall.screenShareSupported}
         hasBottomNav={!hideOuterChrome}
         localVideoRef={globalCall.localVideoRef}
         remoteVideoRef={globalCall.remoteVideoRef}
@@ -2524,6 +2541,7 @@ export default function App() {
         onToggleMic={globalCall.toggleMic}
         onToggleCam={globalCall.toggleCam}
         onSwitchCamera={globalCall.switchCamera}
+        onToggleScreenShare={globalCall.toggleScreenShare}
         onToggleSpeaker={globalCall.toggleSpeaker}
       />
 

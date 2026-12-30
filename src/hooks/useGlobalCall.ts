@@ -8,8 +8,11 @@ import {
   drainPendingIceCandidates,
   enqueuePendingIceCandidate,
   formatCallMediaErrorMessage,
+  formatScreenShareErrorMessage,
+  isScreenShareSupported,
   resolveCallBackAction,
   shouldPreserveCallOnVisibilityChange,
+  shouldShowRemoteVideoLayer,
   shouldTriggerIceRestart,
   syncNativeAndroidCallState,
 } from '../lib/callSignaling';
@@ -51,9 +54,14 @@ export function useGlobalCall({
   const [camOff, setCamOff] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [screenSharing, setScreenSharing] = useState(false);
+  const [peerScreenSharing, setPeerScreenSharing] = useState(false);
+  const screenShareSupported = isScreenShareSupported();
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const savedCamTrackRef = useRef<MediaStreamTrack | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -73,6 +81,12 @@ export function useGlobalCall({
 
   const speakerOnRef = useRef<boolean>(speakerOn);
   speakerOnRef.current = speakerOn;
+
+  const screenSharingRef = useRef<boolean>(screenSharing);
+  screenSharingRef.current = screenSharing;
+
+  const peerScreenSharingRef = useRef<boolean>(peerScreenSharing);
+  peerScreenSharingRef.current = peerScreenSharing;
 
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const iceRestartTimerRef = useRef<number | null>(null);
@@ -109,7 +123,8 @@ export function useGlobalCall({
 
   const attachRemoteStream = useCallback((stream: MediaStream, callType: 'voice' | 'video') => {
     remoteStreamRef.current = stream;
-    if (callType === 'video' && remoteVideoRef.current) {
+    const showVideo = shouldShowRemoteVideoLayer(callType, peerScreenSharingRef.current);
+    if (showVideo && remoteVideoRef.current) {
       if (remoteVideoRef.current.srcObject !== stream) {
         remoteVideoRef.current.srcObject = stream;
       }
@@ -121,7 +136,7 @@ export function useGlobalCall({
         remoteAudioRef.current.srcObject = stream;
       }
       // Keep root audio unmuted during voice calls OR if video DOM element isn't currently mounted
-      const videoElementPlaying = callType === 'video' && Boolean(remoteVideoRef.current);
+      const videoElementPlaying = showVideo && Boolean(remoteVideoRef.current);
       remoteAudioRef.current.muted = videoElementPlaying ? true : !speakerOnRef.current;
       remoteAudioRef.current.play().catch(() => {});
     }
@@ -150,6 +165,18 @@ export function useGlobalCall({
       }
       pcRef.current = null;
     }
+    if (screenStreamRef.current) {
+      for (const tr of screenStreamRef.current.getTracks()) {
+        try {
+          tr.onended = null;
+          tr.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      screenStreamRef.current = null;
+    }
+    savedCamTrackRef.current = null;
     if (localStreamRef.current) {
       for (const tr of localStreamRef.current.getTracks()) {
         try {
@@ -168,6 +195,8 @@ export function useGlobalCall({
     setCallMinimized(false);
     setMicMuted(false);
     setCamOff(false);
+    setScreenSharing(false);
+    setPeerScreenSharing(false);
     syncNativeAndroidCallState(false, false);
     void releaseWakeLock();
 
@@ -302,13 +331,15 @@ export function useGlobalCall({
   // Bind local and remote MediaStreams AFTER call UI mounts or toggles between expanded and minimized
   useEffect(() => {
     if (!activeCall) return;
-    if (localVideoRef.current && localStreamRef.current) {
-      if (localVideoRef.current.srcObject !== localStreamRef.current) {
-        localVideoRef.current.srcObject = localStreamRef.current;
+    const localPreviewStream = screenSharing && screenStreamRef.current ? screenStreamRef.current : localStreamRef.current;
+    if (localVideoRef.current && localPreviewStream) {
+      if (localVideoRef.current.srcObject !== localPreviewStream) {
+        localVideoRef.current.srcObject = localPreviewStream;
       }
       localVideoRef.current.play().catch(() => {});
     }
-    if (activeCall.callType === 'video' && remoteVideoRef.current && remoteStreamRef.current) {
+    const showVideo = shouldShowRemoteVideoLayer(activeCall.callType, peerScreenSharing);
+    if (showVideo && remoteVideoRef.current && remoteStreamRef.current) {
       if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
       }
@@ -319,11 +350,11 @@ export function useGlobalCall({
       if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
       }
-      const videoElementPlaying = activeCall.callType === 'video' && Boolean(remoteVideoRef.current);
+      const videoElementPlaying = showVideo && Boolean(remoteVideoRef.current);
       remoteAudioRef.current.muted = videoElementPlaying ? true : !speakerOn;
       remoteAudioRef.current.play().catch(() => {});
     }
-  }, [activeCall?.callId, activeCall?.status, activeCall?.callType, speakerOn, callMinimized]);
+  }, [activeCall?.callId, activeCall?.status, activeCall?.callType, speakerOn, callMinimized, screenSharing, peerScreenSharing]);
 
   // Preserve active call across screen-off / visibilitychange / network hiccups; resume playback & WS on wake
   useEffect(() => {
@@ -453,6 +484,19 @@ export function useGlobalCall({
           } else {
             pc.setRemoteDescription(new RTCSessionDescription(sdp)).catch(() => {});
           }
+        } else if (event === 'call:screen-share') {
+          const call = activeCallRef.current;
+          const msgCallId = String(payload.callId || '');
+          if (!call || (msgCallId && msgCallId !== call.callId)) return;
+          const isActive = Boolean(payload.active);
+          peerScreenSharingRef.current = isActive;
+          setPeerScreenSharing(isActive);
+          if (isActive && remoteStreamRef.current) {
+            attachRemoteStream(remoteStreamRef.current, call.callType);
+          }
+          if (isActive) {
+            onNotify(`${call.peerName} started screen sharing.`);
+          }
         } else if (event === 'call:ice' && payload.candidate) {
           const cid = String(payload.callId || '');
           const candidate = payload.candidate as RTCIceCandidateInit;
@@ -531,8 +575,27 @@ export function useGlobalCall({
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
 
       pc.ontrack = (ev) => {
-        const remoteStream = ev.streams?.[0] || new MediaStream([ev.track]);
-        attachRemoteStream(remoteStream, callType);
+        const currentStream = remoteStreamRef.current;
+        const incomingStream = ev.streams?.[0];
+        let remoteStream: MediaStream;
+        if (incomingStream) {
+          remoteStream = incomingStream;
+          if (ev.track.kind === 'video' && currentStream && currentStream !== incomingStream) {
+            for (const audioTrack of currentStream.getAudioTracks()) {
+              if (!remoteStream.getAudioTracks().some((t) => t.id === audioTrack.id)) {
+                remoteStream.addTrack(audioTrack);
+              }
+            }
+          }
+        } else if (currentStream) {
+          if (!currentStream.getTracks().some((t) => t.id === ev.track.id)) {
+            currentStream.addTrack(ev.track);
+          }
+          remoteStream = currentStream;
+        } else {
+          remoteStream = new MediaStream([ev.track]);
+        }
+        attachRemoteStream(remoteStream, activeCallRef.current?.callType || callType);
       };
 
       pc.onicecandidate = (ev) => {
@@ -606,8 +669,27 @@ export function useGlobalCall({
       for (const track of stream.getTracks()) pc.addTrack(track, stream);
 
       pc.ontrack = (ev) => {
-        const remoteStream = ev.streams?.[0] || new MediaStream([ev.track]);
-        attachRemoteStream(remoteStream, callToAccept.callType);
+        const currentStream = remoteStreamRef.current;
+        const incomingStream = ev.streams?.[0];
+        let remoteStream: MediaStream;
+        if (incomingStream) {
+          remoteStream = incomingStream;
+          if (ev.track.kind === 'video' && currentStream && currentStream !== incomingStream) {
+            for (const audioTrack of currentStream.getAudioTracks()) {
+              if (!remoteStream.getAudioTracks().some((t) => t.id === audioTrack.id)) {
+                remoteStream.addTrack(audioTrack);
+              }
+            }
+          }
+        } else if (currentStream) {
+          if (!currentStream.getTracks().some((t) => t.id === ev.track.id)) {
+            currentStream.addTrack(ev.track);
+          }
+          remoteStream = currentStream;
+        } else {
+          remoteStream = new MediaStream([ev.track]);
+        }
+        attachRemoteStream(remoteStream, activeCallRef.current?.callType || callToAccept.callType);
       };
 
       pc.onicecandidate = (ev) => {
@@ -695,6 +777,10 @@ export function useGlobalCall({
   async function switchCamera() {
     const call = activeCallRef.current;
     if (!call || call.callType !== 'video' || !localStreamRef.current) return;
+    if (screenSharingRef.current) {
+      onNotify('Stop screen sharing before switching camera.');
+      return;
+    }
     const prevFacing = facingMode;
     const nextFacing: 'user' | 'environment' = prevFacing === 'user' ? 'environment' : 'user';
     const currentVideoTrack = localStreamRef.current.getVideoTracks()[0];
@@ -805,6 +891,142 @@ export function useGlobalCall({
     });
   }
 
+  function sendScreenShareSignal(active: boolean) {
+    const call = activeCallRef.current;
+    const socket = wsRef.current;
+    if (!call || !socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        event: 'call:screen-share',
+        payload: {
+          callId: call.callId,
+          peerId: call.peerId,
+          active,
+        },
+      })
+    );
+  }
+
+  async function stopScreenShare(notifyPeer = true) {
+    const screenStream = screenStreamRef.current;
+    if (screenStream) {
+      for (const tr of screenStream.getTracks()) {
+        try {
+          tr.onended = null;
+          tr.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      screenStreamRef.current = null;
+    }
+
+    const pc = pcRef.current;
+    const restoredCam = savedCamTrackRef.current;
+    savedCamTrackRef.current = null;
+
+    if (pc) {
+      const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video' || (!s.track && s !== pc.getSenders().find((a) => a.track?.kind === 'audio')));
+      if (videoSender) {
+        if (restoredCam && restoredCam.readyState === 'live') {
+          restoredCam.enabled = !camOff;
+          await videoSender.replaceTrack(restoredCam).catch(() => {});
+        } else {
+          await videoSender.replaceTrack(null).catch(() => {});
+        }
+      }
+    }
+
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+      localVideoRef.current.play().catch(() => {});
+    }
+
+    screenSharingRef.current = false;
+    setScreenSharing(false);
+    if (notifyPeer) {
+      sendScreenShareSignal(false);
+    }
+  }
+
+  async function toggleScreenShare() {
+    const call = activeCallRef.current;
+    const pc = pcRef.current;
+    if (!call || !pc) {
+      onNotify('Start a call first to share your screen.');
+      return;
+    }
+    if (screenSharingRef.current) {
+      await stopScreenShare(true);
+      onNotify('Screen sharing stopped.');
+      return;
+    }
+    if (!isScreenShareSupported()) {
+      onNotify('Screen sharing is supported in Chrome/Edge desktop and modern Android browsers over HTTPS.');
+      return;
+    }
+
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 24, max: 30 } },
+        audio: false,
+      });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) {
+        for (const tr of displayStream.getTracks()) tr.stop();
+        onNotify('No screen video track selected.');
+        return;
+      }
+
+      const existingVideoSender = pc
+        .getSenders()
+        .find((s) => s.track?.kind === 'video' || (!s.track && s.dtmf === null && call.callType === 'video'));
+      const currentCamTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+      savedCamTrackRef.current = currentCamTrack && currentCamTrack.readyState === 'live' ? currentCamTrack : null;
+
+      screenStreamRef.current = displayStream;
+      screenTrack.onended = () => {
+        void stopScreenShare(true);
+        onNotify('Screen sharing stopped.');
+      };
+
+      if (existingVideoSender) {
+        await existingVideoSender.replaceTrack(screenTrack);
+      } else {
+        pc.addTrack(screenTrack, displayStream);
+        // Renegotiate so voice-only calls smoothly open the remote screen share view
+        const socket = wsRef.current;
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socket.send(
+            JSON.stringify({
+              event: 'call:renegotiate',
+              payload: {
+                callId: call.callId,
+                peerId: call.peerId,
+                kind: 'offer',
+                sdp: offer,
+              },
+            })
+          );
+        }
+      }
+
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = displayStream;
+        localVideoRef.current.play().catch(() => {});
+      }
+
+      screenSharingRef.current = true;
+      setScreenSharing(true);
+      sendScreenShareSignal(true);
+      onNotify('You are now sharing your screen.');
+    } catch (err) {
+      onNotify(formatScreenShareErrorMessage(err));
+    }
+  }
+
   function toggleSpeaker() {
     setSpeakerOn((s) => !s);
   }
@@ -818,6 +1040,9 @@ export function useGlobalCall({
     camOff,
     speakerOn,
     facingMode,
+    screenSharing,
+    peerScreenSharing,
+    screenShareSupported,
     localVideoRef,
     remoteVideoRef,
     remoteAudioRef,
@@ -828,6 +1053,7 @@ export function useGlobalCall({
     switchCamera,
     toggleMic,
     toggleCam,
+    toggleScreenShare,
     toggleSpeaker,
   };
 }

@@ -49,20 +49,22 @@ function setCacheEntry(key: string, results: LiveIndianSongResult[]) {
   searchCache.set(key, { ts: Date.now(), results });
 }
 
-async function queryItunesIndia(query: string, limit = 24): Promise<{ results: LiveIndianSongResult[]; liveAvailable: boolean }> {
-  const cleanQ = query.trim();
-  if (!cleanQ) {
-    return { results: [], liveAvailable: true };
-  }
-
-  const cacheKey = `${cleanQ.toLowerCase()}::${limit}`;
-  const cached = searchCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return { results: cached.results, liveAvailable: true };
-  }
-
+function isSafeHttpsUrl(raw: string): boolean {
   try {
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&country=IN&media=music&entity=song&limit=${limit}`;
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function fetchItunesStorefront(
+  query: string,
+  country: 'IN' | 'US',
+  limit: number
+): Promise<{ results: LiveIndianSongResult[]; ok: boolean }> {
+  try {
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=${country}&media=music&entity=song&limit=${limit}`;
     const response = await fetch(url, {
       method: 'GET',
       headers: {
@@ -71,24 +73,21 @@ async function queryItunesIndia(query: string, limit = 24): Promise<{ results: L
       },
       signal: AbortSignal.timeout(4500),
     });
-
-    if (!response.ok) {
-      return { results: [], liveAvailable: false };
-    }
-
+    if (!response.ok) return { results: [], ok: false };
     const payload = (await response.json()) as { results?: ItunesTrackItem[] };
     const mapped: LiveIndianSongResult[] = (payload.results || [])
-      .filter((item) => Boolean(item.trackName && item.previewUrl))
+      .filter((item) => Boolean(item.trackName && item.previewUrl && isSafeHttpsUrl(item.previewUrl.trim())))
       .map((item) => {
         const rawYear = item.releaseDate ? Number(item.releaseDate.slice(0, 4)) : 2025;
         const preview = (item.previewUrl || '').trim();
-        const artwork = (item.artworkUrl100 || item.artworkUrl60 || '').trim();
+        const rawArt = (item.artworkUrl100 || item.artworkUrl60 || '').trim();
+        const artwork = isSafeHttpsUrl(rawArt) ? rawArt : '';
         return {
-          id: `in_live_${item.trackId || Math.random().toString(36).slice(2, 10)}`,
+          id: `${country.toLowerCase()}_live_${item.trackId || Math.random().toString(36).slice(2, 10)}`,
           title: (item.trackName || '').trim().slice(0, 100),
-          artist: (item.artistName || 'Indian Artist').trim().slice(0, 80),
+          artist: (item.artistName || 'Artist').trim().slice(0, 80),
           movieOrAlbum: (item.collectionName || 'Single').trim().slice(0, 90),
-          genre: (item.primaryGenreName || 'Indian Music').trim().slice(0, 50),
+          genre: (item.primaryGenreName || 'Pop').trim().slice(0, 50),
           durationSec: Math.min(
             30,
             Math.max(15, Math.round(Number(item.trackTimeMillis || 30000) / 1000) > 30 ? 30 : Math.round(Number(item.trackTimeMillis || 30000) / 1000))
@@ -99,12 +98,47 @@ async function queryItunesIndia(query: string, limit = 24): Promise<{ results: L
           source: 'live-in',
         };
       });
-
-    setCacheEntry(cacheKey, mapped);
-    return { results: mapped, liveAvailable: true };
+    return { results: mapped, ok: true };
   } catch {
+    return { results: [], ok: false };
+  }
+}
+
+async function queryItunesGlobal(query: string, limit = 24): Promise<{ results: LiveIndianSongResult[]; liveAvailable: boolean }> {
+  const cleanQ = query.trim();
+  if (!cleanQ) {
+    return { results: [], liveAvailable: true };
+  }
+
+  const cacheKey = `global::${cleanQ.toLowerCase()}::${limit}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return { results: cached.results, liveAvailable: true };
+  }
+
+  const perStoreLimit = Math.min(30, Math.max(12, Math.ceil(limit * 0.75)));
+  const [inRes, usRes] = await Promise.all([
+    fetchItunesStorefront(cleanQ, 'IN', perStoreLimit),
+    fetchItunesStorefront(cleanQ, 'US', perStoreLimit),
+  ]);
+
+  if (!inRes.ok && !usRes.ok) {
     return { results: [], liveAvailable: false };
   }
+
+  // Merge IN + Global (US) results and deduplicate by title + artist
+  const seen = new Set<string>();
+  const merged: LiveIndianSongResult[] = [];
+  for (const item of [...inRes.results, ...usRes.results]) {
+    const key = `${item.title.toLowerCase()}::${item.artist.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+    if (merged.length >= limit) break;
+  }
+
+  setCacheEntry(cacheKey, merged);
+  return { results: merged, liveAvailable: true };
 }
 
 const LANGUAGE_LIVE_QUERIES: Record<Exclude<IndianSongLanguage, 'All'>, string> = {
@@ -188,7 +222,7 @@ musicRouter.get('/search', async (req, res) => {
   }
 
   const liveQuery = buildLiveIndiaQuery(q, category, language);
-  const { results, liveAvailable } = await queryItunesIndia(liveQuery, 24);
+  const { results, liveAvailable } = await queryItunesGlobal(liveQuery, 48);
 
   res.json({
     query: q,
@@ -199,7 +233,7 @@ musicRouter.get('/search', async (req, res) => {
   });
 });
 
-// Fast single-track preview resolver (used when playing/attaching curated Indian tracks)
+// Fast single-track preview resolver (India + Global catalog)
 musicRouter.get('/preview', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
   const fallback = typeof req.query.fallback === 'string' ? req.query.fallback.trim().slice(0, 100) : '';
@@ -212,13 +246,13 @@ musicRouter.get('/preview', async (req, res) => {
   let first: LiveIndianSongResult | undefined;
 
   if (q) {
-    const primary = await queryItunesIndia(q, 3);
+    const primary = await queryItunesGlobal(q, 5);
     liveAvailable = primary.liveAvailable;
     first = primary.results.find((r) => Boolean(r.previewUrl));
   }
 
   if ((!first || !first.previewUrl) && fallback && fallback.toLowerCase() !== q.toLowerCase()) {
-    const secondary = await queryItunesIndia(fallback, 5);
+    const secondary = await queryItunesGlobal(fallback, 6);
     liveAvailable = secondary.liveAvailable;
     first = secondary.results.find((r) => Boolean(r.previewUrl));
   }

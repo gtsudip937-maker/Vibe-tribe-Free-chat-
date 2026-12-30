@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Download,
+  Smartphone,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 import { LATEST_ANDROID_APK_VERSION_NAME } from '../lib/appVersion';
@@ -46,13 +47,23 @@ export function AuthModal({
 }: AuthModalProps) {
   const [tab, setTab] = useState<'otp' | 'password'>(initialTab);
   const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
+  const [smsOtpConfigured, setSmsOtpConfigured] = useState<boolean | null>(null);
   const [resendSandboxOnly, setResendSandboxOnly] = useState(false);
+
+  // OTP Login channel toggle (Email or Phone SMS)
+  const [otpChannel, setOtpChannel] = useState<'email' | 'phone'>('email');
 
   // Email OTP state
   const [emailAddress, setEmailAddress] = useState('');
   const [emailDisplayName, setEmailDisplayName] = useState('');
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpCode, setEmailOtpCode] = useState('');
+
+  // Phone SMS OTP login state
+  const [loginPhone, setLoginPhone] = useState('');
+  const [phoneOtpSent, setPhoneOtpSent] = useState(false);
+  const [phoneOtpCode, setPhoneOtpCode] = useState('');
+  const [maskedPhoneSent, setMaskedPhoneSent] = useState('');
 
   const [countryCode, setCountryCode] = useState('+91');
 
@@ -78,8 +89,10 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Forgot password via Email OTP state
+  // Forgot password via Email or Phone SMS OTP state
+  const [forgotChannel, setForgotChannel] = useState<'email' | 'phone'>('email');
   const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotPhone, setForgotPhone] = useState('');
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtp, setForgotOtp] = useState('');
   const [forgotNewPassword, setForgotNewPassword] = useState('');
@@ -89,11 +102,26 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // First-run Owner password claim state (hidden forever once claimed or set via env)
+  const [ownerStatus, setOwnerStatus] = useState<{
+    claimed: boolean;
+    configuredViaEnv: boolean;
+    ownerEmail: string;
+  } | null>(null);
+  const [showOwnerSetup, setShowOwnerSetup] = useState(false);
+  const [ownerNewPass, setOwnerNewPass] = useState('');
+  const [ownerConfirmPass, setOwnerConfirmPass] = useState('');
+
   function resetAuthFormState() {
     setEmailAddress('');
     setEmailDisplayName('');
     setEmailOtpSent(false);
     setEmailOtpCode('');
+    setLoginPhone('');
+    setPhoneOtpSent(false);
+    setPhoneOtpCode('');
+    setMaskedPhoneSent('');
+    setOtpChannel('email');
     setOtpPurpose('login');
     setIdentifier('');
     setRegUsername('');
@@ -106,13 +134,18 @@ export function AuthModal({
     setUsernameStatus({ checking: false });
     setPassword('');
     setShowPassword(false);
+    setForgotChannel('email');
     setForgotEmail('');
+    setForgotPhone('');
     setForgotOtpSent(false);
     setForgotOtp('');
     setForgotNewPassword('');
     setShowForgotPassword(false);
     setResendTimer(0);
     setExpiryTimer(0);
+    setShowOwnerSetup(false);
+    setOwnerNewPass('');
+    setOwnerConfirmPass('');
     setError(null);
     setNotice(null);
   }
@@ -122,15 +155,20 @@ export function AuthModal({
     if (!open) return;
     setTab(initialTab);
     setAuthMode(initialMode);
-    apiFetch<{ emailOtpConfigured: boolean; resendSandboxOnly?: boolean }>('/api/auth/providers')
+    apiFetch<{ emailOtpConfigured: boolean; smsOtpConfigured?: boolean; resendSandboxOnly?: boolean }>('/api/auth/providers')
       .then((d) => {
         setEmailOtpConfigured(d.emailOtpConfigured);
+        setSmsOtpConfigured(Boolean(d.smsOtpConfigured));
         setResendSandboxOnly(Boolean(d.resendSandboxOnly));
       })
       .catch(() => {
         setEmailOtpConfigured(false);
+        setSmsOtpConfigured(false);
         setResendSandboxOnly(false);
       });
+    apiFetch<{ claimed: boolean; configuredViaEnv: boolean; ownerEmail: string }>('/api/auth/owner/status')
+      .then((s) => setOwnerStatus(s))
+      .catch(() => setOwnerStatus(null));
   }, [open, initialTab, initialMode]);
 
   useEffect(() => {
@@ -223,6 +261,64 @@ export function AuthModal({
   async function handleVerifyEmailOtp(e: React.FormEvent) {
     e.preventDefault();
     await submitEmailOtpVerification();
+  }
+
+  async function handleSendPhoneOtp(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const res = await apiFetch<{ maskedPhone: string; expiresInSec: number; resendCooldownSec: number }>(
+        '/api/auth/send-phone-otp',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            phoneNumber: loginPhone,
+            countryCode,
+            purpose: otpPurpose,
+          }),
+        }
+      );
+      setPhoneOtpSent(true);
+      setMaskedPhoneSent(res.maskedPhone);
+      setResendTimer(res.resendCooldownSec || 60);
+      setExpiryTimer(res.expiresInSec || 300);
+      setNotice(`6-digit SMS OTP sent to ${res.maskedPhone}!`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send SMS OTP.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function submitPhoneOtpVerification(codeOverride?: string) {
+    const cleanOtp = (codeOverride ?? phoneOtpCode).replace(/\D/g, '');
+    if (cleanOtp.length !== 6 || loading) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/verify-phone-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          phoneNumber: loginPhone,
+          countryCode,
+          otp: cleanOtp,
+        }),
+      });
+      onAuthenticated(data.token, data.user);
+      resetAuthFormState();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'SMS OTP verification failed.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyPhoneOtp(e: React.FormEvent) {
+    e.preventDefault();
+    await submitPhoneOtpVerification();
   }
 
   async function handleSendSignupOtp() {
@@ -338,7 +434,40 @@ export function AuthModal({
       resetAuthFormState();
       onClose();
     } catch (err) {
+      const apiErr = err as Error & { code?: string };
+      if (apiErr.code === 'OWNER_SETUP_REQUIRED') {
+        setShowOwnerSetup(true);
+      }
       setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleClaimOwner(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (ownerNewPass.length < 8) {
+      setError('Owner password must be at least 8 characters.');
+      return;
+    }
+    if (ownerNewPass !== ownerConfirmPass) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/owner/claim', {
+        method: 'POST',
+        body: JSON.stringify({ passcode: ownerNewPass }),
+      });
+      setOwnerStatus((prev) => (prev ? { ...prev, claimed: true } : { claimed: true, configuredViaEnv: false, ownerEmail: '' }));
+      onAuthenticated(data.token, data.user);
+      resetAuthFormState();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to set Owner password.');
     } finally {
       setLoading(false);
     }
@@ -350,17 +479,32 @@ export function AuthModal({
     setNotice(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ expiresInSec: number; resendCooldownSec: number }>(
-        '/api/auth/send-email-otp',
-        {
-          method: 'POST',
-          body: JSON.stringify({ email: forgotEmail, purpose: 'recovery' }),
-        }
-      );
-      setForgotOtpSent(true);
-      setResendTimer(res.resendCooldownSec || 60);
-      setExpiryTimer(res.expiresInSec || 300);
-      setNotice('6-digit Password Reset OTP sent to your email inbox!');
+      if (forgotChannel === 'phone') {
+        const res = await apiFetch<{ maskedPhone: string; expiresInSec: number; resendCooldownSec: number }>(
+          '/api/auth/send-phone-otp',
+          {
+            method: 'POST',
+            body: JSON.stringify({ phoneNumber: forgotPhone, countryCode, purpose: 'recovery' }),
+          }
+        );
+        setForgotOtpSent(true);
+        setMaskedPhoneSent(res.maskedPhone);
+        setResendTimer(res.resendCooldownSec || 60);
+        setExpiryTimer(res.expiresInSec || 300);
+        setNotice(`6-digit Password Reset SMS OTP sent to ${res.maskedPhone}!`);
+      } else {
+        const res = await apiFetch<{ expiresInSec: number; resendCooldownSec: number }>(
+          '/api/auth/send-email-otp',
+          {
+            method: 'POST',
+            body: JSON.stringify({ email: forgotEmail, purpose: 'recovery' }),
+          }
+        );
+        setForgotOtpSent(true);
+        setResendTimer(res.resendCooldownSec || 60);
+        setExpiryTimer(res.expiresInSec || 300);
+        setNotice('6-digit Password Reset OTP sent to your email inbox!');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send password reset OTP.');
     } finally {
@@ -372,23 +516,28 @@ export function AuthModal({
     e.preventDefault();
     const cleanOtp = forgotOtp.replace(/\D/g, '');
     if (cleanOtp.length !== 6) {
-      setError('Enter the 6-digit OTP sent to your registered email.');
+      setError(
+        forgotChannel === 'phone'
+          ? 'Enter the 6-digit SMS OTP sent to your registered phone.'
+          : 'Enter the 6-digit OTP sent to your registered email.'
+      );
       return;
     }
     setError(null);
     setLoading(true);
     try {
-      const data = await apiFetch<{ token: string; user: UserProfile }>(
-        '/api/auth/reset-password-email-otp',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            email: forgotEmail,
-            otp: cleanOtp,
-            newPassword: forgotNewPassword,
-          }),
-        }
-      );
+      const endpoint =
+        forgotChannel === 'phone'
+          ? '/api/auth/reset-password-phone-otp'
+          : '/api/auth/reset-password-email-otp';
+      const payload =
+        forgotChannel === 'phone'
+          ? { phoneNumber: forgotPhone, countryCode, otp: cleanOtp, newPassword: forgotNewPassword }
+          : { email: forgotEmail, otp: cleanOtp, newPassword: forgotNewPassword };
+      const data = await apiFetch<{ token: string; user: UserProfile }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
       onAuthenticated(data.token, data.user);
       resetAuthFormState();
       onClose();
@@ -456,7 +605,7 @@ export function AuthModal({
             }`}
           >
             <Mail className="w-3.5 h-3.5" />
-            Email OTP
+            OTP Login
           </button>
         </div>
 
@@ -478,6 +627,191 @@ export function AuthModal({
 
           {tab === 'otp' && (
             <div className="space-y-4">
+              {/* Channel Toggle: Email OTP vs Phone SMS OTP */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D0A1B] border border-white/10">
+                <button
+                  type="button"
+                  data-testid="otp-channel-email"
+                  onClick={() => {
+                    setOtpChannel('email');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[36px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    otpChannel === 'email'
+                      ? 'bg-white/15 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  Email OTP
+                </button>
+                <button
+                  type="button"
+                  data-testid="otp-channel-phone"
+                  onClick={() => {
+                    setOtpChannel('phone');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[36px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                    otpChannel === 'phone'
+                      ? 'bg-white/15 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  Phone SMS OTP
+                </button>
+              </div>
+
+              {otpChannel === 'phone' ? (
+                <>
+                  {smsOtpConfigured === false && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-[11px] text-amber-100 leading-relaxed space-y-1.5">
+                      <p>
+                        <strong>SMS OTP setup pending:</strong> Owner can add Fast2SMS, Twilio, MSG91, 2Factor, or an HTTPS Webhook in <strong>Owner Admin → Email &amp; SMS</strong>.
+                      </p>
+                    </div>
+                  )}
+
+                  {!phoneOtpSent ? (
+                    <form onSubmit={handleSendPhoneOtp} autoComplete="off" className="space-y-3">
+                      <div className="flex items-center justify-between text-xs text-slate-300">
+                        <span>Verification Mode</span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setOtpPurpose('login')}
+                            className={`px-2.5 py-1 rounded-lg ${
+                              otpPurpose === 'login' ? 'bg-white/15 text-white' : 'text-slate-400'
+                            }`}
+                          >
+                            Login
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOtpPurpose('recovery')}
+                            className={`px-2.5 py-1 rounded-lg ${
+                              otpPurpose === 'recovery' ? 'bg-white/15 text-white' : 'text-slate-400'
+                            }`}
+                          >
+                            Recovery
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="otp-phone-num" className="block text-xs text-slate-300 mb-1">
+                          Registered Mobile Number (6-digit SMS OTP)
+                        </label>
+                        <div className="flex gap-2">
+                          <select
+                            aria-label="Country code"
+                            value={countryCode}
+                            onChange={(e) => setCountryCode(e.target.value)}
+                            className="h-11 px-2.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-xs text-white shrink-0"
+                          >
+                            {COUNTRY_CODES.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.code}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            id="otp-phone-num"
+                            name="vt_otp_phone"
+                            type="tel"
+                            inputMode="tel"
+                            autoComplete="tel-national"
+                            required
+                            value={loginPhone}
+                            onChange={(e) => setLoginPhone(e.target.value)}
+                            placeholder="10-digit mobile number"
+                            className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
+                      >
+                        {loading ? 'Sending SMS OTP...' : 'Send 6-Digit SMS OTP'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleVerifyPhoneOtp} autoComplete="off" className="space-y-3">
+                      <div className="flex items-center justify-between text-xs text-slate-300">
+                        <span>
+                          Sent to <strong className="text-white">{maskedPhoneSent || loginPhone}</strong>
+                        </span>
+                        <span className="font-mono tabular-nums text-violet-300">
+                          {expiryTimer > 0
+                            ? `Expires ${Math.floor(expiryTimer / 60)}:${String(expiryTimer % 60).padStart(2, '0')}`
+                            : 'Expired'}
+                        </span>
+                      </div>
+
+                      <div>
+                        <label htmlFor="otp-phone-code" className="block text-xs text-slate-300 mb-1">
+                          6-Digit SMS OTP (auto-verifies on 6th digit)
+                        </label>
+                        <input
+                          id="otp-phone-code"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          required
+                          value={phoneOtpCode}
+                          onChange={(e) => {
+                            const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
+                            setPhoneOtpCode(clean);
+                            if (clean.length === 6 && expiryTimer > 0) {
+                              void submitPhoneOtpVerification(clean);
+                            }
+                          }}
+                          placeholder="••••••"
+                          className="w-full h-12 px-4 rounded-xl bg-[#0D0A1B] border border-white/15 text-center font-mono text-xl tracking-[0.45em] text-white"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={loading || expiryTimer === 0}
+                        className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white disabled:opacity-50"
+                      >
+                        {loading ? 'Verifying...' : 'Verify SMS OTP & Sign In'}
+                      </button>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhoneOtpSent(false);
+                            setPhoneOtpCode('');
+                          }}
+                          className="text-xs text-slate-400 hover:text-white"
+                        >
+                          Change Number
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resendTimer > 0 || loading}
+                          onClick={handleSendPhoneOtp}
+                          className="text-xs font-medium text-violet-300 hover:text-white disabled:text-slate-500 flex items-center gap-1"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          {resendTimer > 0 ? `Resend in ${resendTimer}s` : 'Resend OTP'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              ) : (
+                <>
               {emailOtpConfigured === false && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-[11px] text-amber-100 leading-relaxed space-y-2">
                   <p>
@@ -629,16 +963,22 @@ export function AuthModal({
                   </div>
                 </form>
               )}
+                </>
+              )}
             </div>
           )}
 
           {tab === 'password' && authMode === 'forgot' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-white">Reset Password via Email OTP</h3>
+                  <h3 className="text-sm font-semibold text-white">
+                    {forgotChannel === 'phone' ? 'Reset Password via Phone SMS OTP' : 'Reset Password via Email OTP'}
+                  </h3>
                   <p className="text-[11px] text-slate-400">
-                    A 6-digit verification OTP will arrive at your registered email address.
+                    {forgotChannel === 'phone'
+                      ? 'A 6-digit SMS OTP will arrive on your registered mobile number.'
+                      : 'A 6-digit verification OTP will arrive at your registered email address.'}
                   </p>
                 </div>
                 <button
@@ -654,37 +994,115 @@ export function AuthModal({
                 </button>
               </div>
 
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D0A1B] border border-white/10">
+                <button
+                  type="button"
+                  data-testid="forgot-channel-email"
+                  onClick={() => {
+                    setForgotChannel('email');
+                    setForgotOtpSent(false);
+                    setForgotOtp('');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    forgotChannel === 'email' ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  Email OTP
+                </button>
+                <button
+                  type="button"
+                  data-testid="forgot-channel-phone"
+                  onClick={() => {
+                    setForgotChannel('phone');
+                    setForgotOtpSent(false);
+                    setForgotOtp('');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`min-h-[34px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    forgotChannel === 'phone' ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  Phone SMS OTP
+                </button>
+              </div>
+
               {!forgotOtpSent ? (
                 <form onSubmit={handleSendForgotOtp} autoComplete="off" className="space-y-3">
-                  <div>
-                    <label htmlFor="forgot-email" className="block text-xs text-slate-300 mb-1">
-                      Registered Email Address
-                    </label>
-                    <input
-                      id="forgot-email"
-                      name="vt_forgot_email"
-                      type="email"
-                      autoComplete="off"
-                      required
-                      value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="Enter registered email address"
-                      className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
-                    />
-                  </div>
+                  {forgotChannel === 'phone' ? (
+                    <div>
+                      <label htmlFor="forgot-phone" className="block text-xs text-slate-300 mb-1">
+                        Registered Mobile Number
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Country code"
+                          value={countryCode}
+                          onChange={(e) => setCountryCode(e.target.value)}
+                          className="h-11 px-2.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-xs text-white shrink-0"
+                        >
+                          {COUNTRY_CODES.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              {c.code}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          id="forgot-phone"
+                          name="vt_forgot_phone"
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="tel-national"
+                          required
+                          value={forgotPhone}
+                          onChange={(e) => setForgotPhone(e.target.value)}
+                          placeholder="10-digit mobile number"
+                          className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label htmlFor="forgot-email" className="block text-xs text-slate-300 mb-1">
+                        Registered Email Address
+                      </label>
+                      <input
+                        id="forgot-email"
+                        name="vt_forgot_email"
+                        type="email"
+                        autoComplete="off"
+                        required
+                        value={forgotEmail}
+                        onChange={(e) => setForgotEmail(e.target.value)}
+                        placeholder="Enter registered email address"
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0D0A1B] border border-white/10 text-sm text-white placeholder:text-slate-500"
+                      />
+                    </div>
+                  )}
                   <button
                     type="submit"
                     disabled={loading}
                     className="w-full h-11 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
                   >
-                    {loading ? 'Sending OTP...' : 'Send Reset OTP'}
+                    {loading
+                      ? 'Sending OTP...'
+                      : forgotChannel === 'phone'
+                        ? 'Send Reset SMS OTP'
+                        : 'Send Reset OTP'}
                   </button>
                 </form>
               ) : (
                 <form onSubmit={handleResetPassword} autoComplete="off" className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-300">
                     <span>
-                      Sent to <strong className="text-white">{forgotEmail}</strong>
+                      Sent to{' '}
+                      <strong className="text-white">
+                        {forgotChannel === 'phone' ? maskedPhoneSent || forgotPhone : forgotEmail}
+                      </strong>
                     </span>
                     <span className="font-mono tabular-nums text-violet-300">
                       {expiryTimer > 0
@@ -695,7 +1113,7 @@ export function AuthModal({
 
                   <div>
                     <label htmlFor="forgot-otp" className="block text-xs text-slate-300 mb-1">
-                      6-Digit Email OTP
+                      {forgotChannel === 'phone' ? '6-Digit SMS OTP' : '6-Digit Email OTP'}
                     </label>
                     <input
                       id="forgot-otp"
@@ -755,7 +1173,7 @@ export function AuthModal({
                       }}
                       className="text-xs text-slate-400 hover:text-white"
                     >
-                      Change Email
+                      {forgotChannel === 'phone' ? 'Change Number' : 'Change Email'}
                     </button>
                     <button
                       type="button"
@@ -1014,7 +1432,13 @@ export function AuthModal({
                           setForgotNewPassword('');
                           setError(null);
                           setNotice(null);
-                          if (identifier.includes('@')) setForgotEmail(identifier.trim());
+                          if (identifier.includes('@')) {
+                            setForgotChannel('email');
+                            setForgotEmail(identifier.trim());
+                          } else if (/^\+?\d{10,15}$/.test(identifier.replace(/[\s-]/g, ''))) {
+                            setForgotChannel('phone');
+                            setForgotPhone(identifier.trim());
+                          }
                         }}
                         className="text-xs font-medium text-pink-300 hover:text-pink-200 underline"
                       >
@@ -1063,6 +1487,65 @@ export function AuthModal({
                     : 'Sign In'}
               </button>
             </form>
+          )}
+
+          {/* First-Run Owner Password Setup (shown ONLY while unclaimed and OWNER_ADMIN_PASSCODE is unset) */}
+          {ownerStatus && !ownerStatus.claimed && !ownerStatus.configuredViaEnv && (
+            <div className="mt-4 p-4 rounded-2xl bg-violet-500/10 border border-violet-400/30 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-white">First-Time Owner Setup</p>
+                  <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+                    Owner account ({ownerStatus.ownerEmail}) ka password abhi set nahi hai. Ek baar password set karke seedha login &amp; Admin Panel kholein.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="toggle-owner-setup-btn"
+                  onClick={() => {
+                    setShowOwnerSetup((s) => !s);
+                    setError(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-violet-500/25 hover:bg-violet-500/35 text-[11px] font-semibold text-violet-100 whitespace-nowrap shrink-0"
+                >
+                  {showOwnerSetup ? 'Hide' : 'Set Password'}
+                </button>
+              </div>
+              {showOwnerSetup && (
+                <form onSubmit={handleClaimOwner} autoComplete="off" className="space-y-2.5 pt-1">
+                  <input
+                    type="password"
+                    data-testid="owner-setup-password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                    value={ownerNewPass}
+                    onChange={(e) => setOwnerNewPass(e.target.value)}
+                    placeholder="New Owner password (min 8 chars)"
+                    className="w-full h-10 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                  />
+                  <input
+                    type="password"
+                    data-testid="owner-setup-confirm"
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                    value={ownerConfirmPass}
+                    onChange={(e) => setOwnerConfirmPass(e.target.value)}
+                    placeholder="Confirm Owner password"
+                    className="w-full h-10 px-3 rounded-xl bg-[#0D0A1B] border border-white/10 text-xs text-white placeholder:text-slate-500"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="owner-setup-submit"
+                    disabled={loading}
+                    className="w-full h-10 rounded-xl bg-gradient-to-r from-[#8B5CF6] to-[#EC4899] text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    {loading ? 'Saving...' : 'Set Owner Password & Sign In'}
+                  </button>
+                </form>
+              )}
+            </div>
           )}
 
           {!hideApkPrompt && (

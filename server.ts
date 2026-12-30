@@ -19,6 +19,7 @@ import { pushRouter } from './server/routes/push.ts';
 import { musicRouter } from './server/routes/music.ts';
 import { e2eeRouter } from './server/routes/e2ee.ts';
 import { instagramRouter } from './server/routes/instagram.ts';
+import { vibeUniqueRouter } from './server/routes/vibeUnique.ts';
 import { computePhoneHash, encryptPhone, encryptSecret } from './server/authUtils.ts';
 import { checkRateLimit } from './server/authUtils.ts';
 import {
@@ -576,6 +577,7 @@ async function startServer() {
   app.use('/api/music', musicRouter);
   app.use('/api/e2ee', e2eeRouter);
   app.use('/api/ig', instagramRouter);
+  app.use('/api/vibe', vibeUniqueRouter);
 
   // One-time startup safeguard: encrypt any legacy plaintext phone numbers & WhatsApp bindings at rest
   try {

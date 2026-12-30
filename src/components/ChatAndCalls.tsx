@@ -38,6 +38,9 @@ import {
   BellOff,
   Crown,
   Link2,
+  CircleOff,
+  Flag,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
 import type { TranslationKeys } from '../lib/i18n';
 import type {
@@ -59,6 +62,15 @@ import { EmojiKeyboardPopover } from './EmojiKeyboardPopover';
 import { GroupManagementSections } from './GroupSettingsPanel';
 import { GroupInviteJoinModal, GroupShareLinkModal } from './GroupInviteModal';
 import { InstagramNotesBar } from './InstagramNotesBar';
+import { ViewOnceModal, type ActiveViewOncePayload } from './ViewOnceModal';
+import { ReportUserModal, type ReportTargetUser } from './ReportUserModal';
+import {
+  computeViewOnceState,
+  getViewOnceKindLabel,
+  inferViewOnceKind,
+  type ViewOnceKind,
+  type ViewOnceLimit,
+} from '../lib/viewOnce';
 import {
   decryptDmText,
   decryptGroupText,
@@ -331,6 +343,10 @@ export function ChatAndCalls({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [calls, setCalls] = useState<CallRecord[]>([]);
   const [text, setText] = useState('');
+  const [dmViewLimit, setDmViewLimit] = useState<ViewOnceLimit>(0);
+  const [activeViewOnce, setActiveViewOnce] = useState<ActiveViewOncePayload | null>(null);
+  const [openingViewOnceId, setOpeningViewOnceId] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTargetUser | null>(null);
   const [peerTyping, setPeerTyping] = useState(false);
   const [showCallHistory, setShowCallHistory] = useState(false);
 
@@ -883,6 +899,16 @@ export function ChatAndCalls({
           const messageId = String(payload.messageId || '');
           setMessages((prev) => prev.filter((m) => m.id !== messageId));
           loadConversations();
+        } else if (event === 'chat:view-once-opened') {
+          const messageId = String(payload.messageId || '');
+          const viewsUsed = Number(payload.viewsUsed || 0);
+          const viewOnceExpired = Boolean(payload.viewOnceExpired);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId ? { ...m, viewsUsed, viewOnceExpired } : m
+            )
+          );
+          loadConversations();
         } else if (event === 'call:reject' || event === 'call:end') {
           loadCalls();
         } else if (event === 'group:message') {
@@ -1123,19 +1149,72 @@ export function ChatAndCalls({
     }
 
     const replyToId = replyingTo?.scope === 'dm' ? replyingTo.id : undefined;
+    const viewLimit = dmViewLimit;
     try {
       const enc = await encryptDmText(currentUser.id, activePeerId, outgoingText);
       const data = await apiFetch<{ message: ChatMessage }>(`/api/chat/messages/${activePeerId}`, {
         method: 'POST',
-        body: JSON.stringify({ text: enc.text, replyToId }),
+        body: JSON.stringify({ text: enc.text, replyToId, viewLimit }),
       });
       lastMsgSentByMeRef.current = true;
       setMessages((prev) => [...prev, { ...data.message, text: outgoingText }]);
       setText('');
+      if (viewLimit > 0) setDmViewLimit(0);
       if (replyingTo?.scope === 'dm') setReplyingTo(null);
       loadConversations();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to send message');
+    }
+  }
+
+  async function handleOpenViewOnce(m: ChatMessage) {
+    if (!currentUser || !activePeerId) return;
+    if (openingViewOnceId) return;
+    setOpeningViewOnceId(m.id);
+    try {
+      const data = await apiFetch<{
+        ok: boolean;
+        messageId: string;
+        text: string;
+        encrypted: boolean;
+        mediaUrl: string;
+        mediaType: string;
+        fileName: string;
+        viewLimit: ViewOnceLimit;
+        viewsUsed: number;
+        remainingViews: number;
+        viewOnceExpired: boolean;
+        viewOnceKind: ViewOnceKind;
+      }>(`/api/chat/messages/${activePeerId}/${m.id}/open-view-once`, { method: 'POST' });
+
+      const decryptedText =
+        data.encrypted && isE2eeMessage(data.text)
+          ? await decryptDmText(currentUser.id, activePeerId, data.text)
+          : data.text;
+
+      setMessages((prev) =>
+        prev.map((x) =>
+          x.id === m.id
+            ? { ...x, viewsUsed: data.viewsUsed, viewOnceExpired: data.viewOnceExpired }
+            : x
+        )
+      );
+      setActiveViewOnce({
+        messageId: data.messageId,
+        senderName: activePeer?.displayName || 'Sender',
+        text: decryptedText,
+        mediaUrl: data.mediaUrl,
+        mediaType: data.mediaType,
+        fileName: data.fileName,
+        viewLimit: data.viewLimit,
+        viewsUsed: data.viewsUsed,
+        remainingViews: data.remainingViews,
+        kind: data.viewOnceKind || inferViewOnceKind({ mediaType: data.mediaType, text: decryptedText }),
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'This message can no longer be opened.');
+    } finally {
+      setOpeningViewOnceId(null);
     }
   }
 
@@ -1161,6 +1240,7 @@ export function ChatAndCalls({
     if (!files.length || !activePeerId) return;
 
     const replyToId = replyingTo?.scope === 'dm' ? replyingTo.id : undefined;
+    const viewLimit = dmViewLimit;
     try {
       const up = await uploadFilesToCloud(files, 'chat', 'friends');
       for (const item of up.items) {
@@ -1172,10 +1252,12 @@ export function ChatAndCalls({
             mediaType: item.mediaType,
             fileName: item.originalName,
             replyToId,
+            viewLimit,
           }),
         });
         setMessages((prev) => [...prev, res.message]);
       }
+      if (viewLimit > 0) setDmViewLimit(0);
       if (replyingTo?.scope === 'dm') setReplyingTo(null);
       loadConversations();
     } catch (err) {
@@ -1436,6 +1518,7 @@ export function ChatAndCalls({
             if (replyingTo?.scope === 'group') setReplyingTo(null);
             loadGroups();
           } else if (scope === 'dm' && activePeerId) {
+            const voiceViewLimit = dmViewLimit;
             const res = await apiFetch<{ message: ChatMessage }>(`/api/chat/messages/${activePeerId}`, {
               method: 'POST',
               body: JSON.stringify({
@@ -1444,10 +1527,12 @@ export function ChatAndCalls({
                 mediaType: 'audio',
                 fileName: label,
                 replyToId,
+                viewLimit: voiceViewLimit,
               }),
             });
             lastMsgSentByMeRef.current = true;
             setMessages((prev) => [...prev, res.message]);
+            if (voiceViewLimit > 0) setDmViewLimit(0);
             if (replyingTo?.scope === 'dm') setReplyingTo(null);
             loadConversations();
           }
@@ -3433,6 +3518,22 @@ export function ChatAndCalls({
                   >
                     <Video className="w-5 h-5" />
                   </button>
+                  <button
+                    type="button"
+                    data-testid="dm-report-user-btn"
+                    onClick={() =>
+                      setReportTarget({
+                        id: activePeer.id,
+                        username: activePeer.username,
+                        displayName: activePeer.displayName,
+                      })
+                    }
+                    aria-label={`Report @${activePeer.username}`}
+                    title="Report User"
+                    className="min-h-[42px] min-w-[42px] rounded-full bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 flex items-center justify-center transition-colors"
+                  >
+                    <Flag className="w-4 h-4" />
+                  </button>
                 </div>
               </header>
 
@@ -3495,6 +3596,13 @@ export function ChatAndCalls({
                     const reactionEntries = Object.entries(m.reactions || {}).filter(
                       ([, users]) => users.length > 0
                     );
+                    const viewState = computeViewOnceState({
+                      viewLimit: m.viewLimit,
+                      viewsUsed: m.viewsUsed,
+                      isSender: isMine,
+                    });
+                    const voKind = m.viewOnceKind || inferViewOnceKind({ mediaType: m.mediaType, text: displayCleanText });
+                    const voLabel = getViewOnceKindLabel(voKind);
                     return (
                       <div key={m.id} className={`group flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}>
                         {!isMine && (
@@ -3532,16 +3640,60 @@ export function ChatAndCalls({
                                   <p className="text-white/85 truncate">{m.replyTo.text}</p>
                                 </div>
                               )}
-                              {m.fileName?.startsWith('shared-post:') && (
-                                <div className="px-2.5 py-1.5 rounded-xl bg-black/25 border border-white/15 flex items-center justify-between gap-2 text-[11px]">
-                                  <span className="font-semibold text-pink-200 truncate">
-                                    Shared Vibe · @{m.fileName.split(':')[2] || 'creator'}
-                                  </span>
-                                </div>
-                              )}
-                              {m.mediaUrl && renderAttachmentContent(m.mediaUrl, m.mediaType, m.fileName, m.id, senderLabel, m.text)}
-                              {displayCleanText && m.mediaType !== 'location' && m.mediaType !== 'audio' && (
-                                <RichMediaTextRenderer text={displayCleanText} />
+                              {viewState.isLimited && !isMine ? (
+                                viewState.expired ? (
+                                  <div
+                                    data-testid={`view-once-expired-${m.id}`}
+                                    className="flex items-center gap-2 text-slate-400 italic text-xs py-0.5"
+                                  >
+                                    <CircleOff className="w-4 h-4 shrink-0" />
+                                    <span>Opened · {voLabel}</span>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    data-testid={`view-once-open-${m.id}`}
+                                    disabled={openingViewOnceId === m.id}
+                                    onClick={() => void handleOpenViewOnce(m)}
+                                    className="flex items-center gap-2.5 text-left py-0.5 disabled:opacity-60"
+                                  >
+                                    <span className="w-7 h-7 rounded-full border-2 border-emerald-400 bg-emerald-500/20 text-emerald-200 font-bold text-xs flex items-center justify-center shrink-0">
+                                      {viewState.viewLimit === 2 ? '2' : '1'}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-semibold text-white flex items-center gap-1.5">
+                                        {voLabel}
+                                      </p>
+                                      <p className="text-[11px] text-emerald-300">
+                                        {openingViewOnceId === m.id
+                                          ? 'Opening...'
+                                          : `Tap to view · ${viewState.remainingViews} left`}
+                                      </p>
+                                    </div>
+                                  </button>
+                                )
+                              ) : (
+                                <>
+                                  {viewState.isLimited && isMine && (
+                                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/25 text-[10px] font-semibold text-white/95">
+                                      <span className="w-3.5 h-3.5 rounded-full border border-white/70 flex items-center justify-center text-[9px] font-bold">
+                                        {viewState.expired ? '×' : viewState.viewLimit}
+                                      </span>
+                                      <span>{viewState.senderBadge}</span>
+                                    </div>
+                                  )}
+                                  {m.fileName?.startsWith('shared-post:') && (
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-black/25 border border-white/15 flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="font-semibold text-pink-200 truncate">
+                                        Shared Vibe · @{m.fileName.split(':')[2] || 'creator'}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {m.mediaUrl && renderAttachmentContent(m.mediaUrl, m.mediaType, m.fileName, m.id, senderLabel, m.text)}
+                                  {displayCleanText && m.mediaType !== 'location' && m.mediaType !== 'audio' && (
+                                    <RichMediaTextRenderer text={displayCleanText} />
+                                  )}
+                                </>
                               )}
                             </div>
 
@@ -3885,6 +4037,54 @@ export function ChatAndCalls({
                     )}
                   </div>
                 )}
+
+                {/* Compact View Limit Selector (1 time / 2 time / Unlimited) for Message, Photo & Voice Note */}
+                <div
+                  data-testid="view-once-selector"
+                  className="flex items-center justify-between gap-2 px-1 pt-0.5"
+                >
+                  <span className="text-[10px] text-slate-400 truncate">
+                    {dmViewLimit === 1
+                      ? 'Next message, pic or voice opens 1 time only'
+                      : dmViewLimit === 2
+                        ? 'Next message, pic or voice opens 2 times only'
+                        : 'View mode (message, pic, voice):'}
+                  </span>
+                  <div className="inline-flex items-center gap-1 rounded-full bg-[#15112B] border border-white/10 p-0.5 shrink-0">
+                    {([
+                      { value: 1 as ViewOnceLimit, label: '1 time', badge: '1' },
+                      { value: 2 as ViewOnceLimit, label: '2 time', badge: '2' },
+                      { value: 0 as ViewOnceLimit, label: 'Unlimited', badge: '∞' },
+                    ]).map((opt) => {
+                      const active = dmViewLimit === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          data-testid={`view-limit-opt-${opt.value}`}
+                          onClick={() => setDmViewLimit(opt.value)}
+                          aria-pressed={active}
+                          className={`min-h-[24px] px-2 rounded-full text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                            active
+                              ? opt.value === 0
+                                ? 'bg-violet-500/35 text-violet-100 border border-violet-400/50'
+                                : 'bg-emerald-500 text-slate-950 font-bold'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.value === 0 ? (
+                            <InfinityIcon className="w-3 h-3" />
+                          ) : (
+                            <span className="w-3.5 h-3.5 rounded-full border border-current flex items-center justify-center text-[9px] leading-none font-bold">
+                              {opt.badge}
+                            </span>
+                          )}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </form>
               )}
             </>
@@ -4279,6 +4479,18 @@ export function ChatAndCalls({
         joining={joiningByCode}
         onJoin={handleJoinGroupByCode}
         onClose={() => setInvitePreview(null)}
+      />
+
+      <ViewOnceModal
+        item={activeViewOnce}
+        onClose={() => setActiveViewOnce(null)}
+      />
+
+      <ReportUserModal
+        target={reportTarget}
+        reporterUsername={currentUser?.username}
+        onClose={() => setReportTarget(null)}
+        onNotify={onNotify}
       />
     </div>
   );

@@ -53,9 +53,27 @@ import {
   sanitizePromoLabel,
   validatePromotionLink,
 } from '../lib/promoReels';
+import {
+  REPEAT_OFFENDER_THRESHOLD,
+  getReportReasonLabel,
+  getReportSeverity,
+} from '../lib/reporting';
+import { OwnerSmsSettingsCard } from './OwnerSmsSettingsCard';
+
+type OwnerSectionId =
+  | 'users'
+  | 'premium'
+  | 'reports'
+  | 'payments'
+  | 'email'
+  | 'support'
+  | 'deploy'
+  | 'content'
+  | 'logs';
 
 interface OwnerDashboardProps {
   currentUser: UserProfile | null;
+  initialSection?: OwnerSectionId;
   onBack: () => void;
   onNotify: (msg: string) => void;
   onEmailConfigChange?: (configured: boolean) => void;
@@ -101,12 +119,25 @@ interface OwnerOverviewData {
   subscriptions?: OwnerSubscriptionRow[];
   reports: Array<{
     id: string;
+    reporter_id?: string;
+    reporter_username?: string;
     reporter_name: string;
+    reporter_avatar_url?: string;
+    target_user_id?: string;
     target_name: string;
     target_username: string;
+    target_avatar_url?: string;
+    target_status?: string;
+    target_suspended_until?: number | null;
+    target_role?: string;
+    target_total_reports?: number;
+    target_open_reports?: number;
     reason: string;
     details: string;
     status: string;
+    resolution_action?: string;
+    admin_note?: string;
+    reviewed_at?: number | null;
     created_at: number;
   }>;
   transactions: Array<{
@@ -237,6 +268,7 @@ interface OwnerOverviewData {
 
 export function OwnerDashboard({
   currentUser,
+  initialSection,
   onBack,
   onNotify,
   onEmailConfigChange,
@@ -244,8 +276,10 @@ export function OwnerDashboard({
   onOpenPromoVideo,
 }: OwnerDashboardProps) {
   const [data, setData] = useState<OwnerOverviewData | null>(null);
-  const [section, setSection] = useState<'users' | 'premium' | 'reports' | 'payments' | 'email' | 'support' | 'deploy' | 'content' | 'logs'>('users');
-  const [autoPickedSection, setAutoPickedSection] = useState(false);
+  const [section, setSection] = useState<OwnerSectionId>(initialSection || 'users');
+  const [autoPickedSection, setAutoPickedSection] = useState(Boolean(initialSection));
+  const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'high' | 'resolved'>('all');
+  const [reportActionBusyId, setReportActionBusyId] = useState<string | null>(null);
   const [commName, setCommName] = useState('');
   const [commCat, setCommCat] = useState('Photography');
   const [premName, setPremName] = useState('');
@@ -464,16 +498,32 @@ export function OwnerDashboard({
     }
   }
 
-  async function handleResolveReport(reportId: string) {
+  async function handleResolveReport(
+    reportId: string,
+    opts?: {
+      status?: 'reviewed' | 'resolved' | 'dismissed';
+      action?: 'none' | 'warn' | 'temp_block' | 'suspend' | 'ban' | 'unblock';
+      hours?: number;
+      label?: string;
+    }
+  ) {
+    if (reportActionBusyId) return;
+    setReportActionBusyId(reportId);
     try {
       await apiFetch(`/api/owner/reports/${reportId}/resolve`, {
         method: 'POST',
-        body: JSON.stringify({ status: 'resolved' }),
+        body: JSON.stringify({
+          status: opts?.status || 'resolved',
+          action: opts?.action || 'none',
+          hours: opts?.hours,
+        }),
       });
-      onNotify('Report marked resolved.');
+      onNotify(opts?.label || 'Report updated.');
       loadOverview();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to resolve report');
+      onNotify(err instanceof Error ? err.message : 'Failed to update report');
+    } finally {
+      setReportActionBusyId(null);
     }
   }
 
@@ -1121,13 +1171,18 @@ export function OwnerDashboard({
             [
               ['users', 'Users'],
               ['premium', `Premium (${data?.analytics?.premiumMembers ?? 0})`],
-              ['reports', 'Reports'],
+              [
+                'reports',
+                (data?.analytics?.openReports ?? 0) > 0
+                  ? `Reports (${data?.analytics?.openReports})`
+                  : 'Reports',
+              ],
               ['payments', pendingPaymentsCount > 0 ? `Payments (${pendingPaymentsCount})` : 'Payments'],
               [
                 'email',
                 data?.emailSettings?.configured || data?.emailSettings?.savedInOwnerPanel
-                  ? 'Email & SMTP'
-                  : 'Email & SMTP (Optional)',
+                  ? 'Email & SMS'
+                  : 'Email & SMS',
               ],
               ['support', 'Support Links'],
               ['deploy', 'Server & APK'],
@@ -1763,38 +1818,296 @@ export function OwnerDashboard({
           )}
 
           {/* Reports Queue */}
-          {section === 'reports' && (
-            <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-3">
-              {data.reports.length === 0 ? (
-                <p className="text-xs text-slate-400">No complaints or reported accounts.</p>
-              ) : (
-                data.reports.map((r) => (
-                  <div
-                    key={r.id}
-                    className="p-4 rounded-2xl bg-[#0B0918] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                  >
+          {section === 'reports' && (() => {
+            const allReports = data.reports || [];
+            const openCount = allReports.filter((r) => r.status === 'open').length;
+            const highCount = allReports.filter((r) => getReportSeverity(r.reason) === 'high').length;
+            const repeatUserIds = new Set(
+              allReports
+                .filter((r) => Number(r.target_total_reports || 0) >= REPEAT_OFFENDER_THRESHOLD)
+                .map((r) => r.target_user_id || r.target_username)
+            );
+            const filteredReports = allReports.filter((r) => {
+              if (reportFilter === 'open') return r.status === 'open';
+              if (reportFilter === 'high') return getReportSeverity(r.reason) === 'high';
+              if (reportFilter === 'resolved') return r.status !== 'open';
+              return true;
+            });
+            return (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-4 rounded-2xl bg-[#131026] border border-white/10">
+                    <p className="text-[11px] text-slate-400">Total Reports</p>
+                    <p className="font-display text-2xl font-bold text-white mt-0.5">{allReports.length}</p>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#131026] border border-amber-400/25">
+                    <p className="text-[11px] text-amber-200/80">Open Pending</p>
+                    <p className="font-display text-2xl font-bold text-amber-300 mt-0.5">{openCount}</p>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#131026] border border-rose-400/25">
+                    <p className="text-[11px] text-rose-200/80">High Severity</p>
+                    <p className="font-display text-2xl font-bold text-rose-300 mt-0.5">{highCount}</p>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#131026] border border-pink-400/25">
+                    <p className="text-[11px] text-pink-200/80">Repeat Offenders (3+)</p>
+                    <p className="font-display text-2xl font-bold text-pink-300 mt-0.5">{repeatUserIds.size}</p>
+                  </div>
+                </div>
+
+                <div className="rounded-3xl bg-[#131026] border border-white/10 p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-white">
-                        Target: {r.target_name} (@{r.target_username}) · Reason: {r.reason}
-                      </p>
-                      <p className="text-slate-400 mt-1">
-                        Reported by {r.reporter_name} · {r.details || 'No details'} · Status: {r.status}
+                      <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
+                        <Flag className="w-4 h-4 text-rose-400" />
+                        User Safety Reports &amp; Moderation Queue
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Review harassment, sexual harassment, abuse, or scam reports and warn, suspend, or ban directly.
                       </p>
                     </div>
-                    {r.status !== 'resolved' && (
-                      <button
-                        type="button"
-                        onClick={() => handleResolveReport(r.id)}
-                        className="min-h-[36px] px-4 rounded-xl bg-emerald-500/20 text-emerald-200 font-medium shrink-0"
-                      >
-                        Resolve
-                      </button>
-                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ['all', `All (${allReports.length})`],
+                          ['open', `Open (${openCount})`],
+                          ['high', `High Severity (${highCount})`],
+                          ['resolved', `Reviewed (${allReports.length - openCount})`],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setReportFilter(id)}
+                          className={`min-h-[34px] px-3 rounded-xl text-[11px] font-semibold transition-colors ${
+                            reportFilter === id
+                              ? 'bg-rose-500/25 border border-rose-400/50 text-rose-100'
+                              : 'bg-[#0B0918] border border-white/10 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                ))
-              )}
-            </div>
-          )}
+
+                  {filteredReports.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-6 text-center">
+                      No user reports match this filter.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredReports.map((r) => {
+                        const severity = getReportSeverity(r.reason);
+                        const reasonLabel = getReportReasonLabel(r.reason);
+                        const totalForTarget = Number(r.target_total_reports || 1);
+                        const isRepeat = totalForTarget >= REPEAT_OFFENDER_THRESHOLD;
+                        const targetStatus = r.target_status || 'active';
+                        const isBusy = reportActionBusyId === r.id;
+                        const isOwnerTarget = r.target_role === 'owner' || r.target_user_id === currentUser?.id;
+                        return (
+                          <div
+                            key={r.id}
+                            data-testid={`admin-report-card-${r.id}`}
+                            className={`p-4 rounded-2xl bg-[#0B0918] border space-y-3 text-xs ${
+                              severity === 'high' && r.status === 'open'
+                                ? 'border-rose-500/45'
+                                : 'border-white/10'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                                      severity === 'high'
+                                        ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                                        : severity === 'medium'
+                                        ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                                        : 'bg-slate-500/20 border-white/15 text-slate-200'
+                                    }`}
+                                  >
+                                    {severity}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider ${
+                                      r.status === 'open'
+                                        ? 'bg-violet-500/20 text-violet-200'
+                                        : r.status === 'dismissed'
+                                        ? 'bg-slate-500/20 text-slate-300'
+                                        : 'bg-emerald-500/20 text-emerald-200'
+                                    }`}
+                                  >
+                                    {r.status}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                      isRepeat
+                                        ? 'bg-rose-600/30 border border-rose-400/50 text-rose-100'
+                                        : 'bg-white/5 text-slate-300'
+                                    }`}
+                                  >
+                                    {totalForTarget} report{totalForTarget === 1 ? '' : 's'} on user
+                                    {isRepeat ? ' · Repeat' : ''}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase ${
+                                      targetStatus === 'banned'
+                                        ? 'bg-rose-700/40 text-rose-100'
+                                        : targetStatus === 'suspended' || targetStatus === 'temp_blocked'
+                                        ? 'bg-amber-600/30 text-amber-100'
+                                        : 'bg-emerald-600/20 text-emerald-200'
+                                    }`}
+                                  >
+                                    {targetStatus.replace('_', ' ')}
+                                  </span>
+                                </div>
+
+                                <p className="font-semibold text-white text-sm pt-0.5">
+                                  {r.target_name}{' '}
+                                  <span className="text-violet-300 font-medium">@{r.target_username}</span>
+                                  <span className="text-slate-400 font-normal"> · {reasonLabel}</span>
+                                </p>
+                                <p className="text-slate-400">
+                                  Reported by{' '}
+                                  <span className="text-slate-200 font-medium">
+                                    {r.reporter_name}
+                                    {r.reporter_username ? ` (@${r.reporter_username})` : ''}
+                                  </span>{' '}
+                                  · {formatRelativeTime(r.created_at)}
+                                </p>
+                                {r.details && (
+                                  <p className="text-slate-200 bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 mt-1 leading-relaxed">
+                                    {r.details}
+                                  </p>
+                                )}
+                                {r.resolution_action && (
+                                  <p className="text-[11px] text-emerald-300 pt-0.5">
+                                    Action taken: {r.resolution_action.replace('_', ' ')}
+                                    {r.reviewed_at ? ` · ${formatRelativeTime(r.reviewed_at)}` : ''}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {!isOwnerTarget && (
+                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    handleResolveReport(r.id, {
+                                      status: 'resolved',
+                                      action: 'warn',
+                                      label: `Warning sent to @${r.target_username}.`,
+                                    })
+                                  }
+                                  className="min-h-[34px] px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-amber-100 font-semibold disabled:opacity-50"
+                                >
+                                  Warn
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    handleResolveReport(r.id, {
+                                      status: 'resolved',
+                                      action: 'temp_block',
+                                      hours: 24,
+                                      label: `Suspended @${r.target_username} for 24h.`,
+                                    })
+                                  }
+                                  className="min-h-[34px] px-3 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/30 text-orange-100 font-semibold disabled:opacity-50"
+                                >
+                                  Suspend 24h
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    handleResolveReport(r.id, {
+                                      status: 'resolved',
+                                      action: 'temp_block',
+                                      hours: 24 * 7,
+                                      label: `Suspended @${r.target_username} for 7 days.`,
+                                    })
+                                  }
+                                  className="min-h-[34px] px-3 rounded-xl bg-orange-600/25 hover:bg-orange-600/35 border border-orange-400/40 text-orange-100 font-semibold disabled:opacity-50"
+                                >
+                                  Suspend 7d
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    handleResolveReport(r.id, {
+                                      status: 'resolved',
+                                      action: 'ban',
+                                      label: `Permanently banned @${r.target_username}.`,
+                                    })
+                                  }
+                                  className="min-h-[34px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold disabled:opacity-50"
+                                >
+                                  Ban
+                                </button>
+                                {targetStatus !== 'active' && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      handleResolveReport(r.id, {
+                                        status: 'resolved',
+                                        action: 'unblock',
+                                        label: `Restored @${r.target_username}.`,
+                                      })
+                                    }
+                                    className="min-h-[34px] px-3 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/35 border border-emerald-400/30 text-emerald-100 font-semibold disabled:opacity-50"
+                                  >
+                                    Unblock
+                                  </button>
+                                )}
+                                {r.status === 'open' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleResolveReport(r.id, {
+                                          status: 'dismissed',
+                                          action: 'none',
+                                          label: 'Report dismissed.',
+                                        })
+                                      }
+                                      className="min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 font-medium disabled:opacity-50 sm:ml-auto"
+                                    >
+                                      Dismiss
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        handleResolveReport(r.id, {
+                                          status: 'resolved',
+                                          action: 'none',
+                                          label: 'Report marked resolved.',
+                                        })
+                                      }
+                                      className="min-h-[34px] px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold disabled:opacity-50"
+                                    >
+                                      Mark Resolved
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Pending Paytm Verification Queue, Auto-Verification Engine, QR Setup & Payment Ledger */}
           {section === 'payments' && (
@@ -2526,6 +2839,7 @@ export function OwnerDashboard({
 
           {/* Standalone Email & Cloud HTTPS OTP Delivery Configuration & Live Test */}
           {section === 'email' && (
+            <>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <form
                 onSubmit={handleSaveEmailSettings}
@@ -2981,6 +3295,8 @@ export function OwnerDashboard({
                 </button>
               </form>
             </div>
+            <OwnerSmsSettingsCard onNotify={onNotify} />
+          </>
           )}
 
           {/* Owner Support Channel Links (WhatsApp, Instagram, Telegram) */}

@@ -92,6 +92,26 @@ export const INDIAN_QUICK_SEARCHES: ReadonlyArray<string> = [
   'Lo-Fi Hindi',
 ];
 
+export const GLOBAL_INSTAGRAM_QUICK_SEARCHES: ReadonlyArray<string> = [
+  'Trending Reels',
+  'The Weeknd',
+  'Taylor Swift',
+  'Phonk',
+  'Drake',
+  'BTS',
+  'Bad Bunny',
+  'Billie Eilish',
+  'Sabrina Carpenter',
+  'Afrobeats',
+  'Ed Sheeran',
+  'Lo-Fi Beats',
+];
+
+export const ALL_INSTAGRAM_QUICK_SEARCHES: ReadonlyArray<string> = [
+  ...INDIAN_QUICK_SEARCHES,
+  ...GLOBAL_INSTAGRAM_QUICK_SEARCHES,
+];
+
 const CORE_FLAGSHIP_SONGS: VibeSong[] = [
   // === LATEST 2025-26 VIRAL & TRENDING ===
   {
@@ -2142,7 +2162,9 @@ export function sanitizeSongMetadata(input: {
     rawUrl.startsWith('/api/media/file/') ||
     rawUrl.startsWith('https://') ||
     rawUrl.startsWith('http://') ||
-    rawUrl.startsWith('vibetribe-synth:')
+    rawUrl.startsWith('vibetribe-synth:') ||
+    rawUrl.startsWith('vibetribe-sfx:') ||
+    rawUrl.startsWith('vibetribe-dialogue:')
       ? rawUrl
       : '';
   return {

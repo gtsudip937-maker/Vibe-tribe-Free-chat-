@@ -144,3 +144,34 @@ export function formatCallMediaErrorMessage(err: unknown, callType: 'voice' | 'v
     : 'Unable to access microphone for voice call.';
 }
 
+export function isScreenShareSupported(nav?: {
+  mediaDevices?: { getDisplayMedia?: unknown } | null;
+}): boolean {
+  const target = nav ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+  return Boolean(target?.mediaDevices && typeof target.mediaDevices.getDisplayMedia === 'function');
+}
+
+export function formatScreenShareErrorMessage(err: unknown): string {
+  const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'AbortError') {
+    return 'Screen share cancelled or permission denied.';
+  }
+  if (name === 'NotSupportedError' || name === 'TypeError') {
+    return 'Screen sharing is not supported in this browser or WebView. Open VIBE TRIBE in Chrome/Edge over HTTPS.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Unable to capture screen right now. Close other screen-capture apps and try again.';
+  }
+  return 'Could not start screen sharing on this device.';
+}
+
+export function resolveRemoteVideoFitMode(peerScreenSharing: boolean): 'object-contain' | 'object-cover' {
+  return peerScreenSharing ? 'object-contain' : 'object-cover';
+}
+
+export function shouldShowRemoteVideoLayer(
+  callType: 'voice' | 'video',
+  peerScreenSharing: boolean
+): boolean {
+  return callType === 'video' || peerScreenSharing;
+}

@@ -4,8 +4,12 @@ import {
   Maximize2,
   Mic,
   MicOff,
+  Minimize2,
+  MonitorOff,
+  MonitorUp,
   Phone,
   PhoneOff,
+  ShieldAlert,
   SwitchCamera,
   Video,
   VideoOff,
@@ -15,6 +19,8 @@ import {
 import { Avatar } from './Avatar';
 import {
   computeIncomingCallBannerTopPx,
+  resolveRemoteVideoFitMode,
+  shouldShowRemoteVideoLayer,
   type ActiveCallSession,
   type IncomingCallOffer,
 } from '../lib/callSignaling';
@@ -28,6 +34,9 @@ interface GlobalCallOverlayProps {
   camOff: boolean;
   speakerOn: boolean;
   facingMode: 'user' | 'environment';
+  screenSharing: boolean;
+  peerScreenSharing: boolean;
+  screenShareSupported: boolean;
   hasBottomNav: boolean;
   localVideoRef: RefObject<HTMLVideoElement | null>;
   remoteVideoRef: RefObject<HTMLVideoElement | null>;
@@ -40,6 +49,7 @@ interface GlobalCallOverlayProps {
   onToggleMic: () => void;
   onToggleCam: () => void;
   onSwitchCamera: () => void;
+  onToggleScreenShare: () => void;
   onToggleSpeaker: () => void;
 }
 
@@ -72,6 +82,9 @@ export function GlobalCallOverlay({
   camOff,
   speakerOn,
   facingMode,
+  screenSharing,
+  peerScreenSharing,
+  screenShareSupported,
   hasBottomNav,
   localVideoRef,
   remoteVideoRef,
@@ -84,6 +97,7 @@ export function GlobalCallOverlay({
   onToggleMic,
   onToggleCam,
   onSwitchCamera,
+  onToggleScreenShare,
   onToggleSpeaker,
 }: GlobalCallOverlayProps) {
   const [bannerTopPx, setBannerTopPx] = useState<number>(() =>
@@ -94,6 +108,33 @@ export function GlobalCallOverlay({
           viewportWidth: window.innerWidth,
         })
   );
+  const [showShareConfirm, setShowShareConfirm] = useState(false);
+  const [peerScreenFill, setPeerScreenFill] = useState(false);
+
+  useEffect(() => {
+    if (!activeCall) {
+      setShowShareConfirm(false);
+      setPeerScreenFill(false);
+    }
+  }, [activeCall?.callId]);
+
+  useEffect(() => {
+    if (!peerScreenSharing) {
+      setPeerScreenFill(false);
+    }
+  }, [peerScreenSharing]);
+
+  const handleScreenShareButtonClick = () => {
+    if (screenSharing) {
+      onToggleScreenShare();
+      return;
+    }
+    if (!screenShareSupported) {
+      onToggleScreenShare();
+      return;
+    }
+    setShowShareConfirm(true);
+  };
 
   useEffect(() => {
     const recompute = () => {
@@ -188,15 +229,48 @@ export function GlobalCallOverlay({
           data-testid="active-call-fullscreen"
           className="fixed inset-0 z-[75] bg-[#080614] overflow-hidden select-none"
         >
-          {/* Edge-to-Edge Remote Video Layer for Video Calls */}
-          {activeCall.callType === 'video' ? (
+          {/* Edge-to-Edge Remote Video / WhatsApp-style Screen Share Layer */}
+          {screenSharing && !peerScreenSharing ? (
+            <div className="absolute inset-0 bg-[#0A1014] flex flex-col items-center justify-center px-6 text-center">
+              <div className="relative mb-5">
+                <div className="w-24 h-24 rounded-full bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center">
+                  <MonitorUp className="w-10 h-10 text-emerald-300" />
+                </div>
+                <span className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-emerald-400 border-4 border-[#0A1014] animate-pulse" />
+              </div>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                You&apos;re sharing your screen
+              </h2>
+              <p className="mt-1.5 max-w-sm text-xs sm:text-sm text-slate-300">
+                Everything visible on your screen is being shared live with{' '}
+                <span className="font-semibold text-white">{activeCall.peerName}</span>.
+              </p>
+              <button
+                type="button"
+                data-testid="whatsapp-stop-share-btn"
+                onClick={onToggleScreenShare}
+                className="mt-6 min-h-[46px] px-7 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-95 transition-all text-white text-sm font-bold flex items-center gap-2 shadow-[0_12px_30px_rgba(225,29,72,0.4)]"
+              >
+                <MonitorOff className="w-4 h-4" />
+                Stop sharing
+              </button>
+              {/* Keep remote video element mounted quietly in background when peer video arrives */}
+              <video ref={remoteVideoRef} autoPlay playsInline className="hidden" />
+            </div>
+          ) : shouldShowRemoteVideoLayer(activeCall.callType, peerScreenSharing) ? (
             <div className="absolute inset-0 bg-black">
               <video
                 ref={remoteVideoRef}
                 data-testid="remote-video-fullscreen"
                 autoPlay
                 playsInline
-                className="w-full h-full object-cover"
+                className={`w-full h-full ${
+                  peerScreenSharing
+                    ? peerScreenFill
+                      ? 'object-cover'
+                      : resolveRemoteVideoFitMode(true)
+                    : 'object-cover'
+                }`}
               />
               {activeCall.status === 'calling' && (
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#090616]/75 backdrop-blur-sm">
@@ -259,34 +333,112 @@ export function GlobalCallOverlay({
             </span>
           </div>
 
-          {/* Compact 9:16 Bottom-Left Self Camera Preview PiP for Video Calls */}
-          {activeCall.callType === 'video' && (
+          {/* WhatsApp-style Live Screen Share Status Pill + Zoom Fit/Fill Toggle */}
+          {peerScreenSharing && (
+            <div
+              style={{ top: 'calc(4.75rem + var(--vt-safe-top, 0px))' }}
+              className="fixed left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-emerald-400/45 shadow-lg flex items-center gap-2 text-[11px] font-semibold text-emerald-100 whitespace-nowrap"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span>{activeCall.peerName} is sharing screen</span>
+              <button
+                type="button"
+                onClick={() => setPeerScreenFill((v) => !v)}
+                className="ml-1 px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold flex items-center gap-1"
+              >
+                {peerScreenFill ? (
+                  <>
+                    <Minimize2 className="w-3 h-3" /> Fit
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3 h-3" /> Fill
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* WhatsApp-style Pre-Share Confirmation Sheet */}
+          {showShareConfirm && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Start screen sharing confirmation"
+              className="fixed inset-0 z-[85] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+            >
+              <div className="w-full max-w-sm rounded-3xl bg-[#161E24] border border-white/15 shadow-2xl p-6 space-y-4 text-center">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/20 border border-emerald-400/35 flex items-center justify-center">
+                  <ShieldAlert className="w-7 h-7 text-emerald-300" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="font-display text-lg font-bold text-white">
+                    Share your screen?
+                  </h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Everything on your screen — including notifications, messages, and media — will
+                    be visible to <span className="font-semibold text-white">{activeCall.peerName}</span>.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowShareConfirm(false)}
+                    className="flex-1 min-h-[44px] rounded-2xl bg-white/10 hover:bg-white/20 text-sm font-semibold text-white transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="confirm-start-screen-share-btn"
+                    onClick={() => {
+                      setShowShareConfirm(false);
+                      onToggleScreenShare();
+                    }}
+                    className="flex-1 min-h-[44px] rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-bold transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <MonitorUp className="w-4 h-4" />
+                    Start sharing
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Compact 9:16 Bottom-Left Self Camera / Screen Share Preview PiP */}
+          {(activeCall.callType === 'video' || screenSharing) && (
             <button
               type="button"
               data-testid="local-video-pip"
-              onClick={onSwitchCamera}
-              title="Tap to switch front/back camera"
-              aria-label="Self camera preview. Tap to switch camera"
+              onClick={screenSharing ? onToggleScreenShare : onSwitchCamera}
+              title={screenSharing ? 'Tap to stop screen share' : 'Tap to switch front/back camera'}
+              aria-label={screenSharing ? 'Your shared screen preview. Tap to stop' : 'Self camera preview. Tap to switch camera'}
               style={{ bottom: 'calc(6.5rem + var(--vt-safe-bottom, 0px))' }}
-              className="fixed left-3.5 sm:left-6 z-20 w-[86px] sm:w-[104px] aspect-[9/16] rounded-2xl overflow-hidden bg-[#131026] border-2 border-white/30 shadow-[0_14px_34px_rgba(0,0,0,0.65)] group"
+              className={`fixed left-3.5 sm:left-6 z-20 ${
+                screenSharing ? 'w-[128px] sm:w-[164px] aspect-video' : 'w-[86px] sm:w-[104px] aspect-[9/16]'
+              } rounded-2xl overflow-hidden bg-[#131026] border-2 ${
+                screenSharing ? 'border-emerald-400/70' : 'border-white/30'
+              } shadow-[0_14px_34px_rgba(0,0,0,0.65)] group`}
             >
               <video
                 ref={localVideoRef}
                 autoPlay
                 muted
                 playsInline
-                className={`w-full h-full object-cover ${
-                  facingMode === 'user' ? '-scale-x-100' : ''
-                } ${camOff ? 'opacity-20' : 'opacity-100'}`}
+                className={`w-full h-full ${
+                  screenSharing ? 'object-contain bg-black' : 'object-cover'
+                } ${
+                  !screenSharing && facingMode === 'user' ? '-scale-x-100' : ''
+                } ${!screenSharing && camOff ? 'opacity-20' : 'opacity-100'}`}
               />
-              {camOff && (
+              {!screenSharing && camOff && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60 text-white/80">
                   <VideoOff className="w-4 h-4" />
                   <span className="text-[9px] font-semibold">Cam Off</span>
                 </div>
               )}
               <span className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-black/60 backdrop-blur-sm text-white flex items-center justify-center border border-white/15">
-                <SwitchCamera className="w-3 h-3" />
+                {screenSharing ? <MonitorOff className="w-3 h-3 text-rose-300" /> : <SwitchCamera className="w-3 h-3" />}
               </span>
             </button>
           )}
@@ -335,6 +487,29 @@ export function GlobalCallOverlay({
 
               <button
                 type="button"
+                data-testid="screen-share-btn"
+                onClick={handleScreenShareButtonClick}
+                aria-label={screenSharing ? 'Stop screen sharing' : 'Share your screen'}
+                title={
+                  screenSharing
+                    ? 'Stop Screen Share'
+                    : screenShareSupported
+                      ? 'Share Screen'
+                      : 'Screen Share (requires supported browser over HTTPS)'
+                }
+                className={`min-h-[48px] min-w-[48px] sm:min-h-[52px] sm:min-w-[52px] rounded-full flex items-center justify-center transition-colors ${
+                  screenSharing
+                    ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
+                    : screenShareSupported
+                      ? 'bg-white/15 hover:bg-white/25 text-white'
+                      : 'bg-white/10 text-white/45'
+                }`}
+              >
+                {screenSharing ? <MonitorOff className="w-5 h-5" /> : <MonitorUp className="w-5 h-5" />}
+              </button>
+
+              <button
+                type="button"
                 onClick={onToggleSpeaker}
                 aria-label="Toggle speaker"
                 className={`min-h-[48px] min-w-[48px] sm:min-h-[52px] sm:min-w-[52px] rounded-full flex items-center justify-center transition-colors ${
@@ -369,7 +544,7 @@ export function GlobalCallOverlay({
           }}
           className="fixed right-3 left-3 sm:left-auto sm:right-5 sm:w-[340px] z-[72] rounded-2xl bg-[#15112B]/96 backdrop-blur-xl border border-emerald-400/45 shadow-[0_14px_40px_rgba(0,0,0,0.6)] p-2.5 flex items-center justify-between gap-2.5"
         >
-          {activeCall.callType === 'video' && (
+          {shouldShowRemoteVideoLayer(activeCall.callType, peerScreenSharing) && (
             <button
               type="button"
               onClick={onExpandCall}
@@ -380,7 +555,7 @@ export function GlobalCallOverlay({
                 ref={remoteVideoRef}
                 autoPlay
                 playsInline
-                className="w-full h-full object-cover"
+                className={`w-full h-full ${resolveRemoteVideoFitMode(peerScreenSharing)}`}
               />
             </button>
           )}
@@ -391,7 +566,7 @@ export function GlobalCallOverlay({
             onClick={onExpandCall}
             className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-1 px-1 rounded-xl hover:bg-white/5 transition-colors"
           >
-            {activeCall.callType !== 'video' && (
+            {!shouldShowRemoteVideoLayer(activeCall.callType, peerScreenSharing) && (
               <Avatar src={activeCall.peerAvatar || ''} name={activeCall.peerName} size="sm" />
             )}
             <div className="min-w-0">

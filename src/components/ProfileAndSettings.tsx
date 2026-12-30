@@ -25,6 +25,7 @@ import {
   RotateCw,
   Share2,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   TrendingUp,
@@ -48,6 +49,8 @@ import {
   InstagramArchivedPanel,
   InstagramSavedPanel,
 } from './InstagramSavedArchiveTabs';
+import { VibeHubModal } from './VibeHubModal';
+import { SuggestedFollowersStrip } from './SuggestedFollowersStrip';
 import {
   buildProfileSharePayload,
   computePostViewEstimate,
@@ -134,6 +137,25 @@ export function ProfileAndSettings({
   const [activeGridTab, setActiveGridTab] = useState<ProfileGridTab>('posts');
   const [extraProfileView, setExtraProfileView] = useState<'none' | 'saved' | 'archived'>('none');
   const [closeFriendsOpen, setCloseFriendsOpen] = useState(false);
+  const [vibeHubOpen, setVibeHubOpen] = useState(false);
+  const [activeMoodAura, setActiveMoodAura] = useState<{
+    emoji: string;
+    label: string;
+    tagline: string;
+    ringGradient: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setActiveMoodAura(null);
+      return;
+    }
+    apiFetch<{ aura: { emoji: string; label: string; tagline: string; ringGradient: string } | null }>(
+      `/api/vibe/aura/${currentUser.id}`
+    )
+      .then((r) => setActiveMoodAura(r.aura || null))
+      .catch(() => {});
+  }, [currentUser?.id]);
 
   // Modals & Settings Drawer
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
@@ -807,21 +829,21 @@ export function ProfileAndSettings({
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </button>
 
-            {/* Side-by-Side Action Buttons: Edit Profile, Share Profile & Close Friends */}
-            <div className="grid grid-cols-3 gap-2">
+            {/* Side-by-Side Action Buttons: Edit Profile, Share, Close Friends & Vibe Hub */}
+            <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
                 data-testid="profile-edit-btn"
                 onClick={() => setEditProfileOpen(true)}
-                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                className="min-h-[40px] px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white whitespace-nowrap transition-colors"
               >
-                Edit profile
+                Edit
               </button>
               <button
                 type="button"
                 data-testid="profile-share-btn"
                 onClick={handleShareProfile}
-                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
+                className="min-h-[40px] px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
               >
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
                 Share
@@ -830,15 +852,52 @@ export function ProfileAndSettings({
                 type="button"
                 data-testid="profile-close-friends-btn"
                 onClick={() => setCloseFriendsOpen(true)}
-                className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-200 whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
+                className="min-h-[40px] px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-200 whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
               >
                 <Star className="w-3.5 h-3.5 shrink-0 fill-emerald-400 text-emerald-400" />
                 Close
               </button>
+              <button
+                type="button"
+                data-testid="profile-vibehub-btn"
+                onClick={() => setVibeHubOpen(true)}
+                className="min-h-[40px] px-2 rounded-xl bg-gradient-to-r from-[#8B5CF6]/30 to-[#EC4899]/30 hover:from-[#8B5CF6]/45 hover:to-[#EC4899]/45 border border-pink-400/35 text-xs font-semibold text-pink-100 whitespace-nowrap flex items-center justify-center gap-1 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-pink-300" />
+                {activeMoodAura ? activeMoodAura.emoji : 'Vibe'}
+              </button>
             </div>
+            {activeMoodAura && (
+              <button
+                type="button"
+                onClick={() => setVibeHubOpen(true)}
+                className="w-full px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 flex items-center justify-between gap-2 text-left transition-colors"
+              >
+                <span className="text-xs text-white truncate">
+                  {activeMoodAura.emoji} <strong>{activeMoodAura.label}</strong> ·{' '}
+                  <span className="text-slate-300">{activeMoodAura.tagline}</span>
+                </span>
+                <span className="text-[10px] font-medium text-pink-300 shrink-0">Change</span>
+              </button>
+            )}
+            <VibeHubModal
+              open={vibeHubOpen}
+              onClose={() => setVibeHubOpen(false)}
+              onNotify={onNotify}
+              onAuraChanged={(aura) => setActiveMoodAura(aura)}
+            />
 
             {/* Permanent Story Highlights Row */}
             <InstagramHighlightsRow userId={currentUser.id} isOwner onNotify={onNotify} />
+
+            {/* Suggested Followers Strip (Discover People on Profile) */}
+            <SuggestedFollowersStrip
+              compact
+              title="Discover people"
+              currentUserId={currentUser.id}
+              onOpenUserProfile={onOpenUserProfile}
+              onNotify={onNotify}
+            />
 
             {/* Highlights / Stories Circular Row */}
             <div className="flex items-start gap-4 overflow-x-auto pb-1 pt-1">

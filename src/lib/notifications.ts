@@ -18,6 +18,7 @@ export type NotificationVisualKind =
   | 'message'
   | 'call'
   | 'group'
+  | 'report'
   | 'system';
 
 export function getNotificationVisualKind(type: string): NotificationVisualKind {
@@ -47,6 +48,11 @@ export function getNotificationVisualKind(type: string): NotificationVisualKind 
       return 'call';
     case 'group':
       return 'group';
+    case 'admin_report':
+    case 'report_received':
+    case 'moderation_warning':
+    case 'suspension':
+      return 'report';
     default:
       return 'system';
   }
@@ -84,6 +90,7 @@ export function isNotificationNavigable(n: Pick<AppNotification, 'type' | 'meta'
       meta.userId ||
       meta.peerId ||
       meta.groupId ||
+      meta.section ||
       n.actor?.id ||
       n.type === 'story_mention' ||
       n.type === 'reel_tag' ||
@@ -93,7 +100,9 @@ export function isNotificationNavigable(n: Pick<AppNotification, 'type' | 'meta'
       n.type === 'comment' ||
       n.type === 'message' ||
       n.type === 'call' ||
-      n.type === 'group'
+      n.type === 'group' ||
+      n.type === 'admin_report' ||
+      n.type === 'report_received'
   );
 }
 

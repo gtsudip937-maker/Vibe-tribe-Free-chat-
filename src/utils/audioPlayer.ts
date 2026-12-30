@@ -1,4 +1,5 @@
 import { INDIAN_CURATED_SONGS, findSongByMeta } from '../lib/music';
+import { REEL_DIALOGUES, triggerWebAudioSfx } from '../lib/audioFxLibrary';
 
 type PlaybackListener = (playingKey: string | null) => void;
 
@@ -76,7 +77,15 @@ class VibeSongPlayer {
     }
     if (this.synthTimer !== null) {
       window.clearInterval(this.synthTimer);
+      window.clearTimeout(this.synthTimer);
       this.synthTimer = null;
+    }
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore speech cancel errors
     }
     this.currentKey = null;
     this.emit();
@@ -149,6 +158,76 @@ class VibeSongPlayer {
     audio.onended = null;
 
     let url = (opts.songUrl || '').trim();
+
+    // Instant zero-latency synthesized Sound Effects playback
+    if (url.startsWith('vibetribe-sfx:')) {
+      const sfxId = url.slice('vibetribe-sfx:'.length);
+      try {
+        if (this.audioCtx) {
+          const durMs = triggerWebAudioSfx(this.audioCtx, sfxId);
+          this.synthTimer = window.setTimeout(() => {
+            if (this.playbackSessionId === sessionId) {
+              this.currentKey = null;
+              this.emit();
+            }
+          }, durMs);
+        } else {
+          this.currentKey = null;
+          this.emit();
+        }
+      } catch {
+        this.currentKey = null;
+        this.emit();
+      }
+      return;
+    }
+
+    // Instant spoken Reels Dialogue playback (Web Speech API + subtle atmospheric chord)
+    if (url.startsWith('vibetribe-dialogue:')) {
+      const dlgId = url.slice('vibetribe-dialogue:'.length);
+      const item = REEL_DIALOGUES.find((d) => d.id === dlgId);
+      if (!item) {
+        this.currentKey = null;
+        this.emit();
+        return;
+      }
+      try {
+        if (this.audioCtx) {
+          triggerWebAudioSfx(this.audioCtx, 'vinyl_pop');
+        }
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          const utter = new SpeechSynthesisUtterance(item.line);
+          utter.lang = item.language === 'Hindi' ? 'hi-IN' : 'en-US';
+          utter.rate = 0.96;
+          utter.pitch = 1.0;
+          utter.onend = () => {
+            if (this.playbackSessionId === sessionId) {
+              this.currentKey = null;
+              this.emit();
+            }
+          };
+          utter.onerror = () => {
+            if (this.playbackSessionId === sessionId) {
+              this.currentKey = null;
+              this.emit();
+            }
+          };
+          window.speechSynthesis.speak(utter);
+        } else {
+          this.synthTimer = globalThis.setTimeout(() => {
+            if (this.playbackSessionId === sessionId) {
+              this.currentKey = null;
+              this.emit();
+            }
+          }, 2000) as unknown as number;
+        }
+      } catch {
+        this.currentKey = null;
+        this.emit();
+      }
+      return;
+    }
+
     const matched =
       (url.startsWith('vibetribe-synth:')
         ? INDIAN_CURATED_SONGS.find((s) => `vibetribe-synth:${s.id}` === url)

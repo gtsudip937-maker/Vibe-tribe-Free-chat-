@@ -17,6 +17,12 @@ import {
   toggleReactionMap,
 } from '../../src/lib/chatHelpers.ts';
 import { isE2eeMessage, maskEncryptedPreview } from '../../src/lib/e2ee.ts';
+import {
+  formatViewOncePreview,
+  inferViewOnceKind,
+  normalizeViewLimit,
+  shouldMaskViewOnceContent,
+} from '../../src/lib/viewOnce.ts';
 
 export const chatRouter = Router();
 
@@ -50,20 +56,29 @@ interface RawMessageRow {
   reply_preview?: string;
   reply_sender_name?: string;
   reactions_json?: string;
+  view_limit?: number;
+  views_used?: number;
   created_at: number;
 }
 
-function serializeDmMessage(m: RawMessageRow) {
-  const text = unwrapMessageAtRest(m.text);
+function serializeDmMessage(m: RawMessageRow, viewerId?: string) {
+  const rawText = unwrapMessageAtRest(m.text);
+  const viewLimit = normalizeViewLimit(m.view_limit);
+  const viewsUsed = Math.max(0, Math.floor(Number(m.views_used) || 0));
+  const isSender = Boolean(viewerId && viewerId === m.sender_id);
+  const viewOnceKind = inferViewOnceKind({ mediaType: m.media_type, text: rawText });
+  const maskForRecipient = shouldMaskViewOnceContent({ viewLimit, isSender });
+  const expired = viewLimit > 0 && viewsUsed >= viewLimit;
+
   return {
     id: m.id,
     senderId: m.sender_id,
     receiverId: m.receiver_id,
-    text,
-    encrypted: isE2eeMessage(text),
-    mediaUrl: m.media_url,
-    mediaType: m.media_type,
-    fileName: m.file_name,
+    text: maskForRecipient ? '' : rawText,
+    encrypted: maskForRecipient ? false : isE2eeMessage(rawText),
+    mediaUrl: maskForRecipient ? '' : m.media_url,
+    mediaType: maskForRecipient ? viewOnceKind : m.media_type,
+    fileName: maskForRecipient ? '' : m.file_name,
     status: m.status,
     replyTo: m.reply_to_id
       ? {
@@ -73,6 +88,10 @@ function serializeDmMessage(m: RawMessageRow) {
         }
       : null,
     reactions: parseReactionsMap(m.reactions_json),
+    viewLimit,
+    viewsUsed,
+    viewOnceExpired: expired,
+    viewOnceKind,
     createdAt: m.created_at,
   };
 }
@@ -132,6 +151,8 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
             media_type: string;
             sender_id: string;
             status: string;
+            view_limit?: number;
+            views_used?: number;
             created_at: number;
           }
         | undefined;
@@ -163,11 +184,15 @@ chatRouter.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
         lastMessage: lastMsg
           ? (() => {
               const dec = unwrapMessageAtRest(lastMsg.text);
-              const preview = isE2eeMessage(dec)
-                ? '🔒 Encrypted message'
-                : lastMsg.media_type === 'audio'
-                  ? buildReplyPreview({ text: dec, mediaType: 'audio' })
-                  : stripVoiceWaveToken(dec) || (lastMsg.media_type ? `[${lastMsg.media_type}]` : '');
+              const lmLimit = normalizeViewLimit(lastMsg.view_limit);
+              const lmKind = inferViewOnceKind({ mediaType: lastMsg.media_type, text: dec });
+              const preview = lmLimit > 0
+                ? formatViewOncePreview(lmLimit, lmKind)
+                : isE2eeMessage(dec)
+                  ? '🔒 Encrypted message'
+                  : lastMsg.media_type === 'audio'
+                    ? buildReplyPreview({ text: dec, mediaType: 'audio' })
+                    : stripVoiceWaveToken(dec) || (lastMsg.media_type ? `[${lastMsg.media_type}]` : '');
               return {
                 id: lastMsg.id,
                 text: preview,
@@ -210,7 +235,7 @@ chatRouter.get('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   const followStatus = getFollowMessagingStatus(userId, peerId);
 
   res.json({
-    messages: rows.map(serializeDmMessage),
+    messages: rows.map((r) => serializeDmMessage(r, userId)),
     ...followStatus,
   });
 });
@@ -251,13 +276,15 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  const { text, mediaUrl, mediaType, fileName, replyToId } = req.body as {
+  const { text, mediaUrl, mediaType, fileName, replyToId, viewLimit } = req.body as {
     text?: string;
     mediaUrl?: string;
     mediaType?: string;
     fileName?: string;
     replyToId?: string;
+    viewLimit?: number;
   };
+  const safeViewLimit = normalizeViewLimit(viewLimit);
 
   const cleanText = (text || '').trim().slice(0, 6000);
   if (!cleanText && !mediaUrl) {
@@ -273,25 +300,28 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   if (replyToId && typeof replyToId === 'string') {
     const target = db
       .prepare(
-        `SELECT m.id, m.text, m.media_type, m.file_name, u.display_name
+        `SELECT m.id, m.text, m.media_type, m.file_name, m.view_limit, u.display_name
          FROM messages m
          JOIN users u ON u.id = m.sender_id
          WHERE m.id = ?
            AND ((m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?))`
       )
       .get(replyToId.trim(), user.id, peerId, peerId, user.id) as
-      | { id: string; text: string; media_type: string; file_name: string; display_name: string }
+      | { id: string; text: string; media_type: string; file_name: string; view_limit?: number; display_name: string }
       | undefined;
     if (target) {
       resolvedReplyId = target.id;
       const targetPlain = unwrapMessageAtRest(target.text);
-      resolvedReplyPreview = isE2eeMessage(targetPlain)
-        ? '🔒 Encrypted message'
-        : buildReplyPreview({
-            text: targetPlain,
-            mediaType: target.media_type,
-            fileName: target.file_name,
-          });
+      const tLimit = normalizeViewLimit(target.view_limit);
+      resolvedReplyPreview = tLimit > 0
+        ? formatViewOncePreview(tLimit, inferViewOnceKind({ mediaType: target.media_type, text: targetPlain }))
+        : isE2eeMessage(targetPlain)
+          ? '🔒 Encrypted message'
+          : buildReplyPreview({
+              text: targetPlain,
+              mediaType: target.media_type,
+              fileName: target.file_name,
+            });
       resolvedReplySender = target.display_name;
     }
   }
@@ -304,8 +334,8 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
   db.prepare(
     `INSERT INTO messages (
        id, sender_id, receiver_id, text, media_url, media_type, file_name, status,
-       reply_to_id, reply_preview, reply_sender_name, reactions_json, encrypted, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)`
+       reply_to_id, reply_preview, reply_sender_name, reactions_json, encrypted, view_limit, views_used, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, 0, ?)`
   ).run(
     id,
     user.id,
@@ -319,10 +349,13 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     resolvedReplyPreview,
     resolvedReplySender,
     wrapped.encrypted,
+    safeViewLimit,
     now
   );
 
-  const msgObj = {
+  const viewOnceKind = inferViewOnceKind({ mediaType: mediaType || '', text: cleanText });
+
+  const senderMsgObj = {
     id,
     senderId: user.id,
     receiverId: peerId,
@@ -336,15 +369,32 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
       ? { id: resolvedReplyId, text: resolvedReplyPreview, senderName: resolvedReplySender }
       : null,
     reactions: {},
+    viewLimit: safeViewLimit,
+    viewsUsed: 0,
+    viewOnceExpired: false,
+    viewOnceKind,
     createdAt: now,
   };
 
-  sendToUser(peerId, 'chat:message', msgObj);
-  const cleanPreview = isClientE2ee
-    ? maskEncryptedPreview(cleanText)
-    : mediaType === 'audio'
-      ? buildReplyPreview({ text: cleanText, mediaType: 'audio' })
-      : stripVoiceWaveToken(cleanText);
+  const recipientMsgObj = safeViewLimit > 0
+    ? {
+        ...senderMsgObj,
+        text: '',
+        encrypted: false,
+        mediaUrl: '',
+        mediaType: viewOnceKind,
+        fileName: '',
+      }
+    : senderMsgObj;
+
+  sendToUser(peerId, 'chat:message', recipientMsgObj);
+  const cleanPreview = safeViewLimit > 0
+    ? formatViewOncePreview(safeViewLimit, viewOnceKind)
+    : isClientE2ee
+      ? maskEncryptedPreview(cleanText)
+      : mediaType === 'audio'
+        ? buildReplyPreview({ text: cleanText, mediaType: 'audio' })
+        : stripVoiceWaveToken(cleanText);
   createNotification(
     peerId,
     user.id,
@@ -354,7 +404,79 @@ chatRouter.post('/messages/:peerId', requireAuth, (req: AuthedRequest, res) => {
     { peerId: user.id, chatTab: 'direct', messageId: id }
   );
 
-  res.status(201).json({ message: msgObj });
+  res.status(201).json({ message: senderMsgObj });
+});
+
+// Atomic server-enforced View-Once / View-Twice reveal endpoint (recipients only)
+chatRouter.post('/messages/:peerId/:messageId/open-view-once', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const peerId = String(req.params.peerId);
+  const messageId = String(req.params.messageId);
+
+  const row = db
+    .prepare(
+      `SELECT id, sender_id, receiver_id, text, media_url, media_type, file_name, view_limit, views_used
+       FROM messages
+       WHERE id = ? AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))`
+    )
+    .get(messageId, userId, peerId, peerId, userId) as RawMessageRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Message not found.' });
+    return;
+  }
+
+  const limit = normalizeViewLimit(row.view_limit);
+  if (limit === 0) {
+    res.status(400).json({ error: 'This message does not have a view limit.' });
+    return;
+  }
+  if (row.receiver_id !== userId) {
+    res.status(403).json({ error: 'Only the recipient can open a limited-view message.' });
+    return;
+  }
+
+  const updateRes = db
+    .prepare(
+      'UPDATE messages SET views_used = views_used + 1 WHERE id = ? AND receiver_id = ? AND view_limit > 0 AND views_used < view_limit'
+    )
+    .run(row.id, userId);
+
+  if (Number(updateRes.changes || 0) === 0) {
+    res.status(410).json({ error: 'This message has already been opened and expired.' });
+    return;
+  }
+
+  const fresh = db
+    .prepare('SELECT views_used FROM messages WHERE id = ?')
+    .get(row.id) as { views_used: number } | undefined;
+  const viewsUsed = Math.max(1, Number(fresh?.views_used || (row.views_used || 0) + 1));
+  const remainingViews = Math.max(0, limit - viewsUsed);
+  const expired = remainingViews === 0;
+  const plainText = unwrapMessageAtRest(row.text);
+
+  const statusEvent = {
+    messageId: row.id,
+    senderId: row.sender_id,
+    receiverId: row.receiver_id,
+    viewLimit: limit,
+    viewsUsed,
+    remainingViews,
+    viewOnceExpired: expired,
+  };
+  sendToUser(row.sender_id, 'chat:view-once-opened', statusEvent);
+  sendToUser(row.receiver_id, 'chat:view-once-opened', statusEvent);
+
+  res.json({
+    ok: true,
+    ...statusEvent,
+    text: plainText,
+    encrypted: isE2eeMessage(plainText),
+    mediaUrl: row.media_url,
+    mediaType: row.media_type,
+    fileName: row.file_name,
+    viewOnceKind: inferViewOnceKind({ mediaType: row.media_type, text: plainText }),
+  });
 });
 
 chatRouter.post('/messages/:peerId/:messageId/react', requireAuth, (req: AuthedRequest, res) => {

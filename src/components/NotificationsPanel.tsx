@@ -7,6 +7,7 @@ import {
   Phone,
   Send,
   Share2,
+  ShieldAlert,
   Sparkles,
   UserPlus,
   Users,
@@ -134,6 +135,16 @@ export function NotificationCategoryBadge({ type }: { type: string }) {
         className="w-5 h-5 rounded-full bg-indigo-500 border-2 border-[#15112B] text-white flex items-center justify-center shadow"
       >
         <Users className="w-2.5 h-2.5" />
+      </span>
+    );
+  }
+  if (kind === 'report') {
+    return (
+      <span
+        title="Safety Report"
+        className="w-5 h-5 rounded-full bg-rose-600 border-2 border-[#15112B] text-white flex items-center justify-center shadow"
+      >
+        <ShieldAlert className="w-2.5 h-2.5" />
       </span>
     );
   }

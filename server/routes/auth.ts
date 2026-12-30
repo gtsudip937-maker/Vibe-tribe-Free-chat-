@@ -41,6 +41,12 @@ import {
   type OtpPurpose,
 } from '../../src/lib/otpPolicy.ts';
 import {
+  SmsDeliveryError,
+  getSmsDeliveryStatus,
+  sendRealSmsOtp,
+} from '../smsOtpService.ts';
+import { maskPhoneNumber, normalizePhoneE164 } from '../../src/lib/smsOtp.ts';
+import {
   EmailDeliveryError,
   InFlightOtpTracker,
   sendBrevoTransactionalEmail,
@@ -723,6 +729,7 @@ export async function sendRealEmailOtp(toEmail: string, code: string, purpose: s
 
 authRouter.get('/providers', (req, res) => {
   const status = getEmailDeliveryStatus();
+  const smsStatus = getSmsDeliveryStatus();
   const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
   const serverCfg = getServerDeploymentConfig();
   const hasBundledApk = fs.existsSync(path.resolve(process.cwd(), 'public', 'VIBE-TRIBE.apk'));
@@ -734,6 +741,8 @@ authRouter.get('/providers', (req, res) => {
     emailOtpConfigured: status.externalOtpReady,
     resendSandboxOnly: status.sandboxOnly,
     emailProvider: status.provider,
+    smsOtpConfigured: smsStatus.configured,
+    smsProvider: smsStatus.provider,
     razorpayConfigured,
     apkDownloadReady,
     apkDownloadPath: apkDownloadReady ? '/download-apk' : '',
@@ -1291,6 +1300,354 @@ authRouter.post('/reset-password-email-otp', (req, res) => {
   res.json({ token, user: sanitizeUserPublic(user, true) });
 });
 
+function verifyAndConsumePhoneOtp(input: {
+  phoneE164: string;
+  otp: string;
+  allowedPurposes: OtpPurpose[];
+  ip: string;
+  failureEventType: string;
+}):
+  | { ok: true; purpose: string }
+  | { ok: false; status: number; code: string; error: string } {
+  const now = Date.now();
+  try {
+    db.prepare('DELETE FROM otp_codes WHERE expires_at <= ?').run(now);
+  } catch {
+    // Non-fatal cleanup
+  }
+
+  const placeholders = input.allowedPurposes.map(() => '?').join(', ');
+  const row = db
+    .prepare(
+      `SELECT id, code_hash, purpose, attempts, expires_at
+       FROM otp_codes
+       WHERE phone_e164 = ? AND purpose IN (${placeholders})
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(input.phoneE164, ...input.allowedPurposes) as
+    | { id: string; code_hash: string; purpose: string; attempts: number; expires_at: number }
+    | undefined;
+
+  if (!row) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'OTP_NOT_FOUND',
+      error: 'No active SMS OTP found for this phone number. Request a fresh 6-digit code.',
+    };
+  }
+
+  if (isOtpExpired(row.expires_at, now)) {
+    db.prepare('DELETE FROM otp_codes WHERE id = ?').run(row.id);
+    return {
+      ok: false,
+      status: 400,
+      code: 'OTP_EXPIRED',
+      error: 'This SMS OTP has expired. Request a fresh 6-digit code.',
+    };
+  }
+
+  if (row.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+    db.prepare('DELETE FROM otp_codes WHERE id = ?').run(row.id);
+    return {
+      ok: false,
+      status: 429,
+      code: 'TOO_MANY_OTP_ATTEMPTS',
+      error: 'Too many invalid verification attempts. Request a new SMS OTP.',
+    };
+  }
+
+  const matched = verifyOtpCodeHash(input.otp, row.code_hash, getSessionSecret(), verifyPassword);
+  if (!matched) {
+    const nextAttempts = row.attempts + 1;
+    const masked = maskPhoneNumber(input.phoneE164);
+    if (nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      db.prepare('DELETE FROM otp_codes WHERE id = ?').run(row.id);
+      recordSecurityEvent(null, input.failureEventType, input.ip, `SMS OTP locked after max attempts for ${masked}`);
+      return {
+        ok: false,
+        status: 429,
+        code: 'TOO_MANY_OTP_ATTEMPTS',
+        error: 'Too many invalid verification attempts. Request a new SMS OTP.',
+      };
+    }
+    db.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+    recordSecurityEvent(null, input.failureEventType, input.ip, `Invalid SMS OTP attempt for ${masked}`);
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_OTP',
+      error: 'Invalid 6-digit SMS OTP code.',
+    };
+  }
+
+  const deleted = db.prepare('DELETE FROM otp_codes WHERE id = ?').run(row.id);
+  if (deleted.changes !== 1) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'OTP_ALREADY_USED',
+      error: 'This SMS OTP was already used. Request a fresh code.',
+    };
+  }
+
+  return { ok: true, purpose: row.purpose };
+}
+
+function findUserByPhoneE164(phoneE164: string): AuthUser | undefined {
+  const phoneHash = computePhoneHash(phoneE164);
+  return db
+    .prepare('SELECT * FROM users WHERE phone_hash = ? OR phone_e164 = ? LIMIT 1')
+    .get(phoneHash, phoneE164) as unknown as AuthUser | undefined;
+}
+
+// Real 6-digit Phone SMS OTP request for Login & Forgot Password
+authRouter.post('/send-phone-otp', async (req, res) => {
+  const { phoneNumber, countryCode, purpose } = (req.body || {}) as {
+    phoneNumber?: string;
+    countryCode?: string;
+    purpose?: 'login' | 'recovery';
+  };
+
+  const phoneE164 = normalizePhoneE164(countryCode || '+91', phoneNumber || '');
+  if (!phoneE164) {
+    res.status(400).json({ error: 'Enter a valid mobile number (e.g., 10-digit Indian number).' });
+    return;
+  }
+
+  const normalizedPurpose: OtpPurpose = purpose === 'recovery' ? 'recovery' : 'login';
+  const existingUser = findUserByPhoneE164(phoneE164);
+  if (!existingUser) {
+    res.status(404).json({
+      error: 'No VIBE TRIBE account is linked to this mobile number. Please sign up first or add your phone in Profile Settings.',
+    });
+    return;
+  }
+
+  const smsStatus = getSmsDeliveryStatus();
+  if (!smsStatus.configured) {
+    res.status(503).json({
+      code: 'SMS_OTP_NOT_CONFIGURED',
+      error:
+        'Phone SMS OTP is not configured yet. Open Owner Admin > Email & SMS and add Fast2SMS, Twilio, MSG91, 2Factor, or an HTTPS SMS Webhook.',
+    });
+    return;
+  }
+
+  const ip = normalizeRequestIp(req.ip);
+  const now = Date.now();
+  const lockKey = `sms:${phoneE164}`;
+  const latest = db
+    .prepare('SELECT created_at, expires_at FROM otp_codes WHERE phone_e164 = ? ORDER BY created_at DESC LIMIT 1')
+    .get(phoneE164) as { created_at: number; expires_at: number } | undefined;
+  const activeIssuedAt = latest && latest.expires_at > now ? latest.created_at : undefined;
+  const cooldown = computeResendCooldownState(activeIssuedAt, now, OTP_RESEND_COOLDOWN_MS);
+  if (!cooldown.allowed) {
+    res.status(429).json({
+      code: 'OTP_RESEND_COOLDOWN',
+      error: `Please wait ${cooldown.retryAfterSec}s before resending SMS OTP.`,
+      retryAfterSec: cooldown.retryAfterSec,
+    });
+    return;
+  }
+
+  if (!otpInFlightTracker.tryAcquire(lockKey, now)) {
+    res.status(429).json({
+      code: 'DUPLICATE_OTP_REQUEST',
+      error: 'An SMS OTP request is already in progress for this number.',
+    });
+    return;
+  }
+
+  try {
+    if (
+      !checkRateLimit(`sms_otp:${phoneE164}`, 6, 15 * 60 * 1000) ||
+      !checkRateLimit(`sms_otp_ip:${ip}`, 30, 15 * 60 * 1000)
+    ) {
+      res.status(429).json({
+        code: 'OTP_RATE_LIMITED',
+        error: 'Too many SMS OTP requests. Please wait a few minutes.',
+      });
+      return;
+    }
+
+    const code = generateNumericOtp();
+    const codeHash = hashOtpCode(code, getSessionSecret());
+    const issuedAt = Date.now();
+    const expiresAt = issuedAt + OTP_TTL_MS;
+
+    await sendRealSmsOtp(phoneE164, code, normalizedPurpose === 'recovery' ? 'recovery' : 'login');
+
+    db.prepare('DELETE FROM otp_codes WHERE phone_e164 = ? AND purpose = ?').run(phoneE164, normalizedPurpose);
+    db.prepare(
+      'INSERT INTO otp_codes (id, phone_e164, code_hash, purpose, attempts, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
+    ).run(`potp_${crypto.randomUUID()}`, phoneE164, codeHash, normalizedPurpose, expiresAt, issuedAt);
+
+    recordSecurityEvent(
+      existingUser.id,
+      'phone_otp_sent',
+      ip,
+      `Sent SMS OTP (${normalizedPurpose}) to ${maskPhoneNumber(phoneE164)}`
+    );
+    res.json({
+      ok: true,
+      maskedPhone: maskPhoneNumber(phoneE164),
+      expiresInSec: OTP_TTL_SEC,
+      resendCooldownSec: OTP_RESEND_COOLDOWN_SEC,
+    });
+  } catch (err) {
+    if (err instanceof SmsDeliveryError) {
+      res.status(err.httpStatus).json({
+        code: err.code,
+        retryable: err.retryable,
+        error: err.message,
+      });
+      return;
+    }
+    res.status(502).json({
+      code: 'SMS_SEND_FAILED',
+      error: err instanceof Error ? err.message : 'Failed to send SMS OTP.',
+    });
+  } finally {
+    otpInFlightTracker.release(lockKey);
+  }
+});
+
+// Login with verified 6-digit Phone SMS OTP
+authRouter.post('/verify-phone-otp', (req, res) => {
+  const { phoneNumber, countryCode, otp } = (req.body || {}) as {
+    phoneNumber?: string;
+    countryCode?: string;
+    otp?: string;
+  };
+
+  const ip = normalizeRequestIp(req.ip);
+  const phoneE164 = normalizePhoneE164(countryCode || '+91', phoneNumber || '');
+  const cleanOtp = (otp || '').replace(/\D/g, '');
+  if (!phoneE164 || cleanOtp.length !== 6) {
+    res.status(400).json({ error: 'Valid mobile number and 6-digit SMS OTP are required.' });
+    return;
+  }
+
+  if (
+    !checkRateLimit(`sms_otp_verify:${phoneE164}`, 15, 15 * 60 * 1000) ||
+    !checkRateLimit(`sms_otp_verify_ip:${ip}`, 30, 15 * 60 * 1000)
+  ) {
+    res.status(429).json({ error: 'Too many OTP verification attempts. Please try again later.' });
+    return;
+  }
+
+  const user = findUserByPhoneE164(phoneE164);
+  if (!user) {
+    res.status(404).json({ error: 'No account found for this mobile number.' });
+    return;
+  }
+
+  const verification = verifyAndConsumePhoneOtp({
+    phoneE164,
+    otp: cleanOtp,
+    allowedPurposes: ['login', 'recovery'],
+    ip,
+    failureEventType: 'phone_otp_failed',
+  });
+  if (!verification.ok) {
+    res.status(verification.status).json({ code: verification.code, error: verification.error });
+    return;
+  }
+
+  const now = Date.now();
+  if (user.status === 'banned') {
+    res.status(403).json({ error: 'This account has been permanently banned.' });
+    return;
+  }
+  if (user.status === 'suspended') {
+    res.status(403).json({ error: 'This account is currently suspended.' });
+    return;
+  }
+  if (user.status === 'temp_blocked' && user.suspended_until && user.suspended_until > now) {
+    res.status(403).json({ error: 'Account temporarily suspended.' });
+    return;
+  }
+
+  const token = createSession(user.id);
+  setSessionCookie(req, res, token);
+  recordSecurityEvent(user.id, 'phone_otp_login', ip, `Verified SMS OTP login for ${maskPhoneNumber(phoneE164)}`);
+  res.json({ token, user: sanitizeUserPublic(user, true) });
+});
+
+// Forgot Password reset via verified 6-digit Phone SMS OTP
+authRouter.post('/reset-password-phone-otp', (req, res) => {
+  const { phoneNumber, countryCode, otp, newPassword } = (req.body || {}) as {
+    phoneNumber?: string;
+    countryCode?: string;
+    otp?: string;
+    newPassword?: string;
+  };
+
+  const ip = normalizeRequestIp(req.ip);
+  const phoneE164 = normalizePhoneE164(countryCode || '+91', phoneNumber || '');
+  const cleanOtp = (otp || '').replace(/\D/g, '');
+  if (!phoneE164 || cleanOtp.length !== 6) {
+    res.status(400).json({ error: 'Registered mobile number and 6-digit SMS OTP code are required.' });
+    return;
+  }
+
+  if (
+    !checkRateLimit(`reset_ip:${ip}`, 12, 15 * 60 * 1000) ||
+    !checkRateLimit(`sms_otp_verify:${phoneE164}`, 15, 15 * 60 * 1000)
+  ) {
+    res.status(429).json({ error: 'Too many password reset attempts. Please try again later.' });
+    return;
+  }
+
+  const strength = validateResetPassword(newPassword || '');
+  if (!strength.valid) {
+    res.status(400).json({ error: strength.reason });
+    return;
+  }
+
+  const user = findUserByPhoneE164(phoneE164);
+  if (!user) {
+    res.status(404).json({ error: 'No account found for this mobile number.' });
+    return;
+  }
+
+  const verification = verifyAndConsumePhoneOtp({
+    phoneE164,
+    otp: cleanOtp,
+    allowedPurposes: ['recovery'],
+    ip,
+    failureEventType: 'password_reset_phone_otp_failed',
+  });
+  if (!verification.ok) {
+    res.status(verification.status).json({ code: verification.code, error: verification.error });
+    return;
+  }
+
+  const newHash = hashPassword(newPassword!);
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
+  if (user.role === 'owner') {
+    db.prepare(
+      `INSERT INTO owner_credentials (id, email, password_hash, claimed_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, email = excluded.email`
+    ).run('owner_primary', user.email || '', newHash, Date.now());
+  }
+  // Revoke all old device sessions on password reset
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Non-fatal
+  }
+  triggerRemoteDbSync(50);
+
+  const token = createSession(user.id);
+  setSessionCookie(req, res, token);
+  recordSecurityEvent(user.id, 'password_reset_phone_otp', ip, `Password reset via SMS OTP for ${maskPhoneNumber(phoneE164)}`);
+  res.json({ token, user: sanitizeUserPublic(user, true) });
+});
+
 // Password-based Registration with Real Gmail OTP Verification & Login
 authRouter.post('/register', (req, res) => {
   const { username, displayName, email, password, phoneNumber, countryCode, emailOtp } = req.body as {
@@ -1526,7 +1883,8 @@ authRouter.post('/login', (req, res) => {
         }
       } else if (!row.password_hash && !claimed) {
         res.status(401).json({
-          error: 'Owner password is not set yet. Tap "Forgot password?" or sign in via Email OTP to set your password.',
+          code: 'OWNER_SETUP_REQUIRED',
+          error: 'Owner password is not set yet. Set your password once using the "First-Time Owner Setup" form right here to sign in.',
         });
         return;
       }
@@ -1592,16 +1950,25 @@ authRouter.post('/owner/claim', (req, res) => {
     hash,
     Date.now()
   );
+
+  const ownerUser = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get() as unknown as AuthUser;
+  if (!ownerUser) {
+    res.status(404).json({ error: 'Primary owner account was not found.' });
+    return;
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, ownerUser.id);
   try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   } catch {
     // Non-fatal
   }
+  triggerRemoteDbSync(50);
 
-  const ownerUser = db.prepare("SELECT * FROM users WHERE role = 'owner' LIMIT 1").get() as unknown as AuthUser;
-  const token = createSession(ownerUser.id);
+  const freshOwner = db.prepare('SELECT * FROM users WHERE id = ?').get(ownerUser.id) as unknown as AuthUser;
+  const token = createSession(freshOwner.id);
   setSessionCookie(req, res, token);
-  res.status(201).json({ token, user: sanitizeUserPublic(ownerUser, true) });
+  recordSecurityEvent(freshOwner.id, 'owner_password_claimed', normalizeRequestIp(req.ip), 'First-run owner password claimed');
+  res.status(201).json({ token, user: sanitizeUserPublic(freshOwner, true) });
 });
 
 authRouter.post('/owner/login', (req, res) => {

@@ -39,6 +39,7 @@ import type {
 } from '../types/vibe';
 import { Avatar } from './Avatar';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
+import { SuggestedFollowersStrip } from './SuggestedFollowersStrip';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
 import { NotificationCategoryBadge } from './NotificationsPanel';
 import { formatNotificationActorHandle } from '../lib/notifications';
@@ -109,6 +110,7 @@ export function HomeFeed({
   const [loadingCommentsPost, setLoadingCommentsPost] = useState<string | null>(null);
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [submittingCommentPost, setSubmittingCommentPost] = useState<string | null>(null);
+  const [replyingToComment, setReplyingToComment] = useState<Record<string, { id: string; username: string } | null>>({});
   const [mediaPickerTarget, setMediaPickerTarget] = useState<{ kind: 'comment'; postId: string } | null>(null);
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
@@ -276,16 +278,18 @@ export function HomeFeed({
     }
     const text = (commentInputs[postId] || '').trim();
     if (!text) return;
+    const replyTarget = replyingToComment[postId];
     setSubmittingCommentPost(postId);
     try {
       await apiFetch<{ comment: PostComment; commentsCount: number }>(
         `/api/social/posts/${postId}/comments`,
         {
           method: 'POST',
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({ text, parentCommentId: replyTarget?.id || '' }),
         }
       );
       setCommentInputs((prev) => ({ ...prev, [postId]: '' }));
+      setReplyingToComment((prev) => ({ ...prev, [postId]: null }));
       await loadPostComments(postId);
       onRefresh();
     } catch (err) {
@@ -494,6 +498,16 @@ export function HomeFeed({
             {onlineCount} {t.onlineNow}
           </span>
         </section>
+
+        {/* Instagram-Style Suggested Followers (Mobile + Desktop) */}
+        <SuggestedFollowersStrip
+          currentUserId={currentUser?.id || null}
+          onRequireAuth={onRequireAuth}
+          onOpenUserProfile={onOpenUserProfile}
+          onSeeAll={() => onNavigate('explore')}
+          onNotify={onNotify}
+          onFollowChanged={onRefresh}
+        />
 
         {/* Full Instagram-Style Trending Feed Immediately Below Stories */}
         <section className="space-y-5">
@@ -1022,6 +1036,8 @@ export function HomeFeed({
                                 <div
                                   key={cmt.id}
                                   className={`p-2.5 rounded-xl flex items-start justify-between gap-2.5 text-xs ${
+                                    cmt.parentCommentId ? 'ml-6 border-l-2 border-l-violet-400/50 ' : ''
+                                  }${
                                     cmt.isPinned
                                       ? 'bg-violet-500/15 border border-violet-400/30'
                                       : 'bg-[#0B0918] border border-white/5'
@@ -1066,6 +1082,25 @@ export function HomeFeed({
                                   </div>
 
                                   <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setReplyingToComment((prev) => ({
+                                          ...prev,
+                                          [post.id]: { id: cmt.id, username: cmt.author.username },
+                                        }));
+                                        setCommentInputs((prev) => {
+                                          const cur = prev[post.id] || '';
+                                          return cur.startsWith(`@${cmt.author.username} `)
+                                            ? prev
+                                            : { ...prev, [post.id]: `@${cmt.author.username} ${cur}` };
+                                        });
+                                      }}
+                                      aria-label={`Reply to @${cmt.author.username}`}
+                                      className="px-1.5 py-1 rounded-lg text-[10px] font-medium text-slate-400 hover:text-violet-200 hover:bg-white/10 transition-colors"
+                                    >
+                                      Reply
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => handleToggleCommentLike(cmt.id)}
@@ -1119,10 +1154,23 @@ export function HomeFeed({
                             Comments are turned off for this post.
                           </div>
                         ) : (
-                          <form
-                            onSubmit={(e) => handleSubmitComment(e, post.id)}
-                            className="flex items-center gap-2"
-                          >
+                          <div className="space-y-1.5">
+                            {replyingToComment[post.id] && (
+                              <div className="flex items-center justify-between px-3 py-1 rounded-lg bg-violet-500/15 border border-violet-400/25 text-[11px] text-violet-200">
+                                <span>Replying to @{replyingToComment[post.id]?.username}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setReplyingToComment((prev) => ({ ...prev, [post.id]: null }))}
+                                  className="text-slate-300 hover:text-white"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            )}
+                            <form
+                              onSubmit={(e) => handleSubmitComment(e, post.id)}
+                              className="flex items-center gap-2"
+                            >
                             <button
                               type="button"
                               onClick={() => setMediaPickerTarget({ kind: 'comment', postId: post.id })}
@@ -1156,7 +1204,8 @@ export function HomeFeed({
                               <Send className="w-3.5 h-3.5" />
                               Post
                             </button>
-                          </form>
+                            </form>
+                          </div>
                         )}
                       </div>
                     )}

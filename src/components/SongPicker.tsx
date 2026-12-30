@@ -13,8 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ALL_INSTAGRAM_QUICK_SEARCHES,
   INDIAN_CURATED_SONGS,
-  INDIAN_QUICK_SEARCHES,
   INDIAN_SONG_CATEGORIES,
   INDIAN_SONG_LANGUAGES,
   filterIndianSongs,
@@ -27,6 +27,7 @@ import {
 import { registerChildBackHandler } from '../lib/backNavigation';
 import { apiFetch, uploadFilesToCloud } from '../utils/api';
 import { vibeSongPlayer } from '../utils/audioPlayer';
+import { AudioFxTabs } from './AudioFxTabs';
 
 export interface SelectedSongValue {
   songTitle: string;
@@ -78,6 +79,7 @@ export function SongPicker({
   const [brokenArtIds, setBrokenArtIds] = useState<Record<string, boolean>>({});
   const [playingKey, setPlayingKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
   const [visibleLimit, setVisibleLimit] = useState(60);
+  const [studioTab, setStudioTab] = useState<'music' | 'dialogues' | 'sfx'>('music');
   const latestSelectionRef = useRef<string>('');
 
   useEffect(() => {
@@ -123,10 +125,7 @@ export function SongPicker({
   useEffect(() => {
     if (!open) return;
     const trimmed = debouncedQuery.trim();
-    const shouldFetchLive = trimmed.length > 0 || language !== 'All' || category !== 'All';
-    if (!shouldFetchLive) {
-      setLiveResults([]);
-      setSearchingLive(false);
+    if (!open) {
       return;
     }
 
@@ -389,10 +388,10 @@ export function SongPicker({
               <div className="min-w-0">
                 <h3 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2 truncate">
                   <Disc3 className="w-5 h-5 text-pink-400 shrink-0" />
-                  <span>India Music Pack · 1,00,000+ Songs</span>
+                  <span>Audio Studio · Songs, Dialogues &amp; SFX</span>
                 </h3>
                 <p className="text-[11px] sm:text-xs text-slate-400 truncate mt-0.5">
-                  11 Languages · Bollywood · Punjabi · South · Bhojpuri · Bhakti · Indie
+                  1,00,000+ India + Global Songs · Viral Dialogues · 28 Sound Effects
                   {contextLabel ? ` · For ${contextLabel}` : ''}
                 </p>
               </div>
@@ -406,6 +405,44 @@ export function SongPicker({
               </button>
             </div>
 
+            {/* 3-Tab Audio Studio Switcher */}
+            <div className="grid grid-cols-3 border-b border-white/10 bg-[#0C091A] shrink-0">
+              {([
+                { id: 'music', label: '🎵 Songs' },
+                { id: 'dialogues', label: '🎬 Dialogues' },
+                { id: 'sfx', label: '🔊 Sound Effects' },
+              ] as const).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-testid={`audio-studio-tab-${t.id}`}
+                  onClick={() => setStudioTab(t.id)}
+                  className={`py-2.5 text-xs font-semibold border-b-2 transition-colors ${
+                    studioTab === t.id
+                      ? 'border-pink-500 text-white bg-white/5'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {studioTab !== 'music' ? (
+              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-3">
+                <AudioFxTabs
+                  mode={studioTab}
+                  selectedUrl={value.songUrl}
+                  playingKey={playingKey}
+                  onSelect={(next) => {
+                    onChange(next);
+                    setOpen(false);
+                    onNotify?.(`Attached ${next.songTitle}`);
+                  }}
+                />
+              </div>
+            ) : (
+            <>
             {/* Search & Filters */}
             <div className="px-4 sm:px-6 pt-3 pb-2.5 space-y-2.5 border-b border-white/10 bg-[#131028]/70 shrink-0">
               {/* Live Search Input */}
@@ -432,9 +469,9 @@ export function SongPicker({
                 )}
               </div>
 
-              {/* Quick Artist / Movie Search Buttons */}
+              {/* Quick Artist / Movie / Global Instagram Search Buttons */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                {INDIAN_QUICK_SEARCHES.map((term) => {
+                {ALL_INSTAGRAM_QUICK_SEARCHES.map((term) => {
                   const active = query.trim().toLowerCase() === term.toLowerCase();
                   return (
                     <button
@@ -542,15 +579,17 @@ export function SongPicker({
 
             {/* Song List Body */}
             <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-4">
-              {/* Live Search Results Section (when searching or filtering by language/category) */}
-              {(query.trim().length > 0 || language !== 'All' || category !== 'All') && (
+              {/* Live Search Results Section (India + Global trending & search) */}
+              {(dedupedLiveResults.length > 0 || searchingLive || query.trim().length > 0 || language !== 'All' || category !== 'All') && (
                 <section className="space-y-2">
                   <div className="flex items-center justify-between text-xs text-slate-400">
                     <span className="font-semibold text-pink-200 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-pink-400" />
-                      {language !== 'All'
-                        ? `Live ${language} Song Results`
-                        : 'Live India Song Results'}
+                      {query.trim()
+                        ? `Live India & Global Results`
+                        : language !== 'All'
+                          ? `Live ${language} Song Results`
+                          : 'Trending Global & India Hits'}
                     </span>
                     {searchingLive && (
                       <span className="inline-flex items-center gap-1 text-[11px] text-violet-300">
@@ -852,6 +891,8 @@ export function SongPicker({
                 </div>
               )}
             </div>
+            </>
+            )}
           </div>
         </div>
       )}

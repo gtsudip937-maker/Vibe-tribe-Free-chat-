@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { vibeSongPlayer } from '../utils/audioPlayer';
 import { apiFetch, formatRelativeTime } from '../utils/api';
+import { ReportUserModal } from './ReportUserModal';
 import type { FeedPost, PostComment, UserProfile } from '../types/vibe';
 import type { TranslationKeys } from '../lib/i18n';
 import { Avatar } from './Avatar';
@@ -70,8 +71,6 @@ export function ExploreDirectory({
   const [postingCommentId, setPostingCommentId] = useState<string | null>(null);
 
   const [reportTarget, setReportTarget] = useState<UserProfile | null>(null);
-  const [reportReason, setReportReason] = useState('Harassment or spam');
-  const [reportDetails, setReportDetails] = useState('');
   const [connectionsModalTab, setConnectionsModalTab] = useState<'followers' | 'following' | null>(null);
   const [fullscreenPost, setFullscreenPost] = useState<FeedPost | null>(null);
   const [playingSongKey, setPlayingSongKey] = useState<string | null>(vibeSongPlayer.getPlayingKey());
@@ -310,22 +309,6 @@ export function ExploreDirectory({
       onRefreshFeed?.();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to delete comment');
-    }
-  }
-
-  async function handleSubmitReport(e: React.FormEvent) {
-    e.preventDefault();
-    if (!currentUser || !reportTarget) return;
-    try {
-      await apiFetch(`/api/social/users/${reportTarget.id}/report`, {
-        method: 'POST',
-        body: JSON.stringify({ reason: reportReason, details: reportDetails }),
-      });
-      onNotify('Report submitted for Owner review.');
-      setReportTarget(null);
-      setReportDetails('');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to submit report');
     }
   }
 
@@ -1125,66 +1108,20 @@ export function ExploreDirectory({
       )}
 
       {/* Report User Modal */}
-      {reportTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Report Account"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-        >
-          <form
-            onSubmit={handleSubmitReport}
-            className="w-full max-w-md rounded-3xl bg-[#141028] border border-white/10 p-6 text-white space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-semibold">Report @{reportTarget.username}</h3>
-              <button
-                type="button"
-                onClick={() => setReportTarget(null)}
-                aria-label="Close report modal"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-300"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div>
-              <label htmlFor="report-reason" className="block text-xs text-slate-300 mb-1">
-                Reason
-              </label>
-              <select
-                id="report-reason"
-                value={reportReason}
-                onChange={(e) => setReportReason(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
-              >
-                <option>Harassment or spam</option>
-                <option>Impersonation</option>
-                <option>Inappropriate media</option>
-                <option>Scam or suspicious activity</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="report-details" className="block text-xs text-slate-300 mb-1">
-                Additional context
-              </label>
-              <textarea
-                id="report-details"
-                rows={3}
-                value={reportDetails}
-                onChange={(e) => setReportDetails(e.target.value)}
-                placeholder="Describe the issue..."
-                className="w-full p-3 rounded-xl bg-[#0B0918] border border-white/10 text-sm text-white"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full h-11 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white"
-            >
-              Submit Report
-            </button>
-          </form>
-        </div>
-      )}
+      <ReportUserModal
+        target={
+          reportTarget
+            ? {
+                id: reportTarget.id,
+                username: reportTarget.username,
+                displayName: reportTarget.displayName,
+              }
+            : null
+        }
+        reporterUsername={currentUser?.username}
+        onClose={() => setReportTarget(null)}
+        onNotify={onNotify}
+      />
 
       {selectedProfile && (
         <FollowConnectionsModal

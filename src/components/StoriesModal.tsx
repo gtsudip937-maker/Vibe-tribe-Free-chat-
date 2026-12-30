@@ -28,6 +28,7 @@ import { SongPicker, type SelectedSongValue } from './SongPicker';
 import { VerifiedBlueBadge } from './VerifiedBlueBadge';
 import { MediaLibraryPicker, RichMediaTextRenderer } from './MediaLibraryPicker';
 import { PeopleTagPicker } from './PeopleTagPicker';
+import { StoryPollWidget } from './StoryPollWidget';
 
 interface StoriesModalProps {
   stories: StoryItem[];
@@ -480,6 +481,12 @@ export function StoriesModal({
               )}
             </div>
           )}
+
+          <StoryPollWidget
+            storyId={story.id}
+            isOwner={Boolean(currentUser && currentUser.id === story.userId)}
+            onNotify={onNotify}
+          />
 
           <div className="flex items-center justify-between gap-1">
             {REACTION_EMOJIS.map((emoji) => (

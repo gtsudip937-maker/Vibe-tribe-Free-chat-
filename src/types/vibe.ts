@@ -63,6 +63,7 @@ export interface PostComment {
   userId: string;
   text: string;
   isPinned: boolean;
+  parentCommentId?: string;
   createdAt: number;
   author: {
     id: string;
@@ -219,6 +220,10 @@ export interface ChatMessage {
   status: 'sent' | 'delivered' | 'read';
   replyTo?: MessageReplyRef | null;
   reactions?: Record<string, string[]>;
+  viewLimit?: 0 | 1 | 2;
+  viewsUsed?: number;
+  viewOnceExpired?: boolean;
+  viewOnceKind?: 'image' | 'video' | 'audio' | 'file' | 'message';
   createdAt: number;
 }
 

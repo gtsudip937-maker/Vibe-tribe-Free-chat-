@@ -346,6 +346,7 @@ export function attachWebSocketServer(httpServer: HttpServer) {
           event === 'call:offer' ||
           event === 'call:answer' ||
           event === 'call:renegotiate' ||
+          event === 'call:screen-share' ||
           event === 'call:ice' ||
           event === 'call:reject' ||
           event === 'call:end'
@@ -434,6 +435,15 @@ export function attachWebSocketServer(httpServer: HttpServer) {
               fromUserId: userId,
               kind: payload.kind === 'answer' ? 'answer' : 'offer',
               sdp: payload.sdp,
+            });
+            return;
+          }
+
+          if (event === 'call:screen-share') {
+            sendToUser(peerId, 'call:screen-share', {
+              callId: String(payload.callId || ''),
+              fromUserId: userId,
+              active: Boolean(payload.active),
             });
             return;
           }

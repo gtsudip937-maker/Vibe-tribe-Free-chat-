@@ -453,6 +453,11 @@ for (const alterSql of [
   "ALTER TABLE posts ADD COLUMN audience TEXT NOT NULL DEFAULT 'everyone'",
   "ALTER TABLE stories ADD COLUMN audience TEXT NOT NULL DEFAULT 'everyone'",
   "ALTER TABLE post_comments ADD COLUMN parent_comment_id TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE messages ADD COLUMN view_limit INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE messages ADD COLUMN views_used INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE reports ADD COLUMN resolution_action TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE reports ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE reports ADD COLUMN reviewed_at INTEGER',
 ]) {
   try {
     db.exec(alterSql);
@@ -465,6 +470,22 @@ try {
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_hash
       ON users(phone_hash) WHERE phone_hash IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS sms_settings (
+      id TEXT PRIMARY KEY,
+      twilio_account_sid TEXT NOT NULL DEFAULT '',
+      twilio_auth_token_enc TEXT NOT NULL DEFAULT '',
+      twilio_from_number TEXT NOT NULL DEFAULT '',
+      fast2sms_api_key_enc TEXT NOT NULL DEFAULT '',
+      fast2sms_route TEXT NOT NULL DEFAULT 'otp',
+      fast2sms_sender_id TEXT NOT NULL DEFAULT '',
+      fast2sms_dlt_message_id TEXT NOT NULL DEFAULT '',
+      msg91_auth_key_enc TEXT NOT NULL DEFAULT '',
+      msg91_template_id TEXT NOT NULL DEFAULT '',
+      twofactor_api_key_enc TEXT NOT NULL DEFAULT '',
+      webhook_url TEXT NOT NULL DEFAULT '',
+      webhook_secret_enc TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS group_e2ee_keys (
       group_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
@@ -536,9 +557,90 @@ try {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_search_history_user ON search_history(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_mood_aura (
+      user_id TEXT PRIMARY KEY,
+      aura_id TEXT NOT NULL,
+      custom_note TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS time_capsules (
+      id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      theme TEXT NOT NULL DEFAULT 'surprise',
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      unlock_at INTEGER NOT NULL,
+      opened_at INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_time_capsules_recipient ON time_capsules(recipient_id, unlock_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_time_capsules_sender ON time_capsules(sender_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS user_streaks (
+      pair_key TEXT PRIMARY KEY,
+      user_a TEXT NOT NULL,
+      user_b TEXT NOT NULL,
+      streak_count INTEGER NOT NULL DEFAULT 1,
+      last_spark_date TEXT NOT NULL,
+      last_spark_by TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS safe_checkins (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      expires_at INTEGER NOT NULL DEFAULT 0,
+      resolved_at INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_safe_checkins_user ON safe_checkins(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS story_polls (
+      story_id TEXT PRIMARY KEY,
+      creator_id TEXT NOT NULL,
+      question TEXT NOT NULL,
+      option_a TEXT NOT NULL,
+      option_b TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS story_poll_votes (
+      story_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      choice TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (story_id, user_id),
+      FOREIGN KEY (story_id) REFERENCES story_polls(story_id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS user_wellbeing (
+      user_id TEXT PRIMARY KEY,
+      quiet_mode_enabled INTEGER NOT NULL DEFAULT 0,
+      quiet_start_hour INTEGER NOT NULL DEFAULT 22,
+      quiet_end_hour INTEGER NOT NULL DEFAULT 7,
+      daily_limit_minutes INTEGER NOT NULL DEFAULT 60,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
 } catch {
   // Ignore if already created
+}
+
+for (const alterSql of [
+  "ALTER TABLE sms_settings ADD COLUMN fast2sms_route TEXT NOT NULL DEFAULT 'otp'",
+  "ALTER TABLE sms_settings ADD COLUMN fast2sms_sender_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sms_settings ADD COLUMN fast2sms_dlt_message_id TEXT NOT NULL DEFAULT ''",
+]) {
+  try {
+    db.exec(alterSql);
+  } catch {
+    // Column already exists
+  }
 }
 
 export function resolveMentionTagsFromDb(
